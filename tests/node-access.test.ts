@@ -388,9 +388,12 @@ test('portable node and workflow restore exact authorizations on a second databa
     const decoded = raw === single.json || raw === single.shareCode ? importShareableNode(raw) : importShareableWorkflow(raw);
     const target = 'node' in decoded ? decoded.node : decoded.graph;
     const node = 'nodes' in target ? target.nodes[1] : target;
-    assert.equal(node.config.skillRefs, undefined);
+    assert.equal(Boolean(node.config.skillRefs), false);
     applySharedResources(destination,target,decoded.resources!,decoded.bindings!);
     assert.equal(destination.getConfig().mcpServers.length,2);
+    assert.equal(destination.listNodeSkills().length, 1);
+    assert.equal(destination.skillPackages().length, 1);
+    assert.equal(node.config.skillRefs?.[1]?.id, destination.listNodeSkills()[0].id);
     assert.equal(destination.getConfig().mcpServers[0].url, 'https://local.example.org');
     assert.deepEqual(node.config.mcpBindings, [{serverId:destination.getConfig().mcpServers[1].id,tools:['lookup']}]);
     const tools = nodeScriptTools(destination,node.config.skillRefs!);

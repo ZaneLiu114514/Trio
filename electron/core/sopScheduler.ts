@@ -53,7 +53,7 @@ export class SopScheduler {
 
     for (const sop of sops) {
       const sched = sop.schedule;
-      if (!sched || !sched.enabled) continue;
+      if (!sched || !sched.enabled || !sop.authorizedForDeepseek || sop.ignoredByUser) continue;
       const instruction = (sched.defaultInstruction || '').trim();
       const intervalMinutes = Math.max(1, Number(sched.intervalMinutes || 0));
       if (!instruction || !Number.isFinite(intervalMinutes)) continue;

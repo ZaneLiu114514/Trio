@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { LocalModelSettings } from './LocalModelSettings';
 import { ChannelTestPanel } from './ChannelTestPanel';
 import { canonicalModelId } from '../../electron/core/modelAliases.ts';
+import { availableRouters, routingEndpoint } from '../../electron/core/routingModels.ts';
 import { UpdatePanel } from './UpdatePanel';
 import type { UpdateState } from '../../electron/core/updater.ts';
 import {
@@ -82,7 +83,7 @@ const DEFAULT_NOTIF: NotificationSettings = {
   pushRemoteReplyToQq: false,
   remotePollIntervalSec: 8,
   onebotReversePort: 38910,
-  enabled: true,
+  enabled: false,
   channel: 'qq_desktop',
   qqTargetName: '我的手机',
   qqSendKey: 'enter',
@@ -142,6 +143,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
   const [customModels, setCustomModels] = useState<ModelSpec[]>([...config.customModels]);
+  const [routingModelId, setRoutingModelId] = useState(config.routingModelId ?? 'neon');
+  const routers = availableRouters([...builtinModels, ...customModels], creds);
+  const router = routers.find(model => model.id === routingModelId);
+  const cloud = routers.filter(model => model.vendor !== 'local');
   const [wakeShortcut, setWakeShortcut] = useState(config.globalWakeShortcut ?? 'Alt+Shift+Space');
   const [remoteCommand, setRemoteCommand] = useState('');
   const [remoteResult, setRemoteResult] = useState<RemoteCommandResult | null>(null);
@@ -370,6 +375,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const removeCustomModel = (id: string) => {
+    if (routingModelId === id) setRoutingModelId('');
     setCustomModels((prev) => prev.filter((m) => m.id !== id));
   };
 
@@ -511,6 +517,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onSave({
         credentials: creds,
         customModels,
+        routingModelId: routingModelId === 'neon' ? 'neon' : router?.id ?? '',
         minimizeToTray,
         globalWakeShortcut: wakeShortcut.trim(),
         notificationSettings: notif,
@@ -813,7 +820,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {window.aiHub.platform === 'win32' ? '启用任务通知与 QQ「我的手机」推送' : '启用任务通知与 OneBot / Webhook 推送'}
                   </div>
                   <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                    在方案待确认、人工裁决、终局完成或失败时自动将进度与交付物推送至手机
+                    默认关闭。开启后，待确认事项、任务摘要及失败原因可能发送至所选目标。
                   </div>
                 </div>
                 <button
@@ -1455,7 +1462,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <RunBudgetControl value={config.defaultSwitches.maxAgentCallsPerRun ?? 36}
                   onChange={(value) => onToggleSwitch('maxAgentCallsPerRun', value)} />
                 <label className="flex items-center justify-between gap-3 text-[12px]">
-                  启用已授权任务直通 DeepSeek SOP
+                  自动安排时匹配已授权 SOP（默认由 DeepSeek 执行）
                   <input type="checkbox" checked={config.defaultSwitches.enableAutoSopRouting !== false}
                     onChange={(event) => onToggleSwitch('enableAutoSopRouting', event.target.checked)}
                     className="accent-violet-300" />
@@ -1577,6 +1584,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <LocalModelSettings models={customModels} onChange={setCustomModels} />
+                <label className="block space-y-2 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-zinc-300">
+                  智能路由
+                  <select aria-label="智能路由模型" className="block w-full rounded-lg bg-zinc-900 p-2" value={routingModelId}
+                    onChange={event => setRoutingModelId(event.target.value)}>
+                    <option value="neon">Gemini Neon（默认）</option>
+                    <option value="">关闭模型分类，仅用离线规则</option>
+                    <optgroup label="云端 API">
+                      {!cloud.length && <option disabled>先在「通道与凭据」中配置 API Key</option>}
+                      {cloud.filter(model => model.id !== 'neon').map(model => <option key={model.id} value={model.id}>云端 · {model.displayName}</option>)}
+                    </optgroup>
+                    <optgroup label="本机服务">
+                      {routers.filter(model => model.vendor === 'local').map(model =>
+                        <option key={model.id} value={model.id}>{model.displayName}</option>)}
+                    </optgroup>
+                  </select>
+                  {router && router.vendor !== 'local' && <span role="status" className="block text-amber-200">
+                    任务描述和文字验收条件经凭据遮蔽后将发送到 {new URL(routingEndpoint(router, creds)!.base).host}，可能产生 API 费用。请勿输入敏感内容。
+                  </span>}
+                  {routingModelId && !router && <span className="block text-amber-200">{routingModelId === 'neon' ? '请先配置 Gemini API，未配置时仅用离线规则。' : '当前模型不可用，保存后将改用离线规则。'}</span>}
+                  <span className="block text-zinc-400">自动模式发送时最多分类一次，计入预算。附带文件和图片数量，不读取文件、图片或验收命令。演练、手动固定或预算不足时跳过。超时或建议不可靠时回退到规则。跨站自定义地址需独立密钥。</span>
+                </label>
                 {customModels.length > 0 && (
                   <div className="space-y-1.5">
                     {customModels.map((m) => (

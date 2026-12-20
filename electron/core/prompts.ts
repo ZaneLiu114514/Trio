@@ -172,13 +172,13 @@ export function buildSingleDirectExecPrompts(params: {
   instruction: string;
   plan: ArchitecturePlan;
   round: RoundSpec;
-  targetSlot: 'executor_lead' | 'backend_builder';
+  targetSlot: 'executor_lead' | 'backend_builder' | 'auto_chore';
   reworkFindings?: ReviewFinding[];
   projectMemoryBlock?: string;
   enableDeepseekTool?: boolean;
 }) {
   const roleLabel =
-    params.targetSlot === 'backend_builder'
+    params.targetSlot === 'auto_chore' ? 'SOP 执行者（按当前任务复查历史检查点）' : params.targetSlot === 'backend_builder'
       ? '独立直出工程师 (Builder-Only Direct Executor)'
       : '独立直出主程 (Lead-Only Direct Executor)';
 
@@ -198,7 +198,8 @@ ${params.includeAllTasks === false ? '只完成分配给当前节点的编码与
         .join('\n')}\n`
     : '';
 
-  const selected = params.includeAllTasks !== false ? [...new Set([...params.round.neonTasks, ...params.round.solBackendTasks])] :
+  const selected = params.targetSlot === 'auto_chore' ? [] : params.includeAllTasks !== false
+    ? [...new Set([...params.round.neonTasks, ...params.round.solBackendTasks])] :
     params.targetSlot === 'backend_builder' ? params.round.solBackendTasks : params.round.neonTasks;
   const tasks = selected.length ? selected : [params.round.objective || params.instruction];
 
@@ -214,7 +215,9 @@ ${params.plan.globalRisksAndInvariants.map((r) => `- ${r}`).join('\n')}
 ## 当前轮次 (${params.round.title}) 直出执行任务
 ${tasks.map((t) => `- ${t}`).join('\n')}
 ${params.projectMemoryBlock ? `\n${params.projectMemoryBlock}\n` : ''}${reworkSection}
-${buildDeepseekCandidates(params.round, params.enableDeepseekTool)}${params.enableDeepseekTool ? DEEPSEEK_TOOL_GUIDANCE + '\n' : ''}请直接修改工作区代码完成任务，最后简明汇报新增/修改的文件与核心实现要点。`;
+${buildDeepseekCandidates(params.round, params.enableDeepseekTool)}${params.enableDeepseekTool ? DEEPSEEK_TOOL_GUIDANCE + '\n' : ''}${params.targetSlot === 'auto_chore'
+    ? '本轮以当前指令为准。若仅要求复查，禁止为了复刻上次任务而修改文件。列出各项新证据和未验证项。'
+    : '请直接修改工作区代码完成任务，最后简明汇报新增/修改的文件与核心实现要点。'}`;
 
   return { systemPrompt, userPrompt };
 }

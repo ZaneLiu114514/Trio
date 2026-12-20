@@ -1,4 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
+import { selectWorkflow } from './workflowRouter.ts';
+import { SCENARIOS, canLearnWorkflowSop, supportsWorkflowSop } from './workflowCatalog.ts';
 import { assertRunnableWorkflow, executeWorkflowGraphRun, restartWorkflowExecution } from './graphEngine.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
@@ -14,6 +16,8 @@ import type { HubDatabase } from './db.ts';
 import { normalizeModelBinding } from './modelAliases.ts';
 import {
   applyStageConfigPatch,
+  createDefaultRoleBindings,
+  DEFAULT_AUTOMATION_SWITCHES,
   countEnabledStages,
   normalizeStageConfig,
   STAGE_PRESETS,
@@ -35,9 +39,11 @@ import { buildProjectMemoryPromptBlock } from './repoMemory.ts';
 import {
   exportSopToSkillMarkdown,
   matchAuthorizedSop,
+  matchWorkflowSop,
   parseSkillMarkdownToSop,
   recordRunAndCheckSopTrigger,
   secretVault,
+  sopProjectKey,
   synthesizeSopFromRun,
 } from './sopEngine.ts';
 import { executeTopologyARound } from './topologyA.ts';
@@ -199,6 +205,35 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     this.emit('telemetry', saved);
   }
 
+  async startPractice(): Promise<TaskRun> {
+    const repoPath = fs.mkdtempSync(path.join(this.gitMgr.getWorktreesBaseDir(), 'practice-'));
+    await runGit(['init', '-b', 'main'], repoPath);
+    await runGit(['config', 'user.name', 'Trio'], repoPath);
+    await runGit(['config', 'user.email', 'practice@trio.invalid'], repoPath);
+    fs.mkdirSync(path.join(repoPath, 'backend'));
+    fs.writeFileSync(path.join(repoPath, 'backend/service.ts'),
+      'export interface TaskInput { title: string; priority: number; }\nexport function computePriorityScore(items: TaskInput[]): number {\n  return items.reduce((sum, item) => sum + item.priority, 0) / items.length;\n}\n');
+    const workflowGraph = structuredClone(SCENARIOS.find(graph => graph.id === 'regression')!);
+    workflowGraph.name = '新手体验 · 修复空列表';
+    workflowGraph.nodes = workflowGraph.nodes.filter(node => node.kind !== 'tool_agent');
+    workflowGraph.edges = workflowGraph.edges.filter(edge => workflowGraph.nodes.some(node => node.id === edge.source));
+    for (const node of workflowGraph.nodes) {
+      if (node.kind === 'shell_verify') {
+        node.config.commands = ['git diff --check HEAD~1 HEAD'];
+        node.config.usePlanVerificationCommands = false;
+      }
+      if (node.kind === 'delivery_output') node.config.autoMergeOnPass = false;
+    }
+    return this.createAndStartRun({
+      repoPath, instruction: '任务列表为空时，平均优先级应显示 0，修复目前的 NaN。', topology: 'scheme_a',
+      workflowGraph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, enableAutoFailover: false, enableAutoSopRouting: false,
+        enableDeepseekAutoChore: false, requirePlanApproval: false, autoMergeOnPass: false },
+      acceptance: { compareBaseline: true, privateCriteria: true, criteria: '打开文件差异，确认空列表在计算平均值前直接返回 0。',
+        command: 'git grep -F "items.length === 0) return 0;" -- backend/service.ts' },
+    }, true);
+  }
+
   async createAndStartRun(params: {
     instruction: string;
     repoPath?: string;
@@ -210,22 +245,42 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     attachments?: ImageAttachment[];
     pinnedFiles?: string[];
     workflowGraph?: WorkflowGraph;
-  }): Promise<TaskRun> {
-    const workflowGraph = params.workflowGraph ? normalizeWorkflowGraph(params.workflowGraph) : undefined;
-    if (workflowGraph) {
-      const local = this.db.getAllModels().filter(model => model.vendor === 'local');
-      assertRunnableWorkflow(workflowGraph, new Set(local.map(model => model.id)));
-    }
+    autoRoute?: { fileCount: number; skipSop?: boolean };
+    acceptance?: TaskRun['acceptance'];
+  }, practice = false): Promise<TaskRun> {
     const runId = crypto.randomUUID();
     const rawInstruction = params.instruction.trim();
-    const { maskedText, secretCount } = secretVault.extractAndMask(runId, rawInstruction);
+    const command = params.acceptance?.command.trim() ?? '';
+    const criteria = params.acceptance?.criteria.trim() ?? '';
+    const privateCriteria = params.acceptance?.privateCriteria === true;
+    const compareBaseline = Boolean(command) && params.acceptance?.compareBaseline === true;
+    if (command.length > 2000 || /[\r\n\0]/.test(command) || criteria.length > 2000) throw new Error('验收条件或命令过长，命令仅支持单行。');
+    if ((command || criteria) && !params.autoRoute && !params.workflowGraph) throw new Error('预设验收需要节点工作流。');
+    const { maskedText } = secretVault.extractAndMask(runId, rawInstruction);
+    const maskedCriteria = secretVault.extractAndMask(runId, criteria).maskedText;
+    const { maskedText: safeCommand } = secretVault.extractAndMask(runId, command);
+    if (safeCommand !== command || secretVault.scrubText(runId, command) !== command) {
+      secretVault.clearRun(runId);
+      throw new Error('验收命令不能包含明文凭据，请在本机配置环境变量。');
+    }
+    const secretCount = Object.keys(secretVault.getEnvForRun(runId)).length;
+    const task = [rawInstruction, privateCriteria ? undefined : criteria].filter(Boolean).join('\n');
+    const config = this.db.getConfig();
+    const local = config.customModels.filter(model => model.vendor === 'local');
+    const routed = params.autoRoute && !params.workflowGraph ? await selectWorkflow({
+      instruction: task, fileCount: params.autoRoute.fileCount, pinnedFiles: params.pinnedFiles,
+      attachments: params.attachments?.length, budget: params.switches.maxAgentCallsPerRun,
+    }, secretVault.scrubText(runId, [maskedText, privateCriteria ? undefined : maskedCriteria].filter(Boolean).join('\n')),
+    config.routingModelId ? this.db.resolveModelSpec(config.routingModelId) : undefined,
+    Object.values(params.roleBindings).some(binding => binding.channel === 'dry_run_sim'), config.credentials) : undefined;
+    const selected = params.workflowGraph ?? routed?.graph;
+    const workflowGraph = selected ? normalizeWorkflowGraph(selected) : undefined;
+    if (workflowGraph) assertRunnableWorkflow(workflowGraph, new Set(local.map(model => model.id)));
 
     const hasExplicitRepo = Boolean(params.repoPath && params.repoPath.trim());
     const effectiveRepoPath = hasExplicitRepo
       ? params.repoPath!.trim()
       : this.gitMgr.getOpsWorkspacePath();
-
-    const sandbox = await this.gitMgr.createRunSandbox(effectiveRepoPath, runId);
 
     const effectiveStageConfig = normalizeStageConfig(params.stageConfig, params.switches);
     const effectiveSwitches: AutomationSwitches = {
@@ -235,14 +290,34 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     // Determine whether this run matches an authorized DeepSeek SOP
     const autoSopEnabled = effectiveSwitches.enableAutoSopRouting !== false;
     let matchedSop: SopPlaybook | null = null;
-    if (!workflowGraph && params.explicitSopId) {
+    let sopExecution: TaskRun['sopExecution'];
+    if (params.explicitSopId) {
       matchedSop = this.db.getSopPlaybook(params.explicitSopId);
+      if (workflowGraph || !matchedSop?.authorizedForDeepseek || matchedSop.ignoredByUser ||
+        (matchedSop.projectKey && matchedSop.projectKey !== sopProjectKey(effectiveRepoPath))) {
+        secretVault.clearRun(runId);
+        throw new Error('SOP 未授权、项目不符或与指定工作流冲突。');
+      }
+    } else if (autoSopEnabled && !params.autoRoute?.skipSop && routed && workflowGraph && !params.attachments?.length && !secretCount
+      && supportsWorkflowSop(workflowGraph)) {
+      const worker = workflowGraph.nodes.find(node => node.kind === 'coder');
+      const chore = params.roleBindings.auto_chore;
+      const consistentMode = Object.values(params.roleBindings).every(binding => (binding.channel === 'dry_run_sim') === (chore.channel === 'dry_run_sim'));
+      if (worker && consistentMode) {
+        matchedSop = matchWorkflowSop(this.db, maskedText, effectiveRepoPath);
+        if (matchedSop) {
+          const { version, steps, pitfallsAndGuards } = matchedSop;
+          sopExecution = { version, steps, pitfallsAndGuards, nodeId: worker.id,
+            modelName: chore.customModelOverride || this.db.resolveModelSpec(chore.modelSpecId).displayName };
+        }
+      }
     } else if (!workflowGraph && autoSopEnabled) {
       matchedSop = matchAuthorizedSop(this.db, maskedText);
     }
+    const sandbox = await this.gitMgr.createRunSandbox(effectiveRepoPath, runId);
 
     // Remember user's preferred defaults (preserve existing lastRepoPath if ops run had blank repo)
-    const { defaultRoleBindings } = this.db.saveConfig({
+    const { defaultRoleBindings } = practice ? { defaultRoleBindings: params.roleBindings } : this.db.saveConfig({
       ...(hasExplicitRepo ? { lastRepoPath: effectiveRepoPath } : {}),
       defaultTopology: params.topology,
       defaultRoleBindings: params.roleBindings,
@@ -258,9 +333,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const now = new Date().toISOString();
     const run: TaskRun = {
       id: runId,
+      practice: practice || undefined,
       createdAt: now,
       updatedAt: now,
       instruction: maskedText,
+      acceptance: criteria || command ? { criteria: maskedCriteria, command, privateCriteria, compareBaseline } : undefined,
       repoPath: effectiveRepoPath,
       sourceBranch: sandbox.sourceBranch,
       integrationBranch: sandbox.integrationBranch,
@@ -294,8 +371,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       workflowGraph: workflowGraph ?? buildGraphFromLegacyConfig(effectiveStageConfig, params.topology, defaultRoleBindings, effectiveSwitches),
       matchedSopId: matchedSop?.id,
       matchedSopName: matchedSop?.name,
+      sopExecution,
       maskedSecretsCount: secretCount > 0 ? secretCount : undefined,
-      agentCallCount: 0,
+      routingDecision: routed?.decision,
+      agentCallCount: routed?.calls ?? 0,
       callsBySlot: {},
     };
 
@@ -317,7 +396,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         'auto_chore',
         'phase',
         `⚡ 命中已授权 SOP：${matchedSop.name} (v${matchedSop.version})`,
-        `已跳过重型架构规划，自动路由至 DeepSeek SOP 执行管线（共 ${matchedSop.steps.length} 步，高危/不可逆步骤将强制经过 Astra 前置审计门禁）。`,
+        sopExecution ? `执行节点交给 ${sopExecution.modelName}，复用 ${sopExecution.steps.length} 步和 ${sopExecution.pitfallsAndGuards.length} 条检查点。保留原工作流的复核与验收。`
+          : `已跳过重型架构规划，自动路由至 DeepSeek SOP 执行管线（共 ${matchedSop.steps.length} 步，高危/不可逆步骤将强制经过 Astra 前置审计门禁）。`,
       );
     } else {
       this.emitTelemetry(
@@ -338,14 +418,43 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
-  /**
-   * Promotes any standard run into an authorized DeepSeek SOP playbook.
-   */
-  promoteRunToSop(runId: string): { sop: SopPlaybook; run: TaskRun } {
+  previewSopMatch(instruction: string, repoPath: string, criteria = ''): string | undefined {
+    const config = this.db.getConfig();
+    if (config.defaultSwitches.enableAutoSopRouting === false || !instruction.trim()) return;
+    const chore = config.defaultRoleBindings.auto_chore;
+    if (Object.values(config.defaultRoleBindings).some(binding => (binding.channel === 'dry_run_sim') !== (chore.channel === 'dry_run_sim'))) return;
+    const scratch = crypto.randomUUID();
+    const { secretCount } = secretVault.extractAndMask(scratch, [instruction, criteria].join('\n'));
+    secretVault.clearRun(scratch);
+    if (secretCount) return;
+    const sop = matchWorkflowSop(this.db, instruction, repoPath.trim() || this.gitMgr.getOpsWorkspacePath());
+    if (sop) return `${sop.name} · ${chore.customModelOverride || this.db.resolveModelSpec(chore.modelSpecId).displayName}`;
+  }
+
+  previewWorkflowSop(runId: string): SopPlaybook {
     const run = this.mustGetRun(runId);
-    const existing = run.sopSuggestion?.sopId
+    if (!canLearnWorkflowSop(run)) throw new Error('仅可提炼已通过且没有豁免或追加任务的节点工作流。');
+    const candidate = run.sopCandidateId && this.db.getSopPlaybook(run.sopCandidateId);
+    if (candidate && !candidate.authorizedForDeepseek && candidate.sourceRunId === run.id) return candidate;
+    return synthesizeSopFromRun(run);
+  }
+
+  promoteRunToSop(runId: string, options?: { name: string; checks: number[] }): { sop: SopPlaybook; run: TaskRun } {
+    const run = this.mustGetRun(runId);
+    const graph = run.executionMode === 'workflow_graph';
+    const existing = graph ? this.previewWorkflowSop(runId) : run.sopSuggestion?.sopId
       ? this.db.getSopPlaybook(run.sopSuggestion.sopId)
       : null;
+    if (options && existing && graph) {
+      const name = options.name.trim();
+      if (name.length < 4 || name.length > 80 || /[\r\n]/.test(name)) throw new Error('请填写 4 到 80 个字的 SOP 名称。');
+      const scratch = crypto.randomUUID();
+      const masked = secretVault.extractAndMask(scratch, name).maskedText;
+      secretVault.clearRun(scratch);
+      if (masked !== name) throw new Error('SOP 名称不能包含敏感凭据。');
+      existing.name = name;
+      existing.pitfallsAndGuards = existing.pitfallsAndGuards.filter((_, index) => options.checks.includes(index));
+    }
 
     const sop = existing
       ? this.db.upsertSopPlaybook({
@@ -367,7 +476,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       'auto_chore',
       'phase',
       `⚡ 已提炼并授权 DeepSeek SOP：${sop.name} (v${sop.version} · ${sop.evolutionStage.toUpperCase()})`,
-      `后续同类任务命中指纹 [${sop.fingerprint}] 时将自动直派 DeepSeek 执行并受 Astra 高危步骤前置审计护航。`,
+      graph ? '在当前项目使用自动安排，输入 SOP 名称或原任务即可匹配。高风险或复杂任务仍按原工作流执行。'
+        : `后续同类任务命中指纹 [${sop.fingerprint}] 时将自动直派 DeepSeek 执行并受 Astra 高危步骤前置审计护航。`,
     );
     this.broadcastRun(run);
     return { sop, run };
@@ -471,6 +581,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     patch: Partial<RoleBinding>,
   ): TaskRun {
     const run = this.mustGetRun(runId);
+    if (run.practice) throw new Error('新手体验固定为离线演练，不能切换通道。');
     run.roleBindings[slotId] = normalizeModelBinding({
       ...run.roleBindings[slotId],
       ...patch,
@@ -824,6 +935,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
   async mergeRunToMainRepo(runId: string): Promise<TaskRun> {
     const initial = this.mustGetRun(runId);
+    if (initial.executionMode === 'workflow_graph' && initial.status !== 'ready_to_merge') {
+      throw new Error('该工作流尚未完成交付验收，不能直接合并。');
+    }
     if (!initial.worktreePath || initial.status === 'completed_merged') {
       throw new Error('此任务没有可合并的沙箱分支。');
     }
@@ -842,11 +956,33 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
   }
 
+  private requestFreshAcceptance(run: TaskRun) {
+    const delivery = run.workflowGraph?.nodes.find(node => node.kind === 'delivery_output');
+    if (!delivery || !run.workflowRuntime) throw new Error('缺少交付节点，请重新启动工作流。');
+    run.deliveryEvidence = undefined;
+    run.workflowRuntime.waiting = { nodeId: delivery.id, kind: 'acceptance' };
+    run.status = 'waiting_human_arbitration';
+    run.statusMessage = '交付内容已变化，原验收记录失效，请重新验收。';
+    this.broadcastRun(run);
+    return run;
+  }
+
   private async mergeSandbox(run: TaskRun): Promise<TaskRun> {
-    await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
-    const merge = () => this.gitMgr.mergeBackToMainRepo(
-      run.repoPath, run.integrationBranch, 'feat(ai-hub): ' + run.instruction.slice(0, 72), run.sourceBranch,
-    );
+    const sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
+    if (run.acceptance && (run.deliveryEvidence?.sha !== sha || run.deliveryEvidence.decision === 'pending')) {
+      return this.requestFreshAcceptance(run);
+    }
+    const merge = async () => {
+      if (run.acceptance) {
+        const upstream = await runGit(['rev-parse', 'refs/heads/' + run.sourceBranch], run.repoPath);
+        if (await runGit(['merge-base', upstream, sha], run.repoPath) !== upstream) {
+          throw new MainMergeConflict('主分支已更新，需要重新验收。');
+        }
+      }
+      return this.gitMgr.mergeBackToMainRepo(
+        run.repoPath, run.integrationBranch, 'feat(ai-hub): ' + run.instruction.slice(0, 72), run.sourceBranch,
+      );
+    };
     let mergedSha: string;
     try {
       mergedSha = await merge();
@@ -894,6 +1030,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       const diff = await this.gitMgr.captureDiffAgainst(run.worktreePath, upstream);
       run.finalDiffPatch = diff.diffPatch;
       run.finalChangedFiles = diff.changedFiles;
+      if (run.acceptance) return this.requestFreshAcceptance(run);
       this.broadcastRun(run);
       this.emitTelemetry(run, 'executor_lead', 'phase', '沙箱变基完成，重新合并主仓库',
         '已更新最终变更，共 ' + diff.changedFiles.length + ' 个文件。');
@@ -929,13 +1066,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       const latest = this.mustGetRun(runId);
       latest.finalDiffPatch = diff.diffPatch;
       latest.finalChangedFiles = diff.changedFiles;
+      latest.deliveryEvidence = undefined;
       const round = latest.rounds.at(-1);
       if (round) {
         const roundDiff = await this.gitMgr.captureDiffAgainst(latest.worktreePath, round.baseCommitSha);
         round.diffPreview = roundDiff.diffPatch;
         round.changedFiles = roundDiff.changedFiles;
       }
-      this.broadcastRun(latest);
+      if (latest.acceptance && latest.status === 'ready_to_merge') this.requestFreshAcceptance(latest);
+      else this.broadcastRun(latest);
       return { ok: true, run: latest };
     } finally {
       this.editingSandboxes.delete(runId);
@@ -1095,6 +1234,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   }
 
   private appendIncrementalRound(run: TaskRun, item: QueuedUserMessage, baseCommitSha: string, title: string): RoundSpec {
+    run.deliveryEvidence = undefined;
     if (!run.plan) {
       run.plan = {
         summary: `增量演进计划：${run.instruction.slice(0, 60)}`,
@@ -1503,14 +1643,37 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       if (run.executionMode === 'workflow_graph') {
         await executeWorkflowGraphRun(run, {
           git: this.gitMgr, signal,
+          onDelivery: snapshot => {
+            if (snapshot.practice) return;
+            if (snapshot.sopExecution && !snapshot.sopExecution.recorded && snapshot.matchedSopId) {
+              const used = this.db.getSopPlaybook(snapshot.matchedSopId);
+              if (used && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'
+                && !snapshot.workflowRuntime?.finalForced?.length && !snapshot.rounds.some(round => round.verificationStatus === 'waived')) {
+                this.db.upsertSopPlaybook({ ...used, occurrenceCount: used.occurrenceCount + 1,
+                  stats: { ...used.stats, successCount: used.stats.successCount + 1 } });
+              }
+              snapshot.sopExecution.recorded = true;
+            } else if (snapshot.switches.enableAutoSopRouting !== false && canLearnWorkflowSop(snapshot)) {
+              snapshot.sopSuggestion = recordRunAndCheckSopTrigger(this.db, snapshot);
+            }
+          },
+          confirmSop: snapshot => {
+            const current = snapshot.matchedSopId && this.db.getSopPlaybook(snapshot.matchedSopId);
+            if (!current || !current.authorizedForDeepseek || current.ignoredByUser || current.version !== snapshot.sopExecution?.version) {
+              throw new Error('SOP 已撤销或变更，请重新启动任务。');
+            }
+          },
           publish: (snapshot) => { if (!signal.aborted) this.broadcastRun(snapshot); },
           read: () => this.mustGetRun(runId),
           invoke: (turn) => this.invokeRunAgent(runId, {
             ...turn, db: this.db, agyBridgeScriptPath: this.agyBridgeScriptPath, onBeforeInvoke: budgetHook,
+            ...(run.practice ? { purposeTag: 'practice_' + turn.purposeTag,
+              binding: { ...turn.binding, channel: 'dry_run_sim' as const, fallbackChannel: undefined, fallbackModelSpecId: undefined },
+              allowShellCommands: false } : {}),
             onFailover: (from, to, error) => failoverHook(turn.slotId, from, to, error),
           }),
           modelName: (id) => this.db.resolveModelSpec(id).displayName,
-          memory: (snapshot, extraPinned) => buildProjectMemoryPromptBlock(this.db, snapshot.worktreePath,
+          memory: (snapshot, extraPinned) => snapshot.practice ? '' : buildProjectMemoryPromptBlock(this.db, snapshot.worktreePath,
             snapshot.repoPath, [...new Set([...(snapshot.pinnedFiles ?? []), ...(extraPinned ?? [])])]),
           log: (slot, kind, title, content, model) => this.emitTelemetry(this.mustGetRun(runId), slot, kind, title, content, model),
           notify: (title, body) => this.emit('attention_needed', { runId, title, body }),
@@ -3016,6 +3179,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
    */
   async exportOrCreatePullRequest(runId: string): Promise<PrBundleResult> {
     const run = this.mustGetRun(runId);
+    if (run.practice) throw new Error('新手体验不会创建或发布 PR。');
 
     let patchText = run.finalDiffPatch || '';
     if (!patchText) {

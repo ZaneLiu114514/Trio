@@ -2,9 +2,10 @@ import { Check, SlidersHorizontal, X, Zap } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { WORKFLOW_NODES, type WorkflowNode, type WorkflowNodeConfig } from '../../electron/core/workflowGraph.ts';
 import type { ModelSpec } from '../types/ipc';
+import { CHANNEL_LABELS } from '../constants/ui';
 
 const channels = [
-  ['', '默认'], ['cli_sdk', 'CLI/SDK'], ['api_harness', 'API'], ['dry_run_sim', '演练'],
+  ['', '默认'], ['cli_sdk', CHANNEL_LABELS.cli_sdk], ['api_harness', CHANNEL_LABELS.api_harness], ['dry_run_sim', CHANNEL_LABELS.dry_run_sim],
 ] as const;
 const thinkingLevels = ['medium', 'high', 'xhigh', 'max'];
 

@@ -104,7 +104,7 @@ export function WorkflowSwitchMenu({ graph, library, channel, onSelect, onSetCha
       className="inline-flex min-w-0 max-w-[245px] items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-violet-200 hover:bg-violet-400/10"
       onClick={() => { locate(); setTier(undefined); setPartner(containsActive(tier2.astra) ? 'astra' : 'fable'); setOpen(!open); }}>
       <GitFork size={13} className="shrink-0" />
-      <span className="truncate">{automatic ? '智能路由 · ' + route.label : '节点工作流 · ' + graph.name}</span>
+      <span className="truncate">{automatic ? '自动安排' : '手动 · ' + graph.name}</span>
       <ChevronDown size={13} className="shrink-0" />
     </button>
     {open && createPortal(

@@ -1,4 +1,5 @@
 import { TokenTelemetryBar } from './TokenTelemetryBar';
+import type { AcceptanceSpec, ModelSpec } from '../../electron/core/types.ts';
 import { WorkflowSwitchMenu, type WorkflowSwitchProps } from './WorkflowSwitchMenu';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -23,6 +24,14 @@ import {
 } from './ComposerContextBar';
 
 interface HeroComposerProps {
+  router?: ModelSpec;
+  onWelcome: () => void;
+  skipSop: boolean;
+  onSkipSop: (skip: boolean) => void;
+  sopEnabled: boolean;
+  sopPreview?: string;
+  acceptance: AcceptanceSpec;
+  onAcceptance: (next: AcceptanceSpec) => void;
   workflow: WorkflowSwitchProps;
   usageMetrics?: RunUsageMetrics;
   repoPath: string;
@@ -44,6 +53,8 @@ interface HeroComposerProps {
 type ComposerPopover = 'assets' | 'repo' | null;
 
 export const HeroComposer: React.FC<HeroComposerProps> = ({
+  router, sopPreview, acceptance, onAcceptance,
+  onWelcome, skipSop, onSkipSop, sopEnabled,
   workflow,
   usageMetrics,
   repoPath,
@@ -113,6 +124,7 @@ export const HeroComposer: React.FC<HeroComposerProps> = ({
           <p className="text-[13px] text-zinc-500 mt-2">
             {workflow.automatic ? '选好项目，说说想改什么。Trio 会自动安排开发和检查。' : `本次按「${workflow.graph.name}」执行`}
           </p>
+          <button type="button" data-open-practice onClick={onWelcome} className="mt-2 text-xs text-emerald-300 hover:underline">新手体验 · 免密练习</button>
         </div>
 
         {/* Single Floating Composer Card */}
@@ -155,7 +167,7 @@ export const HeroComposer: React.FC<HeroComposerProps> = ({
             onPaste={(e) => void ctx.handlePaste(e)}
             onClick={(e) => ctx.syncAtFromElement(instruction, e.currentTarget.selectionStart)}
             onKeyDown={(e) => ctx.handleKeyDown(e, onLaunch, canSend)}
-            placeholder="描述你要实现的研发需求、模块边界或重构目标…（支持 Ctrl+V 粘贴截图与 @文件 锚定，Enter 启动）"
+            placeholder="例如，修复白板断网重连后便签重复的问题。可粘贴截图或 @ 文件。"
             className="w-full bg-transparent text-[13.5px] leading-relaxed text-zinc-100 placeholder-zinc-500 resize-none focus:outline-none px-1 py-0.5"
           />
 
@@ -356,14 +368,43 @@ export const HeroComposer: React.FC<HeroComposerProps> = ({
           </div>
         </div>
         {workflow.automatic && instruction.trim() && <div data-route-preview className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-2 text-[11px] text-zinc-400">
-          <span className="text-emerald-300">{workflow.graph.name}</span>
-          <span>{workflow.route.reason} · 预计至少 {workflow.route.minimum} 次调用</span>
+          {sopPreview && !skipSop ? <span className="text-emerald-300" data-sop-estimate>流程适用时复用 SOP · {sopPreview}</span>
+            : <span className="text-emerald-300">{router ? '发送后由' + (router.vendor === 'local' ? '本机 ' : '云端 ') + router.displayName + ' 选择流程' : '离线规则 · ' + workflow.graph.name}</span>}
+          <span>{router ? '分类计 1 次 · 分类不可用时使用备用流程' : workflow.route.reason}</span>
+          {router ? <span className="text-zinc-400">备用流程 · {workflow.graph.name}</span> : <span>预计至少 {workflow.route.minimum} 次调用</span>}
           {workflow.route.warning && <span role="status" className="text-amber-300">{workflow.route.warning}</span>}
-          <button type="button" className="ml-auto text-zinc-300 hover:underline" onClick={() => workflow.onSelect(workflow.graph)}>固定当前流程</button>
+          <button type="button" className="ml-auto text-zinc-300 hover:underline" onClick={() => workflow.onSelect(workflow.graph)}>{router ? '固定备用流程' : '固定当前流程'}</button>
         </div>}
-        <div className="px-2 pt-2.5 flex justify-center">
+        {workflow.automatic && sopEnabled && authorizedSopCount > 0 && <label className="flex items-center gap-2 px-2 pt-2 text-xs text-zinc-400">
+          <input type="checkbox" checked={!skipSop} disabled={launching} onChange={event => onSkipSop(!event.target.checked)} />
+          本次允许复用同项目已授权的 SOP，保留复核与验收
+        </label>}
+        <details className="px-2 pt-3 text-xs text-zinc-400">
+          <summary className="cursor-pointer hover:text-zinc-200">验收条件{acceptance.command || acceptance.criteria ? ' · 已设置' : '（可选）'}</summary>
+          <textarea aria-label="验收条件" rows={2} maxLength={2000} value={acceptance.criteria} disabled={launching}
+            onChange={event => onAcceptance({ ...acceptance, criteria: event.target.value })}
+            placeholder="例如，筛选后没有项目时显示空状态，清除筛选后列表恢复。"
+            className="mt-3 w-full rounded-lg bg-zinc-900 p-2 text-zinc-200" />
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={!!acceptance.privateCriteria} disabled={launching}
+              onChange={event => onAcceptance({ ...acceptance, privateCriteria: event.target.checked })} />
+            文字条件仅留给我核对，不提供给路由和执行模型
+          </label>
+          <input aria-label="验收命令" maxLength={2000} value={acceptance.command} disabled={launching}
+            onChange={event => onAcceptance({ ...acceptance, command: event.target.value })}
+            placeholder="本机验收命令（可选），例如 npm test"
+            className="mt-3 w-full rounded-lg bg-zinc-900 p-2 font-mono text-zinc-200" />
+          <p className="mt-1">仅填写可信命令。交付时在独立工作树执行，命令不提供给模型。原有测试或检查配置被改动时暂停。</p>
+          {acceptance.command.trim() && <label className="mt-2 flex items-start gap-2">
+            <input type="checkbox" checked={!!acceptance.compareBaseline} disabled={launching}
+              onChange={event => onAcceptance({ ...acceptance, compareBaseline: event.target.checked })} />
+            回归对照 · 先在原版额外执行一次同一命令。仅当原版失败、交付版通过时认可修复。请使用可重复、无外部副作用的命令。
+          </label>}
+        </details>
+        <details className="px-2 pt-2 text-xs text-zinc-500">
+          <summary className="cursor-pointer hover:text-zinc-200">{usageMetrics ? '上次用量' : '用量与耗时'}</summary>
           <TokenTelemetryBar metrics={usageMetrics} />
-        </div>
+        </details>
       </div>
     </div>
   );

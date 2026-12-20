@@ -36,13 +36,14 @@ export async function runShellVerification(
   cwd: string,
   timeoutMs = 90_000,
   signal?: AbortSignal,
-): Promise<{ passed: boolean; skipped: boolean; combinedOutput: string }> {
+): Promise<{ passed: boolean; skipped: boolean; interrupted?: boolean; combinedOutput: string }> {
   if (!commands.some(command => command.trim())) {
     return { passed: false, skipped: true, combinedOutput: '（本轮未配置额外验证命令，跳过执行）' };
   }
 
   const logs: string[] = [];
   let allPassed = true;
+  let interrupted = false;
 
   for (const cmd of commands) {
     signal?.throwIfAborted();
@@ -60,6 +61,7 @@ export async function runShellVerification(
       const onAbort = () => child.kill();
       signal?.addEventListener('abort', onAbort, { once: true });
       const timer = setTimeout(() => {
+        interrupted = true;
         child.kill();
         buf += `\n[TIMEOUT after ${timeoutMs}ms]`;
       }, timeoutMs);
@@ -76,6 +78,7 @@ export async function runShellVerification(
         resolve({ code: code ?? 1, output: buf.trim() });
       });
       child.on('error', (err) => {
+        interrupted = true;
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         resolve({ code: 1, output: String(err) });
@@ -93,6 +96,7 @@ export async function runShellVerification(
   return {
     passed: allPassed,
     skipped: false,
+    ...(interrupted ? { interrupted } : {}),
     combinedOutput: logs.join('\n\n'),
   };
 }

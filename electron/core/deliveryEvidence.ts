@@ -1,0 +1,53 @@
+import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
+import type { DeliveryEvidence, TaskRun } from './types.ts';
+
+const checkPath = /(^|\/)(?:__tests__|tests?|specs?|\.github\/workflows|\.circleci|testdata|fixtures)\/|(^|\/)(?:test_.*|.*(?:[._-](?:spec|test|tests)|Test|Tests)\.[^.]+|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig(?:\..+)?\.json|conftest\.py|setup\.cfg|requirements[^/]*\.txt|pyproject\.toml|pytest\.ini|tox\.ini|pom\.xml|build\.gradle(?:\.kts)?|Cargo\.toml|Makefile|(?:jest|vitest|playwright|cypress)\.config\..+|\.gitlab-ci\.yml)$/i;
+
+export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, signal: AbortSignal,
+  scrub: (value: string) => string, sha: string): Promise<NonNullable<DeliveryEvidence['baseline']>> {
+  const copy = await git.createChildWorktree(run.repoPath, run.id, 'acceptance', sha);
+  try {
+    const result = await runShellVerification([run.acceptance!.command], copy.worktreePath, 90_000, signal);
+    const clean = await runGit(['rev-parse', 'HEAD'], copy.worktreePath) === sha
+      && !await runGit(['status', '--porcelain', '--untracked-files=no'], copy.worktreePath);
+    const invalid = !clean || result.skipped || result.interrupted;
+    const output = (clean ? '' : '校验期间已跟踪文件发生变化，结果无效。\n') + scrub(result.combinedOutput).slice(0, 8000);
+    return { sha, status: invalid ? 'invalid' : result.passed ? 'passed' : 'failed', output };
+  } finally {
+    await git.removeChildWorktree(run.repoPath, copy.worktreePath, copy.branchName);
+  }
+}
+
+export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeManager, signal: AbortSignal,
+  scrub: (value: string) => string): Promise<DeliveryEvidence> {
+  const cwd = run.worktreePath;
+  const sha = await runGit(['rev-parse', 'HEAD'], cwd);
+  const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
+  const changedChecks = changes.split('\0').filter(file => checkPath.test(file));
+  const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',
+    decision: run.acceptance?.criteria ? 'pending' : 'not_required' };
+  if (!run.acceptance?.command) return evidence;
+  if (changedChecks.length) {
+    evidence.commandStatus = 'blocked';
+    evidence.output = '原有测试或运行配置已修改，未执行预设命令。请核对差异或要求返工。';
+  } else {
+    const result = await runAcceptanceCheck(run, git, signal, scrub, sha);
+    evidence.commandStatus = result.status === 'passed' ? 'passed' : 'failed';
+    evidence.output = result.output;
+    if (run.acceptance.compareBaseline &&
+      (evidence.baseline?.sha !== run.baselineSha || evidence.baseline.status !== 'failed')) {
+      evidence.commandStatus = 'blocked';
+      evidence.output = '未在原版复现失败，不能证明本次改动修复了问题。请检查命令和两次输出。\n' + result.output;
+    }
+  }
+  if (evidence.commandStatus !== 'passed') evidence.decision = 'pending';
+  return evidence;
+}
+
+export function canAutoMerge(run: TaskRun) {
+  const evidence = run.deliveryEvidence;
+  return !run.practice && evidence && evidence.commandStatus === 'passed' && !!run.acceptance?.command && evidence.decision === 'not_required' && !evidence.changedChecks.length
+    && evidence.sha === run.rounds.at(-1)?.latestCommitSha
+    && !run.workflowRuntime?.finalForced?.length && run.rounds.length > 0
+    && run.rounds.every(record => record.verificationStatus === 'passed' && record.crossReviews.at(-1)?.gatePassed !== false);
+}

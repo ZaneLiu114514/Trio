@@ -184,6 +184,7 @@ export interface SopPhaseStep {
 
 export interface SopPlaybook {
   id: string;
+  projectKey?: string;
   version: number;
   evolutionStage: SopEvolutionStage;
   name: string;
@@ -320,6 +321,7 @@ export interface DualCrossReviewResult {
 }
 
 export interface RoundExecutionRecord {
+  verificationSources?: ('workflow' | 'plan')[];
   verificationStatus?: 'passed' | 'failed' | 'skipped' | 'waived';
   verificationSummary?: string;
   roundIndex: number;
@@ -427,7 +429,28 @@ export interface PlanAuditIteration {
   timestamp: string;
 }
 
+export interface AcceptanceSpec {
+  privateCriteria?: boolean;
+  compareBaseline?: boolean;
+  criteria: string;
+  command: string;
+}
+
+export interface DeliveryEvidence {
+  baseline?: { sha: string; status: 'passed' | 'failed' | 'invalid'; output: string };
+  sha: string;
+  changedChecks: string[];
+  commandStatus: 'passed' | 'failed' | 'blocked' | 'absent';
+  output?: string;
+  decision: 'pending' | 'accepted' | 'waived' | 'not_required';
+}
+
 export interface TaskRun {
+  practice?: boolean;
+  acceptance?: AcceptanceSpec;
+  deliveryEvidence?: DeliveryEvidence;
+  acceptanceBaseline?: DeliveryEvidence['baseline'];
+  routingDecision?: { source: 'rules' | 'model' | 'fallback'; reason: string; minimum: number; warning: string; modelName?: string; cloud?: boolean };
   title?: string;
   repoName?: string;
   usageMetrics?: RunUsageMetrics;
@@ -472,6 +495,12 @@ export interface TaskRun {
   nodeStates?: Record<string, WorkflowNodeRunState>;
   activeNodeIds?: string[];
   workflowRuntime?: WorkflowRuntime;
+  sopCandidateId?: string;
+  sopExecution?: Pick<SopPlaybook, 'version' | 'steps' | 'pitfallsAndGuards'> & {
+    nodeId: string;
+    modelName: string;
+    recorded?: boolean;
+  };
   matchedSopId?: string;
   matchedSopName?: string;
   maskedSecretsCount?: number;

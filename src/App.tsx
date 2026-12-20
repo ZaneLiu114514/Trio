@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Bell, X } from 'lucide-react';
 import { HeroComposer } from './components/HeroComposer';
+import { WelcomePanel } from './components/WelcomePanel';
 import { DeliveryFailureCard } from './components/DeliveryFailureCard';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { ProjectMemoryModal } from './components/ProjectMemoryModal';
@@ -13,7 +14,9 @@ import { TopTitlebar } from './components/TopTitlebar';
 import { WorkflowCanvas, type WorkspaceView } from './components/WorkflowCanvas';
 import { WorkflowShareModal } from './components/WorkflowShareModal';
 import { WorkflowLibrary } from './components/WorkflowLibrary';
-import { CATALOG, routeWorkflow, type RoutingMode } from '../electron/core/workflowCatalog.ts';
+import { SopCaptureModal } from './components/SopCaptureModal';
+import { CATALOG, routeWorkflow, supportsWorkflowSop, type RoutingMode } from '../electron/core/workflowCatalog.ts';
+import { routingEndpoint } from '../electron/core/routingModels.ts';
 import type { WorkflowSwitchProps } from './components/WorkflowSwitchMenu';
 import { buildGraphFromLegacyConfig, BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_NODES, type WorkflowGraph } from '../electron/core/workflowGraph.ts';
 import type { InspectorTab } from './constants/ui';
@@ -33,19 +36,28 @@ import type {
 
 export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
+  const [welcome, setWelcome] = useState(false);
+  const [skipSop, setSkipSop] = useState(false);
+  const dismissWelcome = () => {
+    localStorage.setItem('trio.welcome.seen', '1');
+    setWelcome(false);
+  };
   const [config, setConfig] = useState<AppPersistedConfig | null>(null);
   const [allModels, setAllModels] = useState<ModelSpec[]>([]);
+  const [builtinModels, setBuiltinModels] = useState<ModelSpec[]>([]);
   const [cliStatuses, setCliStatuses] = useState<CliToolStatus[]>([]);
   const [probingClis, setProbingClis] = useState(false);
 
   const [runs, setRuns] = useState<TaskRun[]>([]);
   const [sops, setSops] = useState<SopPlaybook[]>([]);
+  const [sopDraft, setSopDraft] = useState<{ runId: string; draft: SopPlaybook } | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [eventsByRun, setEventsByRun] = useState<Record<string, TelemetryEvent[]>>({});
 
   // Draft new task state
   const [draftRepoPath, setDraftRepoPath] = useState('');
   const [draftInstruction, setDraftInstruction] = useState('');
+  const [acceptance, setAcceptance] = useState<NonNullable<TaskRun['acceptance']>>({ criteria: '', command: '' });
   const [draftAttachments, setDraftAttachments] = useState<ImageAttachment[]>([]);
   const [draftPinnedFiles, setDraftPinnedFiles] = useState<string[]>([]);
   const [view, setView] = useState<WorkspaceView>('dialogue');
@@ -102,9 +114,12 @@ export const App: React.FC = () => {
         const boot = await window.aiHub.getBootstrap();
         if (!mounted) return;
         setConfig(boot.config);
+        setWelcome(!boot.runs.length && !boot.config.lastRepoPath && !boot.config.activeWorkflowGraph
+          && !localStorage.getItem('trio.welcome.seen'));
         if (boot.config.activeWorkflowGraph) setDraftGraph(boot.config.activeWorkflowGraph);
         setRouting(boot.config.workflowRouting ?? (boot.config.activeWorkflowGraph ? 'manual' : 'auto'));
         setAllModels(boot.allModels);
+        setBuiltinModels(boot.builtinModels);
         setCliStatuses(boot.cliStatuses);
         setRuns(boot.runs);
         setSops(boot.sops || []);
@@ -200,9 +215,11 @@ export const App: React.FC = () => {
     return () => { current = false; clearTimeout(timer); };
   }, [draftRepoPath, routing, activeRun]);
 
-  const route = useMemo(() => routeWorkflow({ instruction: draftInstruction, pinnedFiles: draftPinnedFiles,
+  const route = useMemo(() => routeWorkflow({ instruction: [draftInstruction, acceptance.privateCriteria ? undefined : acceptance.criteria].filter(Boolean).join('\n'), pinnedFiles: draftPinnedFiles,
     attachments: draftAttachments.length, fileCount, budget: config?.defaultSwitches.maxAgentCallsPerRun }),
-    [draftInstruction, draftPinnedFiles, draftAttachments.length, fileCount, config?.defaultSwitches.maxAgentCallsPerRun]);
+    [draftInstruction, acceptance.criteria, acceptance.privateCriteria, draftPinnedFiles, draftAttachments.length, fileCount, config?.defaultSwitches.maxAgentCallsPerRun]);
+  const router = config?.routingModelId && !Object.values(config.defaultRoleBindings).some(binding => binding.channel === 'dry_run_sim')
+    && (config.defaultSwitches.maxAgentCallsPerRun ?? 36) > 3 ? allModels.find(model => model.id === config.routingModelId && routingEndpoint(model, config.credentials)) : undefined;
   const selectedGraph = routing === 'auto' ? route.graph : draftGraph;
   const displayGraph = useMemo(() => activeRun
     ? activeRun.workflowGraph ?? buildGraphFromLegacyConfig(activeRun.stageConfig, activeRun.topology, activeRun.roleBindings, activeRun.switches)
@@ -234,10 +251,11 @@ export const App: React.FC = () => {
     if (!window.aiHub) return;
     const chosen = await window.aiHub.chooseRepo();
     if (chosen) {
+      if (chosen !== draftRepoPath) setAcceptance({ criteria: '', command: '' });
       setDraftRepoPath(chosen);
       setDraftPinnedFiles([]);
     }
-  }, []);
+  }, [draftRepoPath]);
 
   const persistDefaults = useCallback(async (partial: Partial<AppPersistedConfig>) => {
     try {
@@ -331,17 +349,20 @@ export const App: React.FC = () => {
     try {
       const created = await window.aiHub.createRun({
         instruction: draftInstruction.trim(),
+        acceptance: acceptance.criteria.trim() || acceptance.command.trim() ? acceptance : undefined,
         repoPath: draftRepoPath.trim(),
         topology: config.defaultTopology,
         roleBindings: config.defaultRoleBindings,
         switches: config.defaultSwitches,
         attachments: draftAttachments.length ? draftAttachments : undefined,
         pinnedFiles: draftPinnedFiles.length ? draftPinnedFiles : undefined,
-        workflowGraph: explicitGraph ?? selectedGraph,
+        ...(routing === 'auto' && !explicitGraph ? { autoRoute: { fileCount, skipSop } } : { workflowGraph: explicitGraph ?? selectedGraph }),
       });
       setRuns((prev) => prev.some((run) => run.id === created.id) ? prev : [created, ...prev]);
       setSelectedRunId(created.id);
       setDraftInstruction('');
+      setSkipSop(false);
+      setAcceptance({ criteria: '', command: '' });
       setDraftAttachments([]);
       setDraftPinnedFiles([]);
     } catch (err) {
@@ -352,7 +373,7 @@ export const App: React.FC = () => {
     } finally {
       setLaunching(false);
     }
-  }, [config, draftAttachments, selectedGraph, draftInstruction, draftPinnedFiles, draftRepoPath]);
+  }, [config, draftAttachments, selectedGraph, draftInstruction, draftPinnedFiles, draftRepoPath, routing, fileCount, skipSop, acceptance]);
 
   const saveGraph = useCallback(async (draft: WorkflowGraph) => {
     const graph = CATALOG.some((template) => template.id === draft.id)
@@ -457,7 +478,7 @@ export const App: React.FC = () => {
       await refreshSops();
       setBanner({
         kind: 'info',
-        text: `已从 SKILL.md 导入通用 SOP：${imported.name} (v${imported.version})`,
+        text: `已导入「${imported.name}」。请检查步骤后在技能库中手动授权。`,
       });
     },
     [refreshSops],
@@ -481,16 +502,34 @@ export const App: React.FC = () => {
     [refreshSops],
   );
 
-  const handlePromoteRunToSop = useCallback(
-    async (runId: string) => {
+  const saveRunSop = useCallback(
+    async (runId: string, options?: { name: string; checks: number[] }, prefill?: boolean) => {
       if (!window.aiHub) return;
-      const res = await window.aiHub.promoteRunToSop(runId);
+      const res = await window.aiHub.promoteRunToSop(runId, options);
       setRuns((prev) => prev.map((r) => (r.id === res.run.id ? res.run : r)));
+      setSopDraft(null);
+      if (prefill) {
+        setSelectedRunId(null);
+        setDraftRepoPath(res.run.repoPath);
+        setDraftInstruction(res.sop.name);
+        setRouting('auto');
+        setView('dialogue');
+      }
       await refreshSops();
-      setBanner({ kind: 'info', text: `已提炼并授权 DeepSeek SOP：${res.sop.name}` });
+      setBanner({ kind: 'info', text: `已保存并授权 SOP「${res.sop.name}」${prefill ? ' · 确认后发送新任务' : ''}` });
     },
     [refreshSops],
   );
+
+  const handlePromoteRunToSop = async (run: TaskRun) => {
+    try {
+      if (run.executionMode === 'workflow_graph') {
+        setSopDraft({ runId: run.id, draft: await window.aiHub.previewWorkflowSop(run.id) });
+      } else await saveRunSop(run.id);
+    } catch (error) {
+      setBanner({ kind: 'error', text: String(error) });
+    }
+  };
 
   const handleAuthorizeSopSuggestion = useCallback(
     async (runId: string) => {
@@ -536,11 +575,41 @@ export const App: React.FC = () => {
     () => sops.filter((s) => s.authorizedForDeepseek && !s.ignoredByUser).length,
     [sops],
   );
+  const [sopPreview, setSopPreview] = useState<string>();
+  useEffect(() => {
+    setSopPreview(undefined);
+    if (activeRun || !window.aiHub || routing !== 'auto' || !authorizedSopCount || !draftInstruction.trim()
+      || (!router && !supportsWorkflowSop(route.graph)) || draftAttachments.length || config?.defaultSwitches.enableAutoSopRouting === false) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void window.aiHub.previewSopMatch(draftInstruction, draftRepoPath, acceptance.criteria)
+        .then(match => { if (!cancelled) setSopPreview(match); }).catch(() => {});
+    }, 180);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [activeRun, routing, authorizedSopCount, sops, draftInstruction, draftRepoPath, draftAttachments.length, route.graph, router, config, acceptance.criteria]);
 
   const openInspectorOn = useCallback((tab: InspectorTab) => {
     setInspectorTab(tab);
     setInspectorOpen(true);
   }, []);
+
+  const startPractice = async () => {
+    if (launching) return;
+    setLaunching(true);
+    setBanner(null);
+    try {
+      const created = await window.aiHub.startPractice();
+      setRuns(previous => previous.some(run => run.id === created.id) ? previous : [created, ...previous]);
+      setSelectedRunId(created.id);
+      setView('split');
+      setInspectorOpen(false);
+      dismissWelcome();
+    } catch (error) {
+      setBanner({ kind: 'error', text: '启动练习失败，请检查本机 Git 和磁盘权限。' + String(error) });
+    } finally {
+      setLaunching(false);
+    }
+  };
 
   const currentEvents = selectedRunId ? eventsByRun[selectedRunId] || [] : [];
 
@@ -590,6 +659,9 @@ export const App: React.FC = () => {
             }}
             onNewTask={() => {
               setSelectedRunId(null);
+              setView('dialogue');
+              setWelcome(false);
+              setSkipSop(false);
               setInspectorOpen(false);
               setBanner(null);
             }}
@@ -652,6 +724,13 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {activeRun?.practice && <div data-practice-guide className="flex shrink-0 flex-wrap items-center gap-3 border-b border-emerald-300/20 bg-emerald-300/5 px-4 py-3 text-xs text-emerald-200">
+            <strong>新手体验 · 模拟模型</strong>
+            <span>{activeRun.status === 'ready_to_merge' ? '体验完成。选中画布上的编码节点，还可以试试局部重跑。'
+              : activeRun.deliveryEvidence ? '查看文件差异，再回到对话里确认是否符合条件。' : '点击画布节点查看各自的分工与输出。'}</span>
+            {activeRun.finalDiffPatch && <button className="font-medium underline" onClick={() => openInspectorOn('diff')}>查看文件差异</button>}
+            <button className="ml-auto underline" onClick={() => { setSelectedRunId(null); setView('dialogue'); setInspectorOpen(false); }}>返回新任务</button>
+          </div>}
           <div className={`flex-1 min-h-0 min-w-0 flex overflow-hidden ${view === 'split' ? 'flex-col xl:flex-row' : ''}`}>
             {view !== 'dialogue' && (
               <div className={view === 'split'
@@ -666,6 +745,7 @@ export const App: React.FC = () => {
                   repoPath={draftRepoPath} instruction={draftInstruction} launching={launching}
                   onChange={(graph) => { setRouting('manual'); setDraftGraph(graph); }} onActivate={activateGraph} onSave={saveGraph} onPickRepo={() => void handlePickRepo()}
                   onImport={importWorkflow} onOpenImport={workflowSwitch.onImport} onOpenShare={workflowSwitch.onShare}
+                  onCaptureSop={() => activeRun && void handlePromoteRunToSop(activeRun)}
                   onInstruction={setDraftInstruction} onLaunch={() => void handleLaunch()} onView={setView}
                   onApprove={(replan) => activeRun && void window.aiHub.approvePlan(activeRun.id, { replan })}
                   onArbitrate={(retry) => activeRun && void window.aiHub.resolveArbitration(activeRun.id,
@@ -673,9 +753,17 @@ export const App: React.FC = () => {
               </div>
             )}
             {view !== 'canvas' && <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
-            {activeRun === null ? (
+            {activeRun === null && welcome ? <WelcomePanel busy={launching} onSkip={dismissWelcome}
+              onStart={() => void startPractice()} onConnect={() => { dismissWelcome(); setSettingsOpen('channels'); }}
+              onOpen={() => { dismissWelcome(); void handlePickRepo(); }} /> : activeRun === null ? (
               <HeroComposer
+                onWelcome={() => setWelcome(true)}
+                skipSop={skipSop} onSkipSop={setSkipSop} sopEnabled={config.defaultSwitches.enableAutoSopRouting !== false}
                 workflow={workflowSwitch}
+                router={router}
+                sopPreview={sopPreview}
+                acceptance={acceptance}
+                onAcceptance={setAcceptance}
                 usageMetrics={runs[0]?.usageMetrics}
                 repoPath={draftRepoPath}
                 instruction={draftInstruction}
@@ -684,6 +772,7 @@ export const App: React.FC = () => {
                 authorizedSopCount={authorizedSopCount}
                 launching={launching}
                 onChangeRepoPath={(p) => {
+                  if (p !== draftRepoPath) setAcceptance({ criteria: '', command: '' });
                   setDraftRepoPath(p);
                   setDraftPinnedFiles([]);
                 }}
@@ -725,8 +814,9 @@ export const App: React.FC = () => {
                 onRemoveQueuedMessage={(id) => handleRemoveQueuedMessage(activeRun.id, id)}
                 onSteerQueuedMessage={(id) => handleSteerQueuedMessage(activeRun.id, id)}
                 onOpenInspector={openInspectorOn}
-                onPromoteRunToSop={() => void handlePromoteRunToSop(activeRun.id)}
-                onAuthorizeSopSuggestion={() => void handleAuthorizeSopSuggestion(activeRun.id)}
+                onPromoteRunToSop={() => void handlePromoteRunToSop(activeRun)}
+                onAuthorizeSopSuggestion={() => activeRun.executionMode === 'workflow_graph'
+                  ? void handlePromoteRunToSop(activeRun) : void handleAuthorizeSopSuggestion(activeRun.id)}
                 onDismissSopSuggestion={(forever) =>
                   void handleDismissSopSuggestion(activeRun.id, forever)
                 }
@@ -781,6 +871,10 @@ export const App: React.FC = () => {
       {workflowModal && <WorkflowShareModal mode={workflowModal.mode} graph={workflowModal.graph}
         onClose={() => setWorkflowModal(undefined)} onImport={importWorkflow} />}
 
+      {sopDraft && <SopCaptureModal draft={sopDraft.draft} enabled={config?.defaultSwitches.enableAutoSopRouting !== false}
+        canPrefill={!draftInstruction.trim() && !draftPinnedFiles.length && !draftAttachments.length && !acceptance.command && !acceptance.criteria}
+        onClose={() => setSopDraft(null)} onSave={(options, prefill) => saveRunSop(sopDraft.runId, options, prefill)} />}
+
       {/* SOP Library Modal */}
       {sopModalOpen && (
         <SopLibraryModal
@@ -804,7 +898,7 @@ export const App: React.FC = () => {
       {/* Credentials & Custom Models Settings Modal */}
       {settingsOpen && config && (
         <SettingsModal
-          builtinModels={allModels}
+          builtinModels={builtinModels}
           initialTab={settingsOpen}
           update={update}
           config={config}

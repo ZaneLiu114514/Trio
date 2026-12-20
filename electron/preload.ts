@@ -73,6 +73,7 @@ const api = {
   listEvents: (runId: string, limit?: number): Promise<TelemetryEvent[]> =>
     ipcRenderer.invoke('hub:list-events', runId, limit),
 
+  startPractice: (): Promise<TaskRun> => ipcRenderer.invoke('hub:start-practice'),
   createRun: (payload: {
     instruction: string;
     repoPath?: string;
@@ -84,6 +85,8 @@ const api = {
     attachments?: ImageAttachment[];
     pinnedFiles?: string[];
     workflowGraph?: WorkflowGraph;
+    autoRoute?: { fileCount: number; skipSop?: boolean };
+    acceptance?: TaskRun['acceptance'];
   }): Promise<TaskRun> => ipcRenderer.invoke('hub:create-run', payload),
 
   updateRoleBinding: (
@@ -157,8 +160,10 @@ const api = {
   upsertSop: (sop: SopPlaybook): Promise<SopPlaybook> => ipcRenderer.invoke('hub:upsert-sop', sop),
   deleteSop: (sopId: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('hub:delete-sop', sopId),
-  promoteRunToSop: (runId: string): Promise<{ sop: SopPlaybook; run: TaskRun }> =>
-    ipcRenderer.invoke('hub:promote-run-to-sop', runId),
+  previewSopMatch: (instruction: string, repoPath: string, criteria?: string): Promise<string | undefined> => ipcRenderer.invoke('hub:preview-sop-match', instruction, repoPath, criteria),
+  previewWorkflowSop: (runId: string): Promise<SopPlaybook> => ipcRenderer.invoke('hub:preview-workflow-sop', runId),
+  promoteRunToSop: (runId: string, options?: { name: string; checks: number[] }): Promise<{ sop: SopPlaybook; run: TaskRun }> =>
+    ipcRenderer.invoke('hub:promote-run-to-sop', runId, options),
   authorizeSopSuggestion: (runId: string): Promise<{ sop: SopPlaybook; run: TaskRun }> =>
     ipcRenderer.invoke('hub:authorize-sop-suggestion', runId),
   dismissSopSuggestion: (runId: string, ignoreForever?: boolean): Promise<TaskRun> =>

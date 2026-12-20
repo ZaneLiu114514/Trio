@@ -41,6 +41,14 @@ export function workflowSmokeScript(): string {
     const editor = () => canvas()?.querySelector('.wf-editor-drawer');
     const switchMenu = () => canvas()?.querySelector('[data-node-switch-menu]');
 
+    if (document.querySelector('[data-welcome]')) {
+      check(document.querySelector('[data-start-practice]'), 'missing practice action');
+      click('[data-skip-practice]');
+      await wait(() => document.querySelector('[data-open-practice]'), 'welcome cannot be skipped');
+      click('[data-open-practice]');
+      await wait(() => document.querySelector('[data-welcome]'), 'welcome cannot be reopened');
+      click('[data-skip-practice]');
+    }
     click('button[title="Trio 设置"]');
     await wait(settings, 'settings did not open');
     const tabIds = [...settings().querySelectorAll('[data-settings-tab]')].map((tab) => tab.dataset.settingsTab);
@@ -89,6 +97,7 @@ export function workflowSmokeScript(): string {
         settings().innerText.includes('安装 CLI') === (window.aiHub.supportsAgyInstall && mode !== 'sdk') &&
         !!settings().querySelector('[title="使用官方 CLI 登录 Google 账号"]') === (mode !== 'sdk'), 'wrong Antigravity fields: ' + mode);
     }
+    writeText(settings().querySelector('input[placeholder="sk-..."]'), 'smoke-classifier-fixture');
     click('[data-settings-tab="qq_push"]', settings());
     await wait(() => settings()?.innerText.includes('启用任务通知与'), 'Notification settings did not render');
     click('[data-settings-tab="mcp"]', settings());
@@ -110,6 +119,11 @@ export function workflowSmokeScript(): string {
     failover.click();
     await wait(async () => (await config()).defaultSwitches.enableAutoFailover === false, 'guardrail was not saved');
     const local = settings().querySelector('[data-local-settings]');
+    const router = settings().querySelector('[aria-label="智能路由模型"]');
+    check(router.value === 'neon' && router.querySelector('option[value="astra"]'), 'missing Neon default or Astra option');
+    router.value = 'astra';
+    router.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(() => settings()?.innerText.includes('可能产生 API 费用'), 'cloud disclosure missing');
     check(local, 'local model settings missing');
     clickText('LM Studio', local);
     await wait(() => local.querySelector('[aria-label="本地服务地址"]').value.endsWith(':1234/v1'), 'local provider not selected');
@@ -121,10 +135,19 @@ export function workflowSmokeScript(): string {
     await wait(() => !settings(), 'settings did not close', 500);
     const localId = (await config()).customModels.find(model => model.vendor === 'local')?.id;
     check(localId?.startsWith('local:'), 'local model was not saved');
+    check((await config()).routingModelId === 'astra', 'cloud router was not saved');
 
     const taskField = () => document.querySelector('textarea[aria-label="任务指令"]');
     writeText(taskField(), '修改按钮颜色');
     await wait(() => document.querySelector('[data-route-preview]')?.textContent.includes('单模型'), 'simple task not routed');
+    check(document.querySelector('[data-route-preview]').textContent.includes('云端'), 'cloud preview missing');
+    const criteria = document.querySelector('textarea[aria-label="验收条件"]');
+    check(!criteria.closest('details').open, 'acceptance should be collapsed initially');
+    criteria.closest('details').open = true;
+    writeText(criteria, '需要确保支付权限不变');
+    await wait(() => document.querySelector('[data-route-preview]')?.textContent.includes('三方全审'), 'acceptance did not affect preview');
+    writeText(criteria, '');
+    criteria.closest('details').open = false;
     writeText(taskField(), '重构支付权限');
     await wait(() => document.querySelector('[data-route-preview]')?.textContent.includes('三方全审'), 'high-risk task not routed');
     click('[data-composer-workflow-trigger]');
@@ -146,6 +169,7 @@ export function workflowSmokeScript(): string {
       return saved.workflowRouting === 'auto' && !saved.activeWorkflowGraph &&
         Object.values(saved.defaultRoleBindings).every((binding) => binding.channel === 'dry_run_sim');
     }, 'automatic channel switch persisted a draft');
+    await wait(() => !document.querySelector('[data-route-preview]')?.textContent.includes('云端'), 'simulation still advertises cloud classification');
     click('[data-composer-workflow-trigger]');
     await wait(() => !composerMenu(), 'menu did not close before pinning');
     clickText('固定当前流程', document.querySelector('[data-route-preview]'));

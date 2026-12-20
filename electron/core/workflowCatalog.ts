@@ -1,4 +1,5 @@
 import { autoLayoutWorkflowGraph, BUILTIN_WORKFLOW_TEMPLATES, makeWorkflowNode, WORKFLOW_TIER_CATALOG, type WorkflowGraph } from './workflowGraph.ts';
+import type { TaskRun } from './types.ts';
 
 const { tier1, tier2, tier3 } = WORKFLOW_TIER_CATALOG;
 
@@ -48,12 +49,67 @@ export const SCENARIOS = [direct,
 export const CATALOG = [...SCENARIOS, ...BUILTIN_WORKFLOW_TEMPLATES];
 export type RoutingMode = 'auto' | 'manual';
 
-export function routeWorkflow(input: { instruction: string; pinnedFiles?: string[]; fileCount?: number;
-  attachments?: number; budget?: number }) {
+export function canLearnWorkflowSop(run: TaskRun) {
+  return !run.practice && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
+    && !run.matchedSopId && !run.followUps?.length && !run.workflowRuntime?.finalForced?.length
+    && run.deliveryEvidence?.decision !== 'waived' && run.deliveryEvidence?.decision !== 'pending'
+    && run.rounds.length > 0 && run.rounds.every(round => round.status === 'passed'
+      && !['waived', 'failed'].includes(round.verificationStatus ?? '') && round.crossReviews.at(-1)?.gatePassed !== false);
+}
+
+export function supportsWorkflowSop(graph: WorkflowGraph) {
+  return [direct.id, tier1[0].id, tier2.astra[0].id, tier2.fable[0].id, 'regression'].includes(graph.id);
+}
+
+export interface RoutingInput {
+  instruction: string;
+  pinnedFiles?: string[];
+  fileCount?: number;
+  attachments?: number;
+  budget?: number;
+}
+
+export const ROUTE_OPTIONS = [
+  ...SCENARIOS,
+  tier1[0], tier2.fable[0], tier2.fable[1], tier3[0], tier3[1], tier3[2],
+];
+
+function reviewLevel(graph: WorkflowGraph) {
+  return graph.nodes.filter(node => node.kind === 'reviewer').length;
+}
+
+function routeResult(graph: WorkflowGraph, reason: string, cap: number) {
+  const minimum = graph.nodes.filter(node => ['planner', 'coder', 'commander', 'reviewer'].includes(node.kind)
+    || node.kind === 'delivery_output' && node.config.enableFinalAudit).length;
+  const selected = structuredClone(graph);
+  const level = reviewLevel(graph);
+  if (level >= 5) selected.nodes.find(node => node.kind === 'delivery_output')!.config.requireVerification = true;
+  const gate = selected.nodes.find(node => node.kind === 'code_consensus_gate');
+  if (gate && Number.isFinite(cap)) gate.config.maxReworkLoops = Math.min(3, Math.max(1, Math.floor((cap - minimum) / 4)));
+  const label = level >= 5 ? '三方全审' : level >= 3 ? '双审' : level ? '独立复核' : '单模型';
+  const warning = cap < minimum ? `预算 ${cap} 次，低于预计最低 ${minimum} 次，可能暂停` : '';
+  return { graph: selected, label, reason, minimum, warning };
+}
+
+export function modelWorkflow(id: string, risk: unknown, budget: number) {
+  const graph = ROUTE_OPTIONS.find(option => option.id === id);
+  if (!graph || !['low', 'normal', 'high'].includes(String(risk)) || typeof risk !== 'string') return;
+  if (risk === 'high' && reviewLevel(graph) < 5) return routeResult(tier3[0], '模型标记为高风险，启用三方全审', budget);
+  if (risk === 'normal' && !reviewLevel(graph)) return;
+  const result = routeResult(graph, graph.description || graph.name, budget);
+  return result.warning ? undefined : result;
+}
+
+export function routeWorkflow(input: RoutingInput) {
   const text = input.instruction.trim();
   const files = input.pinnedFiles ?? [];
-  const risk = /权限|鉴权|认证|授权|登录|支付|密钥|加密|数据库迁移|数据迁移|清库|生产环境|破坏性|并发|高可靠|安全审计|全审|全量重构|跨模块重构|架构重构|\b(auth\w*|payments?|crypto|migration[s]?|production|concurrency)\b/i.test([text, ...files].join(' '));
-  const parallel = /前后端|全栈|full.?stack/i.test(text) || (/前端|frontend/i.test(text) && /后端|backend/i.test(text));
+  const localStyle = /^(?:只|仅|帮我|请|把|将|调整|修改|更改|改|一下|\s)*登录(?:页(?:面)?|按钮|框)(?:的)?(?:按钮|标题|文字)?(?:的)?(?:颜色|字号|文案|样式|排版)(?:改成|改为|换成|调成|设置为)?(?:[红蓝绿黑白灰紫黄橙深浅]色?|#[\da-f]{3,8})?[。！!\s]*$/i.test(text);
+  const risk = /权限|鉴权|认证|授权|登录|支付|密钥|加密|数据库迁移|数据迁移|清库|生产环境|破坏性|并发|高可靠|安全审计|全审|数据丢失|冲突解决|幂等|资金|退款|\b(auth\w*|login|payments?|crypto|migration[s]?|production|concurrency|idempotenc[ey])\b/i.test([localStyle ? '' : text, ...files].join(' '));
+  const parallel = /前后端|全栈|full.?stack/i.test(text) || (/前端|frontend|客户端/i.test(text) && /后端|backend|服务端/i.test(text));
+  const refactor = /全量重构|跨模块重构|架构重构|(?:全仓|多模块|跨模块|全项目).{0,24}(?:迁移|重构|拆分)|重构.{0,18}(?:全仓|多个模块|架构)|refactor.*(?:architecture|across modules)/i.test(text);
+  const firmware = /嵌入式|固件|单片机|交叉编译|\b(stm32\w*|esp32\w*|freertos|firmware|embedded)\b/i.test(text);
+  const reproduce = /(?:复现|复刻|重现|实现).{0,40}(?:论文|算法|文献)|(?:论文|文献|论文中算法).{0,40}(?:复现|实现|复刻)|reproduc\w*.*(?:paper|algorithm)/i.test(text);
+  const regression = /回归(?:测试|用例|修复|问题)|复现.{0,18}(?:崩溃|异常|问题|bug)|修复.{0,20}(?:崩溃|异常|闪退|报错|失败|bug)|\bregression\b|\bfix\b.*\b(?:bug|crash)\b/i.test(text);
   const wide = files.length >= 5 || text.length > 450 || /跨模块|多模块|大规模|全仓|全项目|重构|refactor/i.test(text);
   const feature = /新建|新增|实现|开发|集成|接入|功能|模块|接口|feature|implement|\bapi\b/i.test(text);
   const small = /文案|错别字|拼写|注释|颜色|字号|样式|标点|排版|typo|readme|\bcss\b|wording/i.test(text);
@@ -63,9 +119,21 @@ export function routeWorkflow(input: { instruction: string; pinnedFiles?: string
   const cap = input.budget && input.budget > 0 ? input.budget : Infinity;
   let graph: WorkflowGraph;
   let reason: string;
-  if (risk || wide && (parallel || largeRepo || files.length >= 8)) {
+  if (refactor && !risk && cap >= 11) {
+    graph = SCENARIOS[4];
+    reason = '分步迁移并核对原有行为';
+  } else if (risk || refactor || wide && (parallel || largeRepo || files.length >= 8)) {
     graph = tier3[parallel && cap >= 12 ? 2 : cap >= 11 ? 1 : 0];
     reason = risk ? '涉及高风险变更，保留三方审查' : '改动范围较大，保留三方审查';
+  } else if (firmware || reproduce) {
+    graph = firmware ? SCENARIOS[3] : SCENARIOS[2];
+    reason = firmware ? '优先离线编译和主机回放' : '核对公式、样例和数值误差';
+  } else if (parallel && cap >= 10) {
+    graph = SCENARIOS[1];
+    reason = '前后端分工并验证接口契约';
+  } else if (regression && !wide && !parallel) {
+    graph = SCENARIOS[5];
+    reason = '先复现故障，再验证修复';
   } else if (design && !parallel && !wide && (feature || !small || input.attachments)) {
     graph = frontend;
     reason = '界面与交互由 Opus 实现，保留双审';
@@ -79,13 +147,5 @@ export function routeWorkflow(input: { instruction: string; pinnedFiles?: string
     graph = tier1[0];
     reason = text ? '常规任务，保留独立复核' : '等待任务描述';
   }
-  const minimum = graph.nodes.filter(node => ['planner', 'coder', 'commander', 'reviewer'].includes(node.kind)
-    || node.kind === 'delivery_output' && node.config.enableFinalAudit).length;
-  const selected = structuredClone(graph);
-  if (tier3.includes(graph)) selected.nodes.find(node => node.kind === 'delivery_output')!.config.requireVerification = true;
-  const gate = selected.nodes.find(node => node.kind === 'code_consensus_gate');
-  if (gate && Number.isFinite(cap)) gate.config.maxReworkLoops = Math.min(3, Math.max(1, Math.floor((cap - minimum) / 4)));
-  const label = graph === direct ? '单模型' : tier3.includes(graph) ? '三方全审' : tier2.fable.includes(graph) || graph === frontend ? '双审' : '独立复核';
-  const warning = cap < minimum ? `预算 ${cap} 次，低于预计最低 ${minimum} 次，可能暂停` : '';
-  return { graph: selected, label, reason, minimum, warning };
+  return routeResult(graph, reason, cap);
 }

@@ -22,7 +22,8 @@
     "test:instance": "npm run build:electron && electron tests/single-instance.cjs",
     "test:antigravity": "node --experimental-strip-types --test tests/antigravity.test.ts",
     "test:platform": "node --experimental-strip-types --test tests/platform.test.ts tests/windows-branding.test.mjs tests/dsh.test.ts tests/channelProbe.test.ts tests/deliveryFailure.test.ts tests/modelDefaults.test.ts",
-    "test": "npm run test:platform && npm run test:antigravity && npm run test:updater && node --experimental-strip-types tests/e2e-orchestrator.test.ts"
+    "test:routing": "node --experimental-strip-types --test tests/workflow-router.test.ts tests/workflow-experience.test.ts",
+    "test": "npm run test:platform && npm run test:antigravity && npm run test:updater && npm run test:routing && node --experimental-strip-types tests/e2e-orchestrator.test.ts"
   },
   "dependencies": {
     "lucide-react": "^0.475.0",

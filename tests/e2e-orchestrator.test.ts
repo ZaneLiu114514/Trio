@@ -11,6 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import ssh2 from 'ssh2';
 import { HubDatabase } from '../electron/core/db.ts';
 import { CATALOG, routeWorkflow } from '../electron/core/workflowCatalog.ts';
+import { selectWorkflow } from '../electron/core/workflowRouter.ts';
+import { canAutoMerge } from '../electron/core/deliveryEvidence.ts';
 import { assertRunnableWorkflow } from '../electron/core/graphEngine.ts';
 import { localBaseUrl, makeLocalModel, listLocalModels } from '../electron/core/localModels.ts';
 import {
@@ -41,7 +43,9 @@ import { buildQqDesktopPsScript, formatRemoteCommandReply, sendRemoteCommandRepl
 import { buildProjectMemoryPromptBlock, listRepoFiles } from '../electron/core/repoMemory.ts';
 import {
   exportSopToSkillMarkdown,
+  matchWorkflowSop,
   parseSkillMarkdownToSop,
+  synthesizeSopFromRun,
 } from '../electron/core/sopEngine.ts';
 import { SopScheduler } from '../electron/core/sopScheduler.ts';
 import { resolveSecretRef } from '../electron/core/sshExecutor.ts';
@@ -3418,8 +3422,15 @@ async function testWorkflowCatalogAndLocalModels(): Promise<void> {
     assert.equal(copy.id, preset.id);
   }
   assert.equal(routeWorkflow({ instruction: '修改按钮颜色' }).graph.id, 'quick_edit');
-  assert.equal(routeWorkflow({ instruction: '修复空列表崩溃' }).graph.id, 'tier1_1');
-  assert.equal(routeWorkflow({ instruction: '新增前后端接口' }).graph.id, 'tier2_fable_3');
+  assert.equal(routeWorkflow({ instruction: '修改登录按钮颜色' }).graph.id, 'quick_edit');
+  assert.equal(routeWorkflow({ instruction: '修改登录按钮颜色并更改鉴权逻辑' }).label, '三方全审');
+  assert.equal(routeWorkflow({ instruction: '修复空列表崩溃' }).graph.id, 'regression');
+  assert.equal(routeWorkflow({ instruction: '新增前后端接口' }).graph.id, 'fullstack');
+  assert.equal(routeWorkflow({ instruction: '按论文复现算法' }).graph.id, 'reproduce');
+  assert.equal(routeWorkflow({ instruction: '写一个 STM32F4 采集固件' }).graph.id, 'embedded');
+  assert.equal(routeWorkflow({ instruction: '跨模块重构' }).graph.id, 'refactor');
+  assert.equal(routeWorkflow({ instruction: '修改支付回调' }).label, '三方全审');
+  assert.equal(routeWorkflow({ instruction: '新增功能' }).label, '双审');
   const high = routeWorkflow({ instruction: '数据库迁移和支付权限变更', budget: 2 });
   assert.equal(high.label, '三方全审');
   assert.equal(high.graph.nodes.find(node => node.kind === 'delivery_output')?.config.requireVerification, true);
@@ -3443,6 +3454,9 @@ async function testWorkflowCatalogAndLocalModels(): Promise<void> {
     const message = write ? { role: 'assistant', content: '', tool_calls: [{ id: 'write-1', type: 'function',
       function: { name: 'write_file', arguments: JSON.stringify({ path: 'local.txt', content: 'local-only' }) } }] }
       : { role: 'assistant', content: 'local-ok' };
+    if (payload.model === 'router') message.content = JSON.stringify({ id: 'reproduce', risk: JSON.stringify(payload.messages).includes('支付权限变更') ? 'high' : 'normal', confidence: 0.96 });
+    if (payload.model === 'unsure') message.content = JSON.stringify({ id: 'reproduce', confidence: 0.35 });
+    if (payload.model === 'bad-id') message.content = JSON.stringify({ id: 'imported', confidence: 1 });
     res.end(JSON.stringify(req.method === 'GET' ? { data: [{ id: 'deepseek-local:8b' }] } : { choices: [{ message }] }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -3473,6 +3487,29 @@ async function testWorkflowCatalogAndLocalModels(): Promise<void> {
     await assert.rejects(call(spec.id, undefined, true), /已禁用工具/);
     await assert.rejects(call(spec.id, 'busy'), /503/);
     await assert.rejects(call('local:unbound'), /未绑定/);
+    const router = makeLocalModel(url, 'router');
+    db.saveConfig({ routingModelId: router.id, customModels: [spec, keySpec, router] });
+    assert.equal(db.getConfig().routingModelId, router.id);
+    const intent = { instruction: '对齐表三的指标', pinnedFiles: ['private.txt'] };
+    const before = requests.length;
+    assert.equal((await selectWorkflow(intent, intent.instruction, router, true)).calls, 0);
+    assert.equal((await selectWorkflow({ ...intent, budget: 3 }, intent.instruction, router)).calls, 0);
+    assert.equal(requests.length, before);
+    const routed = await selectWorkflow(intent, '已脱敏任务', router);
+    assert.equal(routed.graph.id, 'reproduce');
+    assert.equal(routed.decision.source, 'model');
+    assert.equal(routed.calls, 1);
+    assert.equal(requests.length, before + 1);
+    assert.doesNotMatch(JSON.stringify(requests.at(-1)?.payload), /private\.txt|对齐表三/);
+    assert.equal(requests.at(-1)?.payload.tools, undefined);
+    for (const name of ['unsure', 'bad-id', 'busy', 'invalid-json']) {
+      const fallback = await selectWorkflow(intent, intent.instruction, makeLocalModel(url, name));
+      assert.equal(fallback.decision.source, 'fallback');
+      assert.equal(fallback.graph.id, 'tier1_1');
+    }
+    const protectedRoute = await selectWorkflow({ instruction: '支付权限变更' }, '支付权限变更', router);
+    assert.equal(protectedRoute.decision.source, 'model');
+    assert.equal(protectedRoute.graph.nodes.find(node => node.kind === 'delivery_output')?.config.requireVerification, true);
     const graph = structuredClone(CATALOG[0]);
     const coder = graph.nodes.find(node => node.kind === 'coder')!;
     coder.config.modelSpecId = spec.id;
@@ -3506,6 +3543,163 @@ async function testWorkflowCatalogAndLocalModels(): Promise<void> {
   } finally { server.close(); db.close(); }
 }
 
+async function testWorkflowSop(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-sop-graph-'));
+  const db = new HubDatabase(path.join(root, 'state.sqlite'));
+  const orchestrator = new ControlPlaneOrchestrator({ db, gitMgr: new GitWorktreeManager(path.join(root, 'trees')), agyBridgeScriptPath: '' });
+  const repoPath = path.join(root, 'board');
+  const instruction = '核对白板重连后的便签状态';
+  const switches = { ...DEFAULT_AUTOMATION_SWITCHES, enableAutoSopRouting: true, sopRepeatThreshold: 2, autoMergeOnPass: false };
+  const params = { repoPath, instruction, switches, roleBindings: createDefaultRoleBindings('dry_run_sim'), topology: 'scheme_a' as const };
+  const ready = (id: string) => waitForRunStatus(orchestrator, db, id, ['ready_to_merge'], 60000);
+  try {
+    const first = await ready((await orchestrator.createAndStartRun({ ...params, workflowGraph: minimalWorkflow() })).id);
+    assert.ok(first.sopCandidateId);
+    assert.equal(first.sopSuggestion, undefined);
+    assert.equal(matchWorkflowSop(db, instruction, repoPath), null);
+    const second = await ready((await orchestrator.createAndStartRun({ ...params, autoRoute: { fileCount: 3 } })).id);
+    assert.equal(second.sopSuggestion?.occurrenceCount, 2);
+    assert.equal(second.sopSuggestion?.sopId, first.sopCandidateId);
+    const preview = orchestrator.previewWorkflowSop(second.id);
+    assert.match(preview.pitfallsAndGuards.join(' '), /边界防护/);
+    const rejected = structuredClone(second);
+    const attempt = structuredClone(rejected.rounds[0].crossReviews[0]);
+    attempt.gatePassed = false;
+    const report = attempt.workflowReports![0];
+    report.approved = false;
+    report.findings = [{ id: 'duplicate', reviewer: 'carbon_arch', severity: 'major', category: 'edge_case', file: 'board.ts',
+      title: '已删除的便签复活', detail: 'token=fixture-board-only', suggestedFix: '忽略失效移动 token=fixture-board-only' }];
+    rejected.rounds[0].crossReviews.unshift(attempt, attempt);
+    const checks = synthesizeSopFromRun(rejected).pitfallsAndGuards;
+    assert.equal(checks.filter(item => item.includes('忽略失效移动')).length, 1);
+    assert.ok(!checks.join('').includes('fixture-board-only'));
+    const name = '白板重连回归检查';
+    const { sop } = orchestrator.promoteRunToSop(second.id, { name, checks: [0] });
+    assert.equal(sop.id, first.sopCandidateId);
+    assert.equal(matchWorkflowSop(db, `请${name}`, repoPath)?.id, sop.id);
+    assert.equal(matchWorkflowSop(db, instruction, repoPath)?.id, sop.id);
+    assert.match(orchestrator.previewSopMatch(name, repoPath, '两端内容一致') ?? '', /DeepSeek/);
+    assert.equal(orchestrator.previewSopMatch(name, repoPath, 'token=sample-only'), undefined);
+    const variant = { ...sop, id: 'board-version', name: '按版本执行检查', recentTraces: [{ ...sop.recentTraces[0], instruction: '白板版本 v1.0.2 回归测试' }] };
+    db.upsertSopPlaybook(variant);
+    assert.equal(matchWorkflowSop(db, '白板版本 v1.0.3 回归测试', repoPath)?.id, variant.id);
+    db.upsertSopPlaybook({ ...variant, recentTraces: [{ ...variant.recentTraces[0], instruction: '修改支付权限' }] });
+    assert.equal(matchWorkflowSop(db, variant.name, repoPath), null);
+    db.upsertSopPlaybook({ ...variant, name });
+    assert.equal(matchWorkflowSop(db, name, repoPath), null);
+    db.deleteSopPlaybook(variant.id);
+    assert.equal(matchWorkflowSop(db, name, root), null);
+    assert.equal(matchWorkflowSop(db, `${name}并清空数据库`, repoPath), null);
+    assert.equal(matchWorkflowSop(db, '核对日历重连后的会议状态', repoPath), null);
+    const portable = orchestrator.exportSopSkill(sop.id);
+    assert.ok(!portable.includes(repoPath));
+    assert.equal(orchestrator.importSopSkill(portable).authorizedForDeepseek, false);
+    const resumed = await orchestrator.createAndStartRun({ ...params, instruction: name, autoRoute: { fileCount: 3 },
+      acceptance: { criteria: '两端内容一致', command: 'node -e "process.exit(0)"' } });
+    assert.equal(resumed.matchedSopId, sop.id);
+    assert.equal(resumed.executionMode, 'workflow_graph');
+    assert.equal(resumed.sopExecution?.pitfallsAndGuards.length, 1);
+    assert.ok(!exportShareableWorkflow(resumed.workflowGraph!).json.includes(sop.pitfallsAndGuards[0]));
+    const pending = await waitForRunStatus(orchestrator, db, resumed.id, ['waiting_human_arbitration'], 60000);
+    assert.equal(pending.workflowRuntime?.waiting?.kind, 'acceptance');
+    assert.equal(pending.deliveryEvidence?.commandStatus, 'passed');
+    assert.equal(pending.callsBySlot?.auto_chore, 1);
+    assert.ok(pending.callsBySlot?.reviewer_arch);
+    assert.equal(pending.rounds[0].crossReviews.at(-1)?.gatePassed, true);
+    assert.equal(db.getSopPlaybook(sop.id)?.stats.successCount, 0);
+    assert.throws(() => orchestrator.previewWorkflowSop(pending.id), /已通过/);
+    await orchestrator.resolveHumanArbitration(resumed.id, 'force_pass_round');
+    await ready(resumed.id);
+    assert.equal(db.getSopPlaybook(sop.id)?.stats.successCount, 1);
+    const skipped = await ready((await orchestrator.createAndStartRun({ ...params, instruction: name,
+      autoRoute: { fileCount: 3, skipSop: true } })).id);
+    assert.equal(skipped.sopExecution, undefined);
+    assert.equal(db.getConfig().defaultSwitches.enableAutoSopRouting, true);
+    const fixed = await ready((await orchestrator.createAndStartRun({ ...params, workflowGraph: minimalWorkflow() })).id);
+    assert.equal(fixed.matchedSopId, undefined);
+    const disabled = await ready((await orchestrator.createAndStartRun({ ...params, autoRoute: { fileCount: 3 },
+      switches: { ...switches, enableAutoSopRouting: false } })).id);
+    assert.equal(disabled.matchedSopId, undefined);
+    db.upsertSopPlaybook({ ...sop, authorizedForDeepseek: false });
+    assert.equal(matchWorkflowSop(db, name, repoPath), null);
+    await assert.rejects(orchestrator.createAndStartRun({ ...params, explicitSopId: sop.id }), /未授权/);
+    console.log('[E2E] PASS: Graph SOP capture, approval, scoped match, real graph review, independent acceptance and revocation');
+  } finally {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testIndependentDelivery(): Promise<void> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-acceptance-'));
+  const db = new HubDatabase(path.join(root, 'state.sqlite'));
+  const gitMgr = new GitWorktreeManager(path.join(root, 'worktrees'));
+  const orchestrator = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
+  const create = (name: string, criteria: string, command: string, graph?: WorkflowGraph) => orchestrator.createAndStartRun({
+    instruction: '修改按钮颜色', repoPath: path.join(root, name), topology: 'scheme_a',
+    autoRoute: { fileCount: 2 }, workflowGraph: graph, acceptance: { criteria, command },
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES,
+  });
+  try {
+    const task = await create('human', '页面上的按钮应为蓝色', "if (!(Test-Path frontend/direct.ts)) { exit 2 }; Set-Content checked.tmp ok");
+    const pending = await waitForRunStatus(orchestrator, db, task.id, ['waiting_human_arbitration']);
+    assert.equal(pending.workflowRuntime?.waiting?.kind, 'acceptance');
+    assert.equal(pending.routingDecision?.source, 'rules');
+    assert.equal(pending.deliveryEvidence?.commandStatus, 'passed');
+    assert.equal(pending.deliveryEvidence?.decision, 'pending');
+    assert.ok(!fs.existsSync(path.join(pending.worktreePath, 'checked.tmp')));
+    assert.equal(pending.deliveryEvidence?.sha, await runGit(['rev-parse', 'HEAD'], pending.worktreePath));
+    await assert.rejects(orchestrator.mergeRunToMainRepo(task.id), /交付验收/);
+    await orchestrator.resolveHumanArbitration(task.id, 'force_pass_round');
+    const approved = await waitForRunStatus(orchestrator, db, task.id, ['ready_to_merge']);
+    assert.equal(approved.deliveryEvidence?.decision, 'accepted');
+    assert.equal(canAutoMerge(approved), false);
+    fs.writeFileSync(path.join(approved.worktreePath, 'new-change.txt'), 'changed');
+    const stale = await orchestrator.mergeRunToMainRepo(task.id);
+    assert.equal(stale.status, 'waiting_human_arbitration');
+    assert.equal(stale.deliveryEvidence, undefined);
+    await orchestrator.resolveHumanArbitration(task.id, 'retry_more_loops');
+    const refreshed = await waitForRunStatus(orchestrator, db, task.id, ['waiting_human_arbitration']);
+    assert.notEqual(refreshed.deliveryEvidence?.sha, approved.deliveryEvidence?.sha);
+    assert.equal(refreshed.deliveryEvidence?.decision, 'pending');
+    await orchestrator.resolveHumanArbitration(task.id, 'retry_more_loops', '请重新核对配色');
+    const reworked = await waitForRunStatus(orchestrator, db, task.id, ['waiting_human_arbitration']);
+    assert.equal(reworked.deliveryEvidence?.decision, 'pending');
+    assert.equal(reworked.nodeStates?.coder.attempt, 2);
+    await orchestrator.resolveHumanArbitration(task.id, 'force_pass_round');
+    await waitForRunStatus(orchestrator, db, task.id, ['ready_to_merge']);
+    assert.equal((await orchestrator.mergeRunToMainRepo(task.id)).status, 'completed_merged');
+
+    const bad = await create('bad', '', 'exit 9', minimalWorkflow());
+    const failed = await waitForRunStatus(orchestrator, db, bad.id, ['waiting_human_arbitration']);
+    assert.equal(failed.routingDecision, undefined);
+    assert.equal(failed.deliveryEvidence?.commandStatus, 'failed');
+    await orchestrator.resolveHumanArbitration(bad.id, 'force_pass_round');
+    const waived = await waitForRunStatus(orchestrator, db, bad.id, ['ready_to_merge']);
+    assert.equal(waived.deliveryEvidence?.decision, 'waived');
+    assert.equal(waived.deliveryEvidence?.commandStatus, 'failed');
+    assert.equal(canAutoMerge(waived), false);
+
+    const repo = path.join(root, 'drift');
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'existing.test.ts'), 'original');
+    const edited = minimalWorkflow();
+    edited.nodes[1].config.postVerifyCommands = ["Set-Content existing.test.ts changed"];
+    const changed = await create('drift', '', 'exit 0', edited);
+    const blocked = await waitForRunStatus(orchestrator, db, changed.id, ['waiting_human_arbitration']);
+    assert.equal(blocked.deliveryEvidence?.commandStatus, 'blocked');
+    assert.deepEqual(blocked.deliveryEvidence?.changedChecks, ['existing.test.ts']);
+    assert.deepEqual(blocked.rounds[0].verificationSources, ['workflow']);
+    assert.equal(canAutoMerge(blocked), false);
+    assert.equal(fs.readFileSync(path.join(repo, 'existing.test.ts'), 'utf8'), 'original');
+    await assert.rejects(create('credential', '', 'token=fixture-secret'), /明文凭据/);
+    console.log('[E2E] PASS: Locked delivery criteria, clean checkout, evidence drift, rework, waivers and merge protection');
+  } finally {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 async function testExecutableWorkflowGraphs(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-workflow-e2e-'));
   const db = new HubDatabase(path.join(root, 'state.sqlite'));
@@ -3537,6 +3731,8 @@ async function testExecutableWorkflowGraphs(): Promise<void> {
     const dispatched = await create(split, '并行完成后端与前端', 'dispatch');
     const merged = await waitForRunStatus(orchestrator, db, dispatched.id, ['ready_to_merge'], 90000);
     assert.equal(merged.finalAudit?.auditorModel, 'Claude Fable 5.2');
+    assert.deepEqual(merged.rounds[0].verificationSources, ['plan']);
+    assert.equal(canAutoMerge(merged), false);
     assert.deepEqual(merged.finalChangedFiles?.sort(), ['backend/service.ts', 'frontend/client.ts']);
     for (const id of ['astra', 'opus']) assert.equal(merged.nodeStates?.[id].status, 'passed');
     console.log('[E2E] PASS: 12 tier presets, Fable final audit and independent Astra/Opus worktree dispatch');
@@ -3740,6 +3936,7 @@ async function testExecutableWorkflowGraphs(): Promise<void> {
     await orchestrator.resolveHumanArbitration(noTests.id, 'force_pass_round');
     const waived = await waitForRunStatus(orchestrator, db, noTests.id, ['ready_to_merge']);
     assert.equal(waived.rounds[0].verificationStatus, 'waived');
+    assert.throws(() => orchestrator.previewWorkflowSop(waived.id), /豁免/);
     assert.equal(waived.nodeStates?.verify.status, 'waived');
     assert.equal(fs.existsSync(path.join(waived.worktreePath, 'workflow-test-marker.txt')), false);
     console.log('[E2E] PASS: Skipped verification is not a pass, strict delivery pauses and waived checks do not auto-merge');
@@ -3904,7 +4101,9 @@ async function testGraphCommanderBypassAndFollowUps(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  await testWorkflowSop();
   await testWorkflowCatalogAndLocalModels();
+  await testIndependentDelivery();
   await testGraphFinalAuditSteerAndQueue();
   await testGraphCommanderBypassAndFollowUps();
   testWorkflowShareCodec();

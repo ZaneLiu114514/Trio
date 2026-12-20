@@ -251,7 +251,7 @@ export function registerIpcHandlers(params: {
   const onRunUpdated = (run: TaskRun) => {
     sendToRenderer('hub:run-updated', run);
 
-    if (isSmokeTest) return;
+    if (isSmokeTest || run.practice) return;
     if (activeRunStatuses.has(run.status)) lastDesktopToastKey.delete(run.id);
     if (terminalToastStatuses.has(run.status)) {
       const ready = run.status === 'ready_to_merge';
@@ -320,6 +320,7 @@ export function registerIpcHandlers(params: {
     sendToRenderer('hub:attention-needed', payload);
     if (!isSmokeTest) {
       const run = db.getRun(payload.runId);
+      if (run?.practice) return;
       if (!run || !terminalToastStatuses.has(run.status)) {
         dispatchDesktopToast({
           ...payload,
@@ -570,6 +571,8 @@ export function registerIpcHandlers(params: {
     return db.listEvents(runId, limit ?? 800);
   });
 
+  ipcMain.handle('hub:start-practice', () => orchestrator.startPractice());
+
   ipcMain.handle(
     'hub:create-run',
     async (
@@ -585,6 +588,8 @@ export function registerIpcHandlers(params: {
         attachments?: ImageAttachment[];
         pinnedFiles?: string[];
         workflowGraph?: WorkflowGraph;
+        autoRoute?: { fileCount: number; skipSop?: boolean };
+        acceptance?: TaskRun['acceptance'];
       },
     ) => {
       return orchestrator.createAndStartRun(payload);
@@ -759,8 +764,11 @@ export function registerIpcHandlers(params: {
     return { ok: true };
   });
 
-  ipcMain.handle('hub:promote-run-to-sop', (_event, runId: string) => {
-    return orchestrator.promoteRunToSop(runId);
+  ipcMain.handle('hub:preview-sop-match', (_event, instruction: string, repoPath: string, criteria?: string) => orchestrator.previewSopMatch(instruction, repoPath, criteria));
+  ipcMain.handle('hub:preview-workflow-sop', (_event, runId: string) => orchestrator.previewWorkflowSop(runId));
+
+  ipcMain.handle('hub:promote-run-to-sop', (_event, runId: string, options?: { name: string; checks: number[] }) => {
+    return orchestrator.promoteRunToSop(runId, options);
   });
 
   ipcMain.handle('hub:authorize-sop-suggestion', (_event, runId: string) => {

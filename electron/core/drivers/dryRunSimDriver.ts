@@ -73,6 +73,20 @@ async function simulateRoleTurn(
   await sleepAbortable(ctx.userPrompt.includes('[SIM_SLOW_TURN]') ? 450 : 120, undefined, { signal: ctx.signal });
   ctx.signal?.throwIfAborted();
   const followUp = followUpSuffix(ctx.userPrompt);
+  if (purposeTag.startsWith('practice_')) {
+    if (slotId === 'planner') {
+      const objective = '先判断列表是否为空，再计算平均优先级。';
+      return { finalText: JSON.stringify({ summary: objective, architectureMarkdown: objective,
+        interfaceContract: 'computePriorityScore([]) 返回 0', rounds: [{ roundIndex: 1, title: '修复空列表',
+          objective, solBackendTasks: [objective], neonTasks: [], verificationCommands: [] }] }) };
+    }
+    if (purposeTag.startsWith('practice_cross_review_')) {
+      const approved = ctx.userPrompt.includes('items.length === 0');
+      return { finalText: JSON.stringify({ approved, findings: [],
+        summary: approved ? '已在除法前检查空列表。仍需核对实际文件差异。' : '还没找到空列表保护。' }) };
+    }
+    purposeTag = purposeTag.slice('practice_'.length);
+  }
 
   // =========================================================================
   // Universal DeepSeek SOP Execution & Two-Stage Audit Simulation Handlers

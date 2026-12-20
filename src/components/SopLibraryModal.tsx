@@ -600,7 +600,7 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
             <div className="py-12 px-6 text-center text-[12.5px] text-zinc-400 space-y-2 leading-relaxed max-w-lg mx-auto">
               <div className="text-zinc-200 font-medium">暂无沉淀的 SOP 剧本</div>
               <p className="text-[12px] text-zinc-500">
-                Trio 会在日常研发或运维任务中自动比对多条执行轨迹，发现重复模式后提炼通用参数化 SOP；你也可以从任意已完成任务一键提炼，或直接导入/新建{' '}
+                从通过的节点任务提炼步骤和审查检查点，授权后在原项目的自动安排中输入 SOP 名称复用。也可以导入或新建{' '}
                 <span className="font-mono-code text-zinc-300">SKILL.md</span> 规范剧本。
               </p>
             </div>
@@ -737,10 +737,10 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
                         历史防坑护栏 ({sop.pitfallsAndGuards.length})
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {sop.pitfallsAndGuards.slice(0, 4).map((guard, i) => (
+                      {sop.pitfallsAndGuards.map((guard, i) => (
                           <span
                             key={i}
-                            className="px-2 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.06] text-[10.5px] text-zinc-400 max-w-full truncate"
+                            className="px-2 py-0.5 rounded-md bg-white/[0.03] border border-white/[0.06] text-[10.5px] text-zinc-400 max-w-full break-words"
                           >
                             {guard}
                           </span>

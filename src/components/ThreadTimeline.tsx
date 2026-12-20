@@ -1,4 +1,5 @@
 import { PlanConsensusDetails } from './PlanConsensusDetails';
+import { canLearnWorkflowSop } from '../../electron/core/workflowCatalog.ts';
 import { TokenTelemetryBar } from './TokenTelemetryBar';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -97,6 +98,9 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
   const [planFeedback, setPlanFeedback] = useState('');
   const [replanMode, setReplanMode] = useState(false);
   const [arbGuidance, setArbGuidance] = useState('');
+  const accepting = run.workflowRuntime?.waiting?.kind === 'acceptance';
+  const evidence = run.deliveryEvidence;
+  const failedAcceptance = evidence?.commandStatus === 'failed' || evidence?.commandStatus === 'blocked';
 
   // Follow-up composer state
   const [followUpPrompt, setFollowUpPrompt] = useState('');
@@ -264,10 +268,22 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.07] text-zinc-300 shrink-0 transition-colors"
             >
               <GitBranch className="w-3 h-3 text-zinc-400" />
-              <span className="max-w-[180px] truncate">节点工作流 · {workflowName}</span>
+              <span className="max-w-[180px] truncate">节点工作流 · {run.sopExecution && !run.followUps?.length ? 'SOP 执行' : workflowName}</span>
             </button>
           </div>
 
+          {run.sopExecution && <div data-sop-match className="rounded-xl border border-emerald-300/20 bg-emerald-300/[0.06] px-4 py-3 text-emerald-100">
+            <div className="flex items-center gap-2 text-sm font-semibold"><Zap size={16}/>已匹配 SOP · {run.matchedSopName}</div>
+            <p className="mt-1.5 text-[12px] text-emerald-200/80">{run.sopExecution.modelName} · {run.sopExecution.steps.length} 步 · {run.sopExecution.pitfallsAndGuards.length} 条检查点 · 保留原流程验收</p>
+          </div>}
+          {run.routingDecision && <p className="text-[11px] text-zinc-400" data-routing-decision>
+            {({ rules: '本地规则', model: run.routingDecision.cloud ? '云端分类' : '本机分类', fallback: '回退到规则' })[run.routingDecision.source]}
+            {run.routingDecision.modelName && ` · ${run.routingDecision.modelName}`} · {run.routingDecision.reason}
+            {' · 预计至少 '}{run.routingDecision.minimum} 次调用 {run.routingDecision.warning}
+          </p>}
+          {run.acceptance?.criteria && <div className="text-xs text-zinc-300 whitespace-pre-wrap break-words">
+            <span className="text-zinc-500">你指定的验收条件 · </span>{run.acceptance.criteria}
+          </div>}
           {((run.attachments && run.attachments.length > 0) ||
             (run.pinnedFiles && run.pinnedFiles.length > 0)) && (
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -366,14 +382,14 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
         )}
 
         {/* Inline Repetition Trigger SOP Suggestion Card */}
-        {run.sopSuggestion && !run.sopSuggestion.dismissed && (
+        {run.sopSuggestion && !run.sopSuggestion.dismissed && (run.executionMode !== 'workflow_graph' || canLearnWorkflowSop(run)) && (
           <div className="rounded-2xl bg-[#16161a] border border-white/[0.12] p-4 space-y-2.5">
             <div className="flex items-center gap-2 text-[12.5px] font-semibold text-zinc-100">
               <Zap className="w-4 h-4 text-zinc-200 shrink-0" />
               发现重复任务模式（第 {run.sopSuggestion.occurrenceCount} 次）：{run.sopSuggestion.sopName}
             </div>
             <p className="text-[11.5px] text-zinc-400 leading-relaxed">
-              Trio 已通过多轨迹对比自动提炼可变参数槽位与历史防坑护栏。授权后，后续同类任务将直派 DeepSeek 高速执行，高危/不可逆步骤强制受 Astra 前置审计把关。
+              {run.executionMode === 'workflow_graph' ? '把这次的步骤和审查结论存下来，下次在这个项目用自动安排复查。' : '已提炼参数槽位与历史防坑护栏，授权后同类任务可由 DeepSeek 执行。'}
             </p>
             <div className="flex items-center gap-2 flex-wrap pt-0.5">
               <button
@@ -381,7 +397,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                 onClick={onAuthorizeSopSuggestion}
                 className="px-3.5 py-1.5 rounded-lg text-[12px] font-medium bg-zinc-100 hover:bg-white text-zinc-950 transition-colors"
               >
-                授权以后均由 DeepSeek 执行
+                {run.executionMode === 'workflow_graph' ? '预览并授权 SOP' : '授权 DeepSeek 执行'}
               </button>
               <button
                 type="button"
@@ -524,8 +540,34 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               {({ passed: '通过', failed: '失败', skipped: '未执行', waived: '人工豁免' })[round.verificationStatus!]}
             </span>
           </summary>
+          {round.verificationSources?.length ? <p className="mt-2">依据：{round.verificationSources.map(source =>
+            source === 'workflow' ? '工作流预置命令' : '规划模型自拟命令').join('、')}</p> : null}
           <pre className="mt-2 whitespace-pre-wrap break-words">{round.verificationSummary}</pre>
         </details>)}
+        {evidence && <div data-delivery-evidence
+          className="space-y-2 rounded-xl border border-white/10 bg-white/[0.02] px-4 py-3 text-xs text-zinc-300">
+          <div className="flex flex-wrap items-center gap-2 font-medium">
+            交付验收 <code className="text-zinc-500">{evidence.sha.slice(0, 8)}</code>
+            <span className={evidence.decision === 'accepted' ? 'text-emerald-300' : 'text-amber-300'}>
+              {({ accepted: '用户已确认', waived: '人工豁免，未通过', pending: '等待你确认', not_required: '' })[evidence.decision]}
+            </span>
+          </div>
+          {run.acceptance?.criteria && <p className="whitespace-pre-wrap break-words">{run.acceptance.criteria}</p>}
+          {!run.acceptance?.command && <p className="text-zinc-400">未设置独立验收命令。工作流检查和模型意见供参考，请自行核对差异。</p>}
+          {evidence.baseline && <details>
+            <summary className="cursor-pointer">原版 {evidence.baseline.sha.slice(0, 8)} · {({ passed: '通过，未复现', failed: '失败', invalid: '结果无效' })[evidence.baseline.status]}</summary>
+            <pre className="mt-2 whitespace-pre-wrap break-words">{evidence.baseline.output}</pre>
+          </details>}
+          {evidence.changedChecks.length > 0 && <details className="text-amber-200">
+            <summary className="cursor-pointer">{evidence.changedChecks.length} 个原有测试或检查配置发生变化，请核对差异</summary>
+            <pre className="mt-2 whitespace-pre-wrap break-words">{evidence.changedChecks.join('\n')}</pre>
+          </details>}
+          {run.acceptance?.command && <details open={failedAcceptance}>
+            <summary className="cursor-pointer">你的预设命令 · 独立工作树 · <span className={failedAcceptance ? 'text-amber-300' : 'text-emerald-300'}>
+              {({ passed: '通过', failed: '失败', blocked: '未执行', absent: '未指定' })[evidence.commandStatus]}</span></summary>
+            <pre className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{evidence.output}</pre>
+          </details>}
+        </div>}
 
         {/* Inline Gate Card 2: Waiting Human Arbitration */}
         {run.status === 'waiting_human_arbitration' && (
@@ -556,7 +598,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               value={arbGuidance}
               onChange={(e) => setArbGuidance(e.target.value)}
               placeholder={
-                run.executionMode === 'deepseek_sop'
+                accepting ? '写明哪里还不符合要求即可打回返工；留空只重新校验' : run.executionMode === 'deepseek_sop'
                   ? '输入补充修复指令（重新校验前置产物与状态后再次审计）...'
                   : '输入补充指导意见（将作为最高优先级指令注入下一轮返工）...'
               }
@@ -572,14 +614,15 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                 }}
                 className="px-3.5 py-1.5 rounded-lg text-[12px] font-medium bg-zinc-100 hover:bg-white text-zinc-950 transition-colors"
               >
-                {run.workflowRuntime?.waiting?.kind === 'verify' ? '重试校验' : run.executionMode === 'deepseek_sop' ? '重新执行并再次前置审计' : '附指导意见继续返工'}
+                {accepting ? (arbGuidance.trim() ? '打回返工' : '重新验收') : run.workflowRuntime?.waiting?.kind === 'verify' ? '重试校验' : run.executionMode === 'deepseek_sop' ? '重新执行并再次前置审计' : '附指导意见继续返工'}
               </button>
               <button
                 type="button"
                 onClick={() => onResolveArbitration('force_pass_round')}
+                disabled={accepting && (!evidence || Boolean(arbGuidance.trim()))}
                 className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.08] transition-colors"
               >
-                {run.workflowRuntime?.waiting?.kind === 'verify' ? '人工豁免本轮验证' : run.executionMode === 'deepseek_sop' ? '人工确认强制放行高危步骤' : '强制放行本轮'}
+                {accepting ? (failedAcceptance ? '豁免未通过的验收' : '确认符合条件') : run.workflowRuntime?.waiting?.kind === 'verify' ? '人工豁免本轮验证' : run.executionMode === 'deepseek_sop' ? '人工确认强制放行高危步骤' : '强制放行本轮'}
               </button>
             </div>
           </div>
@@ -653,7 +696,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                 )}
                 发至我的手机 (QQ)
               </button>
-              {run.executionMode !== 'deepseek_sop' && !run.matchedSopId && (
+              {(run.executionMode === 'workflow_graph' ? canLearnWorkflowSop(run) : run.executionMode !== 'deepseek_sop' && !run.matchedSopId) && (
                 <button
                   type="button"
                   onClick={onPromoteRunToSop}
@@ -734,7 +777,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                     撤销合并 (Revert)
                   </button>
                 )}
-                {run.executionMode !== 'deepseek_sop' && !run.matchedSopId && (
+                {(run.executionMode === 'workflow_graph' ? canLearnWorkflowSop(run) : run.executionMode !== 'deepseek_sop' && !run.matchedSopId) && (
                   <button
                     type="button"
                     onClick={onPromoteRunToSop}

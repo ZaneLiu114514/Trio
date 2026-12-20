@@ -175,6 +175,7 @@ export interface AiHubApi {
   deleteRun: (runId: string) => Promise<{ ok: boolean }>;
   listEvents: (runId: string, limit?: number) => Promise<TelemetryEvent[]>;
 
+  startPractice: () => Promise<TaskRun>;
   createRun: (payload: {
     instruction: string;
     repoPath?: string;
@@ -186,6 +187,8 @@ export interface AiHubApi {
     attachments?: ImageAttachment[];
     pinnedFiles?: string[];
     workflowGraph?: WorkflowGraph;
+    autoRoute?: { fileCount: number; skipSop?: boolean };
+    acceptance?: TaskRun['acceptance'];
   }) => Promise<TaskRun>;
 
   updateRoleBinding: (
@@ -240,7 +243,9 @@ export interface AiHubApi {
   listSops: () => Promise<SopPlaybook[]>;
   upsertSop: (sop: SopPlaybook) => Promise<SopPlaybook>;
   deleteSop: (sopId: string) => Promise<{ ok: boolean }>;
-  promoteRunToSop: (runId: string) => Promise<{ sop: SopPlaybook; run: TaskRun }>;
+  previewSopMatch: (instruction: string, repoPath: string, criteria?: string) => Promise<string | undefined>;
+  previewWorkflowSop: (runId: string) => Promise<SopPlaybook>;
+  promoteRunToSop: (runId: string, options?: { name: string; checks: number[] }) => Promise<{ sop: SopPlaybook; run: TaskRun }>;
   authorizeSopSuggestion: (runId: string) => Promise<{ sop: SopPlaybook; run: TaskRun }>;
   dismissSopSuggestion: (runId: string, ignoreForever?: boolean) => Promise<TaskRun>;
   upgradeSopVersion: (runId: string, note?: string) => Promise<{ sop: SopPlaybook; run: TaskRun }>;

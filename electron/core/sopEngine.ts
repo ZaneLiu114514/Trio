@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
+import { routeWorkflow, supportsWorkflowSop } from './workflowCatalog.ts';
 import type { HubDatabase } from './db.ts';
 import type {
   SopEvolutionStage,
@@ -568,19 +570,82 @@ export function diffTracesToSlots(traces: SopTraceRecord[]): SopSlotDef[] {
   return slots;
 }
 
+export function sopProjectKey(repoPath: string): string {
+  const resolved = path.resolve(repoPath);
+  return crypto.createHash('sha256').update(process.platform === 'win32' ? resolved.toLowerCase() : resolved).digest('hex');
+}
+
+function triggerText(text: string) {
+  return text.trim().replace(/^(?:请|帮我|再跑一次|再跑一遍|执行一下|执行|运行一下|运行)\s*/u, '')
+    .replace(/[。！？!]+$/u, '').replace(/\s+/g, ' ').trim();
+}
+
+function sameRoutine(first: string, second: string) {
+  const original = triggerText(first);
+  const current = triggerText(second);
+  if (original === current) return true;
+  const template = (text: string) => text.replace(/\bv?\d+\.\d+(?:\.\d+)?\b/gi, '<version>');
+  return original.length >= 10 && /版本|发版前|回归|测试|检查|\bversion\b/i.test(original)
+    && template(original) === template(current);
+}
+
+export function matchWorkflowSop(db: HubDatabase, instruction: string, repoPath: string): SopPlaybook | null {
+  const key = sopProjectKey(repoPath);
+  const task = triggerText(instruction);
+  const unsafe = (text: string) => DESTRUCTIVE_ACTION_REGEX.test(text) || /\$HUB_SECRET_|上线|部署|清空|强制|推送|发版|\bdeploy\b/i.test(text);
+  if (task.length < 4 || unsafe(instruction)) return null;
+  const matches = db.listSopPlaybooks().filter(sop => {
+    if (!sop.authorizedForDeepseek || sop.ignoredByUser || !sop.steps.length || (sop.projectKey && sop.projectKey !== key)) return false;
+    if (triggerText(sop.name) !== task && !(sop.projectKey === key && sop.recentTraces.some(trace => sameRoutine(trace.instruction, instruction)))) return false;
+    if (sop.steps.some(step => step.isDestructive || unsafe(`${step.title} ${step.action}`))) return false;
+    return sop.recentTraces.every(trace => !unsafe(trace.instruction) && supportsWorkflowSop(routeWorkflow({ instruction: trace.instruction }).graph));
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function reviewText(run: TaskRun, value: string) {
+  const scratch = crypto.randomUUID();
+  try {
+    const clean = secretVault.scrubText(run.id, value.replace(/\s+/g, ' ').trim());
+    return secretVault.extractAndMask(scratch, clean).maskedText.replace(/\$HUB_SECRET_\d+/g, '[已脱敏]').slice(0, 180);
+  } finally {
+    secretVault.clearRun(scratch);
+  }
+}
+
 function extractTraceFromRun(run: TaskRun): SopTraceRecord {
   const sig = computeIntentFingerprint(run.instruction);
   const changedPaths = new Set<string>();
   const auditPitfalls = new Set<string>();
+  const checks = new Set<string>();
+
+  if (run.executionMode === 'workflow_graph') {
+    for (const audit of run.planAuditHistory ?? []) {
+      for (const item of audit.findings) auditPitfalls.add(reviewText(run, `方案 · ${item.title} → ${item.suggestedFix || item.detail}`));
+    }
+  }
 
   for (const round of run.rounds || []) {
     for (const rev of round.crossReviews || []) {
       for (const f of rev.changedFiles || []) {
         changedPaths.add(f);
       }
+      if (rev.workflowReports?.length) {
+        for (const report of rev.workflowReports) {
+          if (report.skipped) continue;
+          const reviewer = report.workflowNodeTitle || report.modelDisplayName;
+          for (const item of report.findings) {
+            const decision = rev.consolidatedActionItems?.find(result => result.id === item.id);
+            auditPitfalls.add(reviewText(run, `${reviewer} · ${item.title} → ${decision?.suggestedFix || item.suggestedFix || item.detail}`));
+          }
+          if (rev.gatePassed && report.approved && report.summary.trim()) checks.add(reviewText(run, `${reviewer} · ${report.summary}`));
+        }
+        continue;
+      }
       for (const item of rev.consolidatedActionItems || []) {
+        if (item.file === '(verification)') continue;
         const note = `[${item.category}] ${item.title}${item.suggestedFix ? ` → ${item.suggestedFix}` : ''}`;
-        auditPitfalls.add(note.slice(0, 180));
+        auditPitfalls.add(reviewText(run, note));
       }
     }
   }
@@ -590,7 +655,7 @@ function extractTraceFromRun(run: TaskRun): SopTraceRecord {
     instruction: run.instruction,
     actionPrimitives: sig.actions,
     changedPathPatterns: [...changedPaths].slice(0, 12),
-    auditPitfalls: [...auditPitfalls].slice(0, 6),
+    auditPitfalls: [...auditPitfalls].slice(0, 8).concat([...checks].slice(-4)),
     timestamp: new Date().toISOString(),
   };
 }
@@ -665,16 +730,24 @@ export function synthesizeSopFromRun(run: TaskRun, authorized = false): SopPlayb
   }
 
   const slots = diffTracesToSlots([trace]);
+  const graph = run.executionMode === 'workflow_graph' ? run.workflowGraph : undefined;
+  if (graph) {
+    for (const step of steps) {
+      step.title = reviewText(run, step.title);
+      step.action = reviewText(run, step.action);
+    }
+  }
 
   return {
     id: `sop-${crypto.randomUUID().slice(0, 8)}`,
     version: 1,
     evolutionStage: authorized ? 'captured' : 'candidate',
-    name: sig.suggestedName,
+    projectKey: graph ? sopProjectKey(run.repoPath) : undefined,
+    name: graph ? reviewText(run, run.instruction).slice(0, 48) : sig.suggestedName,
     fingerprint: sig.fingerprint,
     skeleton: sig.skeleton,
     keywords: sig.keywords,
-    description: `自动提炼的通用标准作业程序（结构骨架：${sig.skeleton.slice(0, 90)}）`,
+    description: graph ? `提炼自「${reviewText(run, graph.name)}」· 仅当前项目` : `自动提炼的通用标准作业程序（结构骨架：${sig.skeleton.slice(0, 90)}）`,
     authorizedForDeepseek: authorized,
     occurrenceCount: 1,
     ignoredByUser: false,
@@ -738,9 +811,12 @@ export function recordRunAndCheckSopTrigger(
 ): TaskRun['sopSuggestion'] | undefined {
   const sig = computeIntentFingerprint(run.instruction);
   const trace = extractTraceFromRun(run);
-  const allSops = db.listSopPlaybooks();
-
-  let sop = findMatchingSopCandidate(allSops, sig);
+  const projectKey = run.executionMode === 'workflow_graph' ? sopProjectKey(run.repoPath) : undefined;
+  const allSops = db.listSopPlaybooks().filter(item => item.projectKey === projectKey);
+  let sop = projectKey ? allSops.find(item => item.recentTraces.some(previous =>
+    sameRoutine(previous.instruction, run.instruction))) : findMatchingSopCandidate(allSops, sig);
+  if (projectKey && sop && (sop.authorizedForDeepseek || sop.ignoredByUser)) return;
+  if (sop?.recentTraces.some(previous => previous.runId === run.id)) return run.sopSuggestion;
 
   if (!sop) {
     sop = synthesizeSopFromRun(run, false);
@@ -749,12 +825,13 @@ export function recordRunAndCheckSopTrigger(
     const nextTraces = [...(sop.recentTraces || []), trace].slice(-5);
     const crystallizedSlots = diffTracesToSlots(nextTraces);
     const mergedPitfalls = [
-      ...new Set([...(sop.pitfallsAndGuards || []), ...trace.auditPitfalls]),
+      ...new Set([...trace.auditPitfalls, ...(sop.pitfallsAndGuards || [])]),
     ].slice(0, 12);
     const mergedKeywords = [...new Set([...(sop.keywords || []), ...sig.keywords])].slice(0, 14);
 
     sop = db.upsertSopPlaybook({
       ...sop,
+      steps: projectKey ? synthesizeSopFromRun(run).steps : sop.steps,
       occurrenceCount: sop.occurrenceCount + 1,
       skeleton: sop.skeleton || sig.skeleton,
       keywords: mergedKeywords,
@@ -765,6 +842,7 @@ export function recordRunAndCheckSopTrigger(
     });
   }
 
+  if (projectKey) run.sopCandidateId = sop.id;
   const threshold = Math.max(1, Number(run.switches.sopRepeatThreshold ?? 2));
   if (!sop.authorizedForDeepseek && !sop.ignoredByUser && sop.occurrenceCount >= threshold) {
     return {
@@ -781,7 +859,7 @@ export function recordRunAndCheckSopTrigger(
 export function matchAuthorizedSop(db: HubDatabase, instruction: string): SopPlaybook | null {
   const authorized = db
     .listSopPlaybooks()
-    .filter((s) => s.authorizedForDeepseek && !s.ignoredByUser);
+    .filter((s) => !s.projectKey && s.authorizedForDeepseek && !s.ignoredByUser);
   if (authorized.length === 0) return null;
 
   const sig = computeIntentFingerprint(instruction);
@@ -972,7 +1050,7 @@ export function parseSkillMarkdownToSop(markdown: string): SopPlaybook {
     skeleton: skeleton || undefined,
     keywords: keywords.length > 0 ? keywords : [name],
     description: meta.description || `通过 SKILL.md 导入的通用 SOP：${name}`,
-    authorizedForDeepseek: meta.authorized !== 'false',
+    authorizedForDeepseek: false,
     occurrenceCount: 1,
     ignoredByUser: false,
     slots,

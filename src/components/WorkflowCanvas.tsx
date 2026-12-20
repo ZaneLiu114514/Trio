@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { NodeParameters } from './WorkflowNodeParameters';
 import { WorkflowShareModal } from './WorkflowShareModal';
+import { canLearnWorkflowSop } from '../../electron/core/workflowCatalog.ts';
 import {
   autoLayoutWorkflowGraph, BUILTIN_WORKFLOW_TEMPLATES, makeWorkflowNode, MAX_WORKFLOW_SHARE_SIZE,
   getNodeSockets, executionKind, portCompatible, validateWorkflowGraph, WORKFLOW_NODES, WORKFLOW_PORTS,
@@ -45,6 +46,7 @@ interface Props {
   onImport: (graph: WorkflowGraph, warnings: string[]) => void;
   onOpenImport: () => void;
   onOpenShare: () => void;
+  onCaptureSop: () => void;
   onSave: (graph: WorkflowGraph) => Promise<void>;
   onPickRepo: () => void;
   onInstruction: (value: string) => void;
@@ -467,7 +469,8 @@ export function WorkflowCanvas(props: Props) {
           const current = run?.nodeStates?.[node.id];
           const active = run?.activeNodeIds?.includes(node.id);
           const selected = selectedNode?.id === node.id;
-          const summary = nodeConfigurationSummary(node, models);
+          const sop = run?.sopExecution?.nodeId === node.id && !run.followUps?.length ? run.sopExecution : undefined;
+          const summary = sop ? `${sop.modelName} · SOP v${sop.version}` : nodeConfigurationSummary(node, models);
           return (
             <article className={`wf-node ${selected ? 'is-selected' : ''} ${active ? 'is-running' : ''} ${node.bypassed ? 'is-bypassed' : ''}`}
               key={node.id} data-workflow-node={node.kind} style={{ left: node.x, top: node.y, width: WIDTH, '--tone': tone(node) } as CSSProperties}
@@ -483,7 +486,7 @@ export function WorkflowCanvas(props: Props) {
               }}>
               <header className="wf-node-header">
                 {active ? <LoaderCircle className="wf-spin" size={15} /> : <span className="wf-node-mark"><GitFork size={13} /></span>}
-                <span className="wf-node-title" title={node.title}>{node.title}</span>
+                <span className="wf-node-title" title={node.title}>{sop ? 'SOP 执行' : node.title}</span>
                 {node.bypassed && <Zap size={13} className="text-amber-300" aria-label="已旁路" />}
               </header>
               <div className="wf-node-ports">
@@ -553,6 +556,8 @@ export function WorkflowCanvas(props: Props) {
             </div>
             <button title="导入工作流" onClick={props.onOpenImport}><FileUp size={15} /><span>导入工作流</span></button>
           </>}
+          {run && canLearnWorkflowSop(run) && <button data-capture-sop title="提炼为 SOP"
+              onClick={props.onCaptureSop}><Zap size={15} /><span>提炼为 SOP</span></button>}
           <button className="wf-primary" title="一键导出分享" disabled={!graph.name.trim()}
             onClick={props.onOpenShare}><Share2 size={15} /><span>一键导出分享</span></button>
           <button data-canvas-toggle-split onClick={() => props.onView(props.full ? 'split' : 'canvas')}>
@@ -597,7 +602,9 @@ export function WorkflowCanvas(props: Props) {
           <button className="wf-primary" onClick={() => props.onApprove()}>确认方案并继续</button>
           <button onClick={() => props.onApprove(true)}>重新规划</button>
         </>}
-        {run.status === 'waiting_human_arbitration' && <>
+        {run.workflowRuntime?.waiting?.kind === 'acceptance' &&
+          <button className="wf-primary" onClick={() => props.onView('split')}>查看验收依据并确认</button>}
+        {run.status === 'waiting_human_arbitration' && run.workflowRuntime?.waiting?.kind !== 'acceptance' && <>
           <button className="wf-primary" onClick={() => props.onArbitrate(true)}>重试整改</button>
           <button onClick={() => props.onArbitrate(false)}>人工放行</button>
         </>}
@@ -609,7 +616,8 @@ export function WorkflowCanvas(props: Props) {
       {selectedNode && run && <aside className="wf-details">
         <header><strong>{selectedNode.title}</strong><button title="关闭节点详情" onClick={() => setSelection(undefined)}><X size={15} /></button></header>
         <p>{statusText(selectedNode, nodeState) || '会话阶段快照'}</p>
-        {nodeState && <><p>调用 {nodeState.calls ?? 0} 次 · {nodeState.totalTokens ?? 0} tokens</p>
+        {nodeState && <>
+          {!!nodeState.calls && <p>调用 {nodeState.calls} 次{nodeState.totalTokens ? ` · ${nodeState.totalTokens} tokens` : ''}</p>}
           <pre>{nodeState.summary || '暂无输出'}</pre></>}
       </aside>}
       {menuNode && <WorkflowNodeSwitch node={menuNode} models={models} style={nodeMenuStyle(menuNode)}

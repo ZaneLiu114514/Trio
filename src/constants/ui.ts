@@ -1,4 +1,5 @@
 import type {
+  ChannelMode,
   DualCrossReviewResult,
   SingleReviewerReport,
   FindingSeverity,
@@ -16,6 +17,12 @@ export function isVisibleTimelineEvent(event: Pick<TelemetryEvent, 'kind' | 'tit
   const detail = inline ? inline[1]?.trim() : content;
   return Boolean(detail && !/^(?:\{\s*\}|\[\s*\]|null|undefined|""|\{\s*"path"\s*:\s*"\s*"\s*\})$/i.test(detail));
 }
+
+export const CHANNEL_LABELS: Record<ChannelMode, string> = {
+  cli_sdk: 'CLI/SDK',
+  api_harness: 'API',
+  dry_run_sim: '演练',
+};
 
 export const THINKING_LEVEL_PRESETS = [
   'none',

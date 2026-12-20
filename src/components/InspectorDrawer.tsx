@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   activeReviewReports,
+  CHANNEL_LABELS,
   REVIEWER_BADGES,
   REVIEWER_BY_SLOT,
   CATEGORY_LABEL,
@@ -611,7 +612,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                           <span className={`inline-block rounded border px-1.5 py-0.5 text-[10px] ${reviewer.color}`}>
                             {report.workflowNodeTitle ?? `${reviewer.name} · ${SLOT_SHORT_LABELS[report.reviewerRole].role}`}
                           </span>
-                          <div className="text-[11px] text-zinc-400">{report.modelDisplayName} · {report.channelUsed}</div>
+                          <div className="text-[11px] text-zinc-400">{report.modelDisplayName} · {CHANNEL_LABELS[report.channelUsed]}</div>
                         </div>
                         <span className={`px-2 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
                           report.approved ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'

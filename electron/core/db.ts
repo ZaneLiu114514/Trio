@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalModelId, normalizeModelBinding } from './modelAliases.ts';
 import { isFailureAction, type FailurePolicy } from './deliveryFailure.ts';
+import { availableRouters } from './routingModels.ts';
 import { normalizeWorkflowGraph, normalizeWorkflowNode, type WorkflowNode, type WorkflowGraph } from './workflowGraph.ts';
 import {
   BUILTIN_MODELS,
@@ -47,8 +48,17 @@ export interface AppPersistedConfig {
   mcpServers: McpServerConfig[];
   activeWorkflowGraph?: WorkflowGraph;
   workflowRouting?: 'auto' | 'manual';
+  routingModelId?: string;
   savedCustomNodes?: WorkflowNode[];
   savedWorkflowGraphs?: WorkflowGraph[];
+}
+
+function routingId(config: Pick<AppPersistedConfig, 'customModels' | 'credentials' | 'routingModelId'>) {
+  if (config.routingModelId === undefined || config.routingModelId === 'neon') return 'neon';
+  if (!config.routingModelId) return '';
+  const id = canonicalModelId(config.routingModelId);
+  return availableRouters([...BUILTIN_MODELS, ...config.customModels], config.credentials)
+    .find(model => model.id === id)?.id ?? '';
 }
 
 function loadWorkflowGraph(value: unknown): WorkflowGraph | undefined {
@@ -211,6 +221,7 @@ export class HubDatabase {
       minimizeToTray: true,
       globalWakeShortcut: DEFAULT_GLOBAL_WAKE_SHORTCUT,
       notificationSettings: { ...DEFAULT_NOTIFICATION_SETTINGS },
+      routingModelId: 'neon',
       mcpServers: [],
     };
 
@@ -224,9 +235,10 @@ export class HubDatabase {
         ...fallback.defaultSwitches,
         ...(parsed.defaultSwitches || {}),
       };
+      const credentials = { ...fallback.credentials, ...(parsed.credentials || {}) };
+      const customModels = Array.isArray(parsed.customModels) ? parsed.customModels : [];
       return {
-        credentials: { ...fallback.credentials, ...(parsed.credentials || {}) },
-        customModels: Array.isArray(parsed.customModels) ? parsed.customModels : [],
+        credentials, customModels,
         defaultTopology: parsed.defaultTopology || fallback.defaultTopology,
         defaultRoleBindings: normalizeRoleBindings(parsed.defaultRoleBindings),
         defaultSwitches: mergedSwitches,
@@ -242,6 +254,7 @@ export class HubDatabase {
         mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
         activeWorkflowGraph: loadWorkflowGraph(parsed.activeWorkflowGraph),
         workflowRouting: parsed.workflowRouting === 'auto' || parsed.workflowRouting === 'manual' ? parsed.workflowRouting : undefined,
+        routingModelId: routingId({ credentials, customModels, routingModelId: parsed.routingModelId }),
         savedCustomNodes: loadCustomNodes(parsed.savedCustomNodes),
         savedWorkflowGraphs: loadWorkflowLibrary(parsed.savedWorkflowGraphs),
       };
@@ -288,6 +301,7 @@ export class HubDatabase {
         : current.savedWorkflowGraphs,
     };
 
+    merged.routingModelId = routingId(merged);
     this.db
       .prepare(
         `INSERT INTO kv_settings (key, value) VALUES (?, ?)
@@ -412,6 +426,7 @@ export class HubDatabase {
     const now = new Date().toISOString();
     return {
       id: raw.id || `sop-${Date.now().toString(36)}`,
+      projectKey: raw.projectKey,
       version: typeof raw.version === 'number' && raw.version >= 1 ? raw.version : 1,
       evolutionStage: raw.evolutionStage || (raw.authorizedForDeepseek ? 'captured' : 'candidate'),
       name: raw.name || '未命名 SOP',

@@ -19,6 +19,15 @@ export type ExecutionRole = typeof EXECUTION_ROLES[number];
 export const CUSTOM_INPUTS = ['task', 'plan', 'directive', 'workspace', 'verify_log', 'verdicts', 'tools'] as const;
 export type CustomInput = typeof CUSTOM_INPUTS[number];
 
+export interface NodeSkillRef { id: string; digest: string }
+export interface NodeSkill extends NodeSkillRef {
+  name: string;
+  markdown: string;
+  source: 'markdown' | 'sop';
+}
+// No tools field grants the whole server. An empty array grants nothing.
+export interface NodeMcpBinding { serverId: string; tools?: string[] }
+
 export interface WorkflowNodeConfig {
   subtitle?: string;
   accentColor?: WorkflowPortType;
@@ -30,6 +39,10 @@ export interface WorkflowNodeConfig {
   writable?: boolean;
   allowShellCommands?: boolean;
   allowMcpTools?: boolean;
+  mcpBindings?: NodeMcpBinding[];
+  skillRefs?: NodeSkillRef[];
+  rebindSkills?: boolean;
+  rebindMcp?: boolean;
   blockedWritePrefixes?: string[];
   postVerifyCommands?: string[];
   toolDescription?: string;
@@ -206,6 +219,40 @@ function safePrefix(value: string): boolean {
       (segment !== '.' && /[. ]$/.test(segment)));
 }
 
+function normalizeNodeAccess(source: Record<string, unknown>): WorkflowNodeConfig {
+  const fields: WorkflowNodeConfig = {};
+  if (source.rebindSkills === true) fields.rebindSkills = true;
+  if (source.rebindMcp === true) fields.rebindMcp = true;
+  if (source.skillRefs !== undefined) {
+    const refs = source.skillRefs;
+    if (!Array.isArray(refs) || refs.length > 16) throw new Error('单个节点最多绑定 16 个 Skill。');
+    const ids = new Set<string>();
+    fields.skillRefs = refs.map(ref => {
+      const { id, digest } = object(ref);
+      if (typeof id !== 'string' || !/^[\w.:-]{1,200}$/.test(id) || ids.has(id)
+        || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('节点 Skill 引用无效或重复。');
+      ids.add(id);
+      return { id, digest };
+    });
+  }
+  if (source.mcpBindings !== undefined) {
+    const rules = source.mcpBindings;
+    if (!Array.isArray(rules) || rules.length > 64) throw new Error('节点 MCP 服务列表无效或超过 64 项。');
+    const ids = new Set<string>();
+    fields.mcpBindings = rules.map(rule => {
+      const { serverId, tools } = object(rule);
+      if (typeof serverId !== 'string' || !/^[\w-]{1,160}$/.test(serverId) || serverId.includes('__') || ids.has(serverId))
+        throw new Error('节点 MCP 服务标识无效或重复。');
+      ids.add(serverId);
+      if (tools === undefined) return { serverId };
+      if (!Array.isArray(tools) || tools.length > 256 || tools.some(name => typeof name !== 'string'
+        || !name.trim() || name.length > 256 || /[\x00-\x1f]/.test(name))) throw new Error('节点 MCP 工具列表无效。');
+      return { serverId, tools: [...new Set<string>(tools)] };
+    });
+  }
+  return fields;
+}
+
 export function normalizeWorkflowNode(value: unknown): WorkflowNode {
   const entry = object(value);
   const nodeId = safeString(entry.id, 200);
@@ -272,6 +319,7 @@ export function normalizeWorkflowNode(value: unknown): WorkflowNode {
   if (kind === 'coder' && node.config.modelSpecId === 'astra' && ['Sol 编码执行', 'Sol 后端与服务模块'].includes(node.title)) {
     node.title = node.title.replace(/^Sol /, 'Astra ');
   }
+  Object.assign(node.config, normalizeNodeAccess(source));
   return node;
 }
 
@@ -386,7 +434,16 @@ function shareRedactor(sensitiveValues: string[]) {
   };
 }
 
+function removeLocalAccess({ config }: WorkflowNode) {
+  if (config.skillRefs?.length) config.rebindSkills = true;
+  if (config.allowMcpTools || config.mcpBindings?.length) config.rebindMcp = true;
+  delete config.skillRefs;
+  delete config.mcpBindings;
+  if (config.allowMcpTools) delete config.allowMcpTools;
+}
+
 function redactNode(node: WorkflowNode, clean: (text: string) => string) {
+  removeLocalAccess(node);
   for (const field of ['modelSpecId', 'finalAuditorModelSpecId'] as const) {
     if (node.config[field]?.startsWith('local:')) {
       node.config[field] = 'local:unbound';
@@ -475,6 +532,12 @@ export function exportShareableNode(node: WorkflowNode, meta: WorkflowShareMeta 
 }
 
 function flagExternalCommands(node: WorkflowNode, warnings: string[]) {
+  // Also strip grants in legacy packages and manually edited JSON.
+  removeLocalAccess(node);
+  if (node.config.rebindSkills || node.config.rebindMcp) {
+    const names = [node.config.rebindSkills && 'Skill', node.config.rebindMcp && 'MCP'].filter(Boolean).join(' 和 ');
+    warnings.push('「' + node.title + '」未启用 ' + names + '，请在本机重新选择。');
+  }
   for (const field of ['modelSpecId', 'finalAuditorModelSpecId'] as const) {
     if (node.config[field]?.startsWith('local:')) {
       node.config[field] = 'local:unbound';

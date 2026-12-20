@@ -8,6 +8,7 @@ import { HubDatabase } from '../electron/core/db.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
 import { invokeRoleAgent, type RoleTurnOptions } from '../electron/core/drivers/index.ts';
 import { GitWorktreeManager } from '../electron/core/gitWorktree.ts';
+import { activeModelNodes } from '../electron/core/graphEngine.ts';
 import { mcpManager } from '../electron/core/mcpManager.ts';
 import { checkNodeAccess, importNodeSkill, nodeSkillCatalog, nodeSkillPrompt } from '../electron/core/nodeAccess.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
@@ -182,7 +183,9 @@ for (const protocol of ['openai_compatible','anthropic_native','gemini_native'] 
 test('no silent expansion on missing tools, no CLI fallback, disabled services and in-flight changes stop calls', async t => {
   const { db, dir, calls, models, servers, opts, state, api } = await loopback(t);
   const graph = graphWith([]);
-  const pinned = checkNodeAccess(db, graph, dir)!;
+  graph.nodes.push(makeWorkflowNode('custom_agent','unused',0,0,'draft',{mcpBindings:[{serverId:'removed'}]}));
+  const pinned = checkNodeAccess(db, activeModelNodes(graph), dir)!;
+  assert.deepEqual(Object.keys(pinned), ['advisor']);
   for (const mcpBindings of [[], [{serverId:'catalog',tools:[]}], [{serverId:'unknown'}], [{serverId:'catalog',tools:['gone']}]]) {
     await assert.rejects(invokeRoleAgent({...opts,mcpBindings}), /MCP|工具/);
   }
@@ -193,7 +196,7 @@ test('no silent expansion on missing tools, no CLI fallback, disabled services a
   await assert.rejects(invokeRoleAgent(opts), /禁用/);
   const changed=servers.map(s=>({...s,url:s.url+'/new'}));
   db.saveConfig({mcpServers:changed});
-  assert.throws(()=>checkNodeAccess(db,graph,dir,pinned), /变更/);
+  assert.throws(()=>checkNodeAccess(db,activeModelNodes(graph),dir,pinned), /变更/);
   await assert.rejects(invokeRoleAgent({...opts,nodeMcpDigest:pinned.advisor}), /变更/);
   db.saveConfig({mcpServers:servers});
   state.beforeReply=()=>{ db.saveConfig({mcpServers:[]}); };

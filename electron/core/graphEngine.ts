@@ -193,6 +193,13 @@ function workflowPhases(graph: WorkflowGraph) {
   return { ...graphLinks, deliveries, used, planIds, roundNodes, roundIds, preNodes };
 }
 
+/** Disconnected nodes are draft material. Validate local references only along paths feeding delivery. */
+export function activeModelNodes(graph: WorkflowGraph) {
+  const { used } = workflowPhases(graph);
+  return graph.nodes.filter(node => used.has(node.id) && !node.bypassed &&
+    (node.kind === 'delivery_output' ? node.config.enableFinalAudit : !!node.config.modelSpecId));
+}
+
 function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }

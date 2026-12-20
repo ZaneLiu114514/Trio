@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { HubDatabase } from './db.ts';
 import { sopProjectKey } from './sopEngine.ts';
 import type { McpServerConfig, SopPlaybook } from './types.ts';
-import type { NodeMcpBinding, NodeSkill, NodeSkillRef, WorkflowGraph } from './workflowGraph.ts';
+import type { NodeMcpBinding, NodeSkill, NodeSkillRef, WorkflowNode } from './workflowGraph.ts';
 
 export class NodeAccessError extends Error {}
 
@@ -75,12 +75,11 @@ export function selectedMcpServers(servers: McpServerConfig[], rules: NodeMcpBin
 
 export const mcpDigest = (servers: McpServerConfig[]) => hash(JSON.stringify(servers));
 
-export function checkNodeAccess(db: HubDatabase, graph: WorkflowGraph, repoPath: string,
+export function checkNodeAccess(db: HubDatabase, nodes: WorkflowNode[], repoPath: string,
   previous?: Record<string, string>): Record<string, string> | undefined {
   const digests: Record<string, string> = {};
-  const servers = db.getConfig().mcpServers;
-  for (const node of graph.nodes) {
-    if (node.bypassed || (node.kind === 'delivery_output' && !node.config.enableFinalAudit)) continue;
+  const servers = nodes.some(node => node.config.mcpBindings) ? db.getConfig().mcpServers : [];
+  for (const node of nodes) {
     const { skillRefs, mcpBindings } = node.config;
     try {
       nodeSkillPrompt(db, repoPath, skillRefs);

@@ -106,7 +106,7 @@ async function dispatchSingleBinding(
     throw new Error('本机模型未绑定或已移除，请在节点中重新选择本地模型。');
   }
   const cfg = opts.db.getConfig();
-  const rules = opts.allowMcpTools === true ? opts.mcpBindings : undefined;
+  const rules = opts.allowMcpTools === false ? undefined : opts.mcpBindings;
   const servers = opts.allowMcpTools === false ? [] : rules ? selectedMcpServers(cfg.mcpServers, rules) : cfg.mcpServers;
   const pinned = rules && (opts.nodeMcpDigest ?? mcpDigest(servers));
   const resolveSkills = () => opts.nodeSkills
@@ -208,7 +208,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       const config = opts.db.getConfig();
       candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
       // Only the API harness can enforce a per-server/tool selection. Never retry via an unconstrained CLI.
-      if (!simulation && opts.allowMcpTools && opts.mcpBindings) {
+      if (!simulation && opts.allowMcpTools !== false && opts.mcpBindings) {
         candidates = candidates.filter(route => route.kind === 'api');
         if (!candidates.length || (spec.vendor === 'local' && spec.localTools === false))
           throw new NodeAccessError(name + ' 的节点选择了指定 MCP，请配置支持工具的 API 或启用本机模型工具。');

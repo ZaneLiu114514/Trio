@@ -11,7 +11,7 @@ import { QqInboundRemoteController } from './core/qqInboundPoller.ts';
 import { SopScheduler } from './core/sopScheduler.ts';
 import { registerIpcHandlers } from './ipc.ts';
 import { registerUpdates } from './updates.ts';
-import { workflowSmokeScript } from './workflowSmoke.ts';
+import { runWorkflowSmoke } from './workflowSmoke.ts';
 import { APP_USER_MODEL_ID, createAppIcon, DesktopToastManager } from './desktopToast.ts';
 
 const isSmokeTest = process.env.AI_HUB_SMOKE_TEST === '1';
@@ -322,7 +322,7 @@ function startApplication(): void {
         const desktopToastOk = info.hasRunActions && await mainWindow?.webContents.executeJavaScript(
           'window.aiHub.testDesktopToast().then(({ ok, payload }) => ok && payload.kind === "success" && !!payload.id && payload.title === "系统通知连通性测试")',
         ) && BrowserWindow.getAllWindows().length === 1;
-        const workflow = await mainWindow?.webContents.executeJavaScript(workflowSmokeScript());
+        const workflow = mainWindow && await runWorkflowSmoke(mainWindow.webContents);
         clearTimeout(smokeTimeout);
         if (info.title !== 'Trio · 三重奏' || !info.hasBridge || info.rootTextLen <= 120 || !info.hasLanding
           || !remoteStatusOk || !desktopToastOk || !workflow || consoleErrors.length > 0) {

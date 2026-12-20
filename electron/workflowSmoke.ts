@@ -1,7 +1,34 @@
 import { BUILTIN_WORKFLOW_TEMPLATES } from './core/workflowGraph.ts';
+import { createServer } from 'node:http';
+import type { WebContents } from 'electron';
+
+export async function runWorkflowSmoke(contents: WebContents) {
+  const requests: string[] = [];
+  const fixture = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    const { method, id } = JSON.parse(data);
+    requests.push(req.url + ':' + method);
+    const result = method === 'tools/list'
+      ? { tools: ['lookup', 'list_projects'].map(name => ({ name, inputSchema: { type: 'object', properties: {} } })) } : {};
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  try {
+    await new Promise<void>((resolve, reject) => fixture.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const address = fixture.address();
+    if (!address || typeof address === 'string') throw new Error('Missing local fixture address');
+    const result = await contents.executeJavaScript(workflowSmokeScript(address.port));
+    if (requests.join(',') !== '/docs:initialize,/docs:notifications/initialized,/docs:tools/list')
+      throw new Error('Unexpected MCP discovery: ' + requests.join(','));
+    return result;
+  } finally {
+    fixture.closeAllConnections();
+    fixture.close();
+  }
+}
 
 /** Runs inside the packaged renderer with the real preload and an isolated smoke-test profile. */
-export function workflowSmokeScript(): string {
+function workflowSmokeScript(port: number): string {
   return `(async () => {
     const check = (condition, description) => {
       if (!condition) throw new Error('Workflow UI: ' + description);
@@ -291,6 +318,10 @@ export function workflowSmokeScript(): string {
       click('[data-canvas-design-trigger]', canvas());
       return wait(() => canvas().querySelector('[data-canvas-design-menu]'), 'design menu missing');
     };
+    await window.aiHub.saveConfig({ mcpServers: ['docs', 'projects'].map(id => ({
+      id, name: id === 'docs' ? '文档检索' : '项目列表', transport: 'http', enabled: true,
+      url: 'http://127.0.0.1:${port}/' + id,
+    })) });
     click('[data-design-add-custom-node]', await design());
     const role = await wait(() => editor()?.querySelector('[data-node-execution-role]'), 'custom workbench missing');
     const portLabels = [...editor().querySelectorAll('[data-node-custom-input]')].map((input) => input.labels[0].textContent.trim());
@@ -308,12 +339,42 @@ export function workflowSmokeScript(): string {
     const libraryTitle = '终审专属节点';
     writeText([...editor().querySelectorAll('label')].find((label) => label.textContent === '节点名称').querySelector('input'), libraryTitle);
     await wait(() => customCard().innerText.includes(libraryTitle), 'custom node name was not updated');
+    click('[data-node-skills] > summary', editor());
+    for (const title of ['接口约定', '回归检查']) {
+      click('[data-node-import-skill]', editor());
+      writeText(await wait(() => editor().querySelector('[data-node-skill-text]'), 'skill input missing'), '# ' + title + '\\n仅用于审核');
+      await wait(() => editor().querySelector('[data-node-bind-skill]:not(:disabled)'), 'skill did not become valid');
+      click('[data-node-bind-skill]', editor());
+      await wait(() => [...editor().querySelectorAll('.wf-access-picked')].some(row => row.textContent.includes(title)),
+        'skill was not bound');
+    }
+    click('.wf-access-picked button[title="下移"]', editor());
+    await wait(() => editor().querySelector('.wf-access-picked').textContent.includes('回归检查'), 'skills not reordered');
+    click('[data-node-mcp] > summary', editor());
+    const scope = editor().querySelector('[data-node-mcp-mode]');
+    scope.value = 'pick';
+    scope.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(() => editor().querySelector('[data-node-mcp-server="docs"]'), 'MCP server missing');
+    click('[data-node-mcp-server="docs"]', editor());
+    await wait(() => editor().querySelector('[data-node-probe]'), 'scoped probe missing');
+    click('[data-node-probe]', editor());
+    await wait(() => editor().querySelector('[data-node-mcp-tool="lookup"]'), 'tool discovery failed');
+    click('[data-node-mcp-tool="lookup"]', editor());
+    await wait(() => customCard().innerText.includes('1 个工具'), 'MCP summary missing');
+    const panel = editor().querySelector('[data-node-access]');
+    check(panel.scrollWidth <= panel.clientWidth + 1 && !panel.innerText.includes('127.0.0.1'), 'access panel overflow or raw URL');
+    panel.scrollIntoView({ block: 'center' });
     click('[data-save-custom-node]', editor());
     const savedNode = await wait(async () => (await config()).savedCustomNodes?.find((n) =>
       n.config.executionRole === 'reviewer' && n.config.customInputs?.includes('task')), 'node library was not saved');
+    check(savedNode.config.skillRefs?.length === 2 && savedNode.config.mcpBindings?.length === 1 &&
+      savedNode.config.mcpBindings[0].tools.join(',') === 'lookup', 'node access missing from library');
     click('[data-share-single-node]', editor());
     await wait(() => document.querySelector('.wf-modal')?.innerText.includes('TRIONODE1'), 'node share dialog missing');
     const single = await window.aiHub.exportWorkflowNode(savedNode);
+    const clean = (await window.aiHub.importWorkflowNode({ raw:single.shareCode })).node.config;
+    check(!clean.skillRefs && !clean.allowMcpTools && !clean.mcpBindings && clean.rebindSkills && clean.rebindMcp,
+      'node share retained local access');
     check(single.shareCode.startsWith('TRIONODE1:') && (await window.aiHub.importWorkflowNode({ raw: single.json })).node?.id === savedNode.id,
       'node share codec failed');
     const nodeQq = await window.aiHub.pushWorkflowNodeToQq(savedNode);

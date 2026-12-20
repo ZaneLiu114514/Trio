@@ -186,8 +186,8 @@ v1.6.0 的工作流和单节点都可通过分享码或 JSON 文件携带 Skill�
 
 ### DeepSeek Harness 与 Antigravity
 
-- **DeepSeek Harness**：Trio 会先查找 PATH 中的 `dsh`，再查找常见安装目录。Windows 默认安装无需手选 `dsh.cmd`，默认通过 `dsh headless -` 发送单次任务。检测到启动器不代表 Harness 已配置凭据。
-- **Antigravity**：Windows x64 可在应用内安装 Google CLI，核对 SHA-512 和签名后放入 Trio 工具目录，不修改系统 PATH。macOS 和 Linux 需要先自行安装官方 `agy`。Python SDK 是自动模式的备用路径，不是必装依赖。
+- **DeepSeek Harness** 会先从 PATH 查找 `dsh`，再检查常见安装目录。Windows 默认安装无需手选 `dsh.cmd`。Trio 通过标准输入发送任务。已填 DeepSeek Key 且未自定义参数时，Trio 用 `headless --patch` 临时指定节点选择的 `deepseek-*` 型号，调用结束即清理。独立登录的 Harness 和自定义参数模板沿用各自的模型配置。
+- **Antigravity** 在 Windows x64 可从应用内安装 Google CLI，核对 SHA-512 和签名后放入 Trio 工具目录，不修改系统 PATH。macOS 和 Linux 需要先自行安装官方 `agy`。自动模式优先使用 CLI。单独使用 Python SDK 时，请选择已安装 `google-antigravity` 的 Python 解释器。实测 SDK 0.1.24 需要在启动 Trio 的环境中配置 `GEMINI_API_KEY`，登录 CLI 后仍需独立配置 SDK。
 
 ### 常见问题
 

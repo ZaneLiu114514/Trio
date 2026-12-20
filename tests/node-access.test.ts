@@ -332,6 +332,17 @@ test('two real graph nodes have separate skills and MCP, no raw skill text in th
   assert.deepEqual(readdirSync(path.join(dir,'worktrees')),before);
 });
 
+test('shell skills can read the working directory and receive an argument with spaces', async t => {
+  const { db } = local(t);
+  const file = 'scripts/sub folder/check.sh';
+  const skill = importSkillPackage(db, [
+    { path:'SKILL.md', text:'# Shell skill' },
+    { path:'assets/message.txt', text:'hello' },
+    { path:file, text:'printf "%s %s" "$(cat assets/message.txt)" "$1"\n' },
+  ]);
+  assert.equal(await runSkill(db, { ...ref(skill), scripts:[file] }, file, ['from Trio']), 'hello from Trio');
+});
+
 test('local npm and Python installations use a version directory, ignore install scripts, and retry safely', async t => {
   const { db, dir } = local(t);
   const root = path.join(dir, '本地技能');

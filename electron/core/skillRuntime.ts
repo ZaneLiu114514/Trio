@@ -158,7 +158,9 @@ export async function runSkill(db: HubDatabase, ref: NodeSkillRef, name: string,
       ext === '.ps1' ? [windows ? 'powershell.exe' : 'pwsh', ['-NoProfile','-NonInteractive','-File']] :
       ext === '.sh' ? [windows ? 'bash.exe' : '/bin/sh', []] : ['node', []];
     resolvePackage(db, ref);
-    return await execute(bin, [...prefix, script, ...args], work, 60_000, signal, input,
+    // Windows may resolve bash.exe to WSL. Both WSL and Git Bash understand a path relative to cwd.
+    const entry = windows && ext === '.sh' ? './' + name : script;
+    return await execute(bin, [...prefix, entry, ...args], work, 60_000, signal, input,
       { NODE_PATH: path.join(root, 'scripts', 'node_modules') });
   } finally {
     if (path.dirname(work) === path.join(root,'scripts')) await fs.promises.rm(work, {recursive:true,force:true,maxRetries:3});

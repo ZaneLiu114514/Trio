@@ -15,9 +15,9 @@ import type { FailureAction, FailurePolicy } from './core/deliveryFailure.ts';
 import { BUILTIN_MODELS, ROLE_SLOT_META, TOPOLOGY_PRESETS } from './core/defaults.ts';
 import { mcpManager } from './core/mcpManager.ts';
 import { importNodeSkill } from './core/nodeAccess.ts';
-import { installSkill, removeSkillPackage } from './core/skillRuntime.ts';
+import { installSkill, removeSkillPackage, runSkill } from './core/skillRuntime.ts';
 import { importSkillPackage, readSkillDirectory, skillPackages } from './core/skillPackage.ts';
-import { applySharedResources, collectShareResources } from './core/shareResources.ts';
+import { applySharedResources, collectShareResources, verifyShareResources } from './core/shareResources.ts';
 import type { ControlPlaneOrchestrator } from './core/orchestrator.ts';
 import type { QqInboundRemoteController } from './core/qqInboundPoller.ts';
 import { sendToPhoneOrChannel } from './core/qqBridge.ts';
@@ -470,11 +470,12 @@ export function registerIpcHandlers(params: {
     return { config, allModels: db.getAllModels(), warning };
   });
 
-  function shareSecrets() {
+  function shareSecrets(shared?: WorkflowShareResources) {
     const config = db.getConfig();
     return [
-      ...Object.values(config.credentials), config.lastRepoPath, config.notificationSettings.onebotAccessToken,
-      ...config.mcpServers.flatMap(server => [server.url, ...Object.values(server.env ?? {})]),
+      ...Object.entries(config.credentials).filter(([key]) => /key|url|token|secret|password/i.test(key)).map(([, value]) => value), config.lastRepoPath, config.notificationSettings.onebotAccessToken,
+      ...config.mcpServers.flatMap(server => [shared?.servers.some(item => item.id === server.id) ? '' : server.url,
+        ...Object.values(server.env ?? {})]),
       config.notificationSettings.webhookUrl,
       ...config.customModels.flatMap((model) => [model.customApiKey, model.customBaseUrl]),
       ...Object.values(config.modelRoutes ?? {}).flatMap(routes =>
@@ -493,51 +494,41 @@ export function registerIpcHandlers(params: {
         ? (value as WorkflowGraph).nodes : [value as WorkflowNode];
       return collectShareResources(db,nodes,orchestrator.listNodeSkills(meta.repoPath??db.getConfig().lastRepoPath));
     };
-    const encodeShared = (value:T,meta?:WorkflowShareMeta) => encode(value,meta,shareSecrets(),resourcesFor(value,meta));
-    const decodeShared = async (raw:string,enableResources=false,installDependencies=false) => {
-      const decoded = decode(raw) as Record<string,unknown>;
-      if (!enableResources) {
-        if (decoded.resources || decoded.bindings) {
-          const warnings=Array.isArray(decoded.warnings)?decoded.warnings as string[]:[];
-          if(!warnings.some(warning=>warning.includes('未导入'))) warnings.push('分享资源尚未导入。如已审阅，请勾选信任选项后重新导入。');
-          decoded.warnings=warnings;
-          decoded.sharePreview=decoded.resources;
-          delete decoded.resources;
-          delete decoded.bindings;
-        }
-        return decoded;
-      }
-      if (!decoded.resources || !Array.isArray(decoded.bindings)) throw new Error('分享内容没有可恢复的节点 Skill 与 MCP 服务。');
-      const target = kind==='workflow' ? decoded.graph as WorkflowGraph : decoded.node as WorkflowNode;
+    const encodeShared = (value: T, meta?: WorkflowShareMeta) => {
+      const resources = resourcesFor(value, meta);
+      return encode(value, meta, shareSecrets(resources), resources);
+    };
+    const decodeShared = async (raw: string, enableResources = false, installDependencies = false) => {
+      const decoded = decode(raw) as {
+        graph?: WorkflowGraph; node?: WorkflowNode; warnings: string[]; resources?: WorkflowShareResources;
+        bindings?: import('./core/workflowGraph.ts').PortableNodeBinding[];
+      };
+      const { resources, bindings, ...preview } = decoded;
+      if (!resources || !bindings) return preview;
+      const target = kind === 'workflow' ? decoded.graph : decoded.node;
       if (!target) throw new Error('分享内容缺少工作流或节点。');
-      applySharedResources(db,target,decoded.resources as WorkflowShareResources,
-        decoded.bindings as import('./core/workflowGraph.ts').PortableNodeBinding[]);
-      const warnings=(Array.isArray(decoded.warnings)?decoded.warnings as string[]:[])
-        .filter(warning=>!warning.includes('勾选信任选项后才会恢复授权'));
-      if(installDependencies) {
-        const sharedNodes=Array.isArray((target as WorkflowGraph).nodes)
-          ? (target as WorkflowGraph).nodes : [target as WorkflowNode];
-        const refs=sharedNodes.flatMap(node=>node.config.skillRefs??[]);
-        const seen=new Set<string>();
-        for(const ref of refs) {
-          const key=ref.id+'@'+ref.digest;
-          if(seen.has(key)) continue;
-          seen.add(key);
-          const skill=skillPackages(db,ref.id).find(item=>item.digest===ref.digest);
-          if(!skill?.dependencies?.length) continue;
-          try { await installSkill(db,{id:ref.id,digest:ref.digest}); }
-          catch { warnings.push('Skill「'+skill.name+'」的公开依赖未能全部安装，可在节点面板中检查并重试。'); }
-        }
+      const nodes = 'nodes' in target ? target.nodes : [target];
+      if (!enableResources) {
+        verifyShareResources(resources);
+        return { ...preview, sharePreview: resources, shareBindings: bindings };
       }
-      delete decoded.resources;
-      delete decoded.bindings;
-      const referencedServers=new Set((Array.isArray((target as WorkflowGraph).nodes)
-        ? (target as WorkflowGraph).nodes : [target as WorkflowNode]).flatMap(node=>
-          node.config.mcpBindings?.map(binding=>binding.serverId)??[]));
-      for(const server of db.getConfig().mcpServers.filter(server=>referencedServers.has(server.id)&&server.setupRequired))
-        warnings.push('MCP 服务「'+server.name+'」缺少本机配置，需在设置中补齐后启用。');
-      if(warnings.length) decoded.warnings=warnings;
-      return decoded;
+      applySharedResources(db, target, resources, bindings);
+      const warnings = decoded.warnings.filter(warning => !warning.includes('，请在本机重新选择。'));
+      const refs = new Map(nodes.flatMap(node => node.config.skillRefs ?? []).map(ref => [ref.id, ref]));
+      for (const ref of refs.values()) {
+        const skill = skillPackages(db, ref.id)[0];
+        if (!skill || skill.installed) continue;
+        if (!installDependencies) {
+          warnings.push('可在节点面板为「' + skill.name + '」安装依赖。');
+          continue;
+        }
+        try { await installSkill(db, ref); }
+        catch { warnings.push('「' + skill.name + '」依赖安装失败，请在节点面板中检查并重试。'); }
+      }
+      const ids = new Set(nodes.flatMap(node => node.config.mcpBindings?.map(rule => rule.serverId) ?? []));
+      for (const server of db.getConfig().mcpServers.filter(server => ids.has(server.id) && !server.enabled))
+        warnings.push('请在设置中' + (server.setupRequired ? '补充配置并' : '') + '启用「' + server.name + '」。');
+      return { ...preview, warnings };
     };
     const workflowFileName = (name: string) => {
       const stem = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 80).replace(/[. ]+$/, '') || 'workflow';
@@ -910,11 +901,21 @@ export function registerIpcHandlers(params: {
     const result=win?await dialog.showOpenDialog(win,{title:'导入 Skill 技能目录',properties:['openDirectory']}):
       await dialog.showOpenDialog({title:'导入 Skill 技能目录',properties:['openDirectory']});
     if(result.canceled||!result.filePaths[0]) return undefined;
-    const skill=importSkillPackage(db,await readSkillDirectory(result.filePaths[0]));
-    return skillPackages(db,skill.id)[0];
+    return importSkillPackage(db, await readSkillDirectory(result.filePaths[0]));
   });
   ipcMain.handle('hub:install-node-skill', (_event,id:string,digest:string) =>
     installSkill(db,{id,digest}));
+  ipcMain.handle('hub:try-node-script', async (_event, id: string, digest: string, script: string, args: string[], input: string) => {
+    const skill = skillPackages(db, id)[0];
+    if (!skill || skill.digest !== digest || !skill.entries?.includes(script)) throw new Error('请重新选择本机脚本。');
+    const confirmation = await dialog.showMessageBox({
+      type: 'warning', title: '确认试运行', message: skill.name + ' · ' + script,
+      detail: '此脚本将以当前用户权限运行，可访问本机文件和网络。只在信任脚本及其依赖时继续。',
+      buttons: ['取消', '试运行'], defaultId: 0, cancelId: 0,
+    });
+    if (confirmation.response !== 1) return;
+    return runSkill(db, { id, digest, scripts: [script] }, script, args, input);
+  });
   ipcMain.handle('hub:node-catalog', (_event, repoPath: string) => ({
     skills: orchestrator.listNodeSkills(repoPath),
     servers: db.getConfig().mcpServers.map(({ id, name, enabled }) => ({ id, name, enabled })),

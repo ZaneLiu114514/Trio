@@ -47,6 +47,7 @@ interface Props {
   onActivate: (graph: WorkflowGraph) => void;
   onImport: (graph: WorkflowGraph, warnings: string[]) => void;
   onOpenImport: () => void;
+  onResourcesImported: () => void;
   onOpenShare: () => void;
   onCaptureSop: () => void;
   onRerunNode: (nodeId: string) => Promise<unknown>;
@@ -281,6 +282,7 @@ export function WorkflowCanvas(props: Props) {
   }
   const importNode = (node: WorkflowNode, warnings: string[], point?: Point) => {
     addNode(node.kind, node, point); setNodeModal(undefined);
+    if (node.config.mcpBindings?.length) props.onResourcesImported();
     setNotice({ text: warnings.join(' ') || '节点已导入画布。' });
   };
   const updateLibrary = async (node: WorkflowNode, remove = false) => {
@@ -424,10 +426,16 @@ export function WorkflowCanvas(props: Props) {
           setNotice({ text: '请选择合规大小的 .trio.json 工作流文件。', error: true }); return;
         }
         const at = world(position(e.clientX, e.clientY));
-        void file.text().then(async (raw) => {
+        void file.text().then(async raw => {
           if (isDroppedNodePackage(file.name, raw)) {
-              setNodeModal({ mode: 'import-node', raw, at });
-            } else setNodeModal({ mode: 'import-workflow', raw, at });
+            const result = await window.aiHub.importWorkflowNode({ raw });
+            if (result.sharePreview) setNodeModal({ mode: 'import-node', raw, at });
+            else if (result.node) importNode(result.node, result.warnings ?? [], at);
+          } else {
+            const result = await window.aiHub.importWorkflowPackage({ raw });
+            if (result.sharePreview) setNodeModal({ mode: 'import-workflow', raw, at });
+            else if (result.graph) props.onImport(result.graph, result.warnings ?? []);
+          }
         })
           .catch((error) => setNotice({ text: String(error), error: true }));
       }}>

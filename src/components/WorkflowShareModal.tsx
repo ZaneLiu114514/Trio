@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Clipboard, Code2, Download, FileUp, PackageCheck, Send, X } from 'lucide-react';
 import { MAX_WORKFLOW_SHARE_SIZE, type WorkflowGraph, type WorkflowNode, type WorkflowShareMeta,
-  type WorkflowShareResources } from '../../electron/core/workflowGraph';
+  type PortableNodeBinding, type WorkflowShareResources } from '../../electron/core/workflowGraph';
 
 type Props = { onClose: () => void; repoPath: string; initialRaw?: string } & (
   { mode: 'share' | 'import'; graph: WorkflowGraph; onImport: (graph: WorkflowGraph, warnings: string[]) => void } |
@@ -24,7 +24,11 @@ export function WorkflowShareModal(props: Props) {
     throw new Error('请先选择分享对象。');
   };
   const [raw, setRaw] = useState(props.initialRaw ?? '');
-  const [sharePreview, setSharePreview] = useState<WorkflowShareResources>();
+  const [review, setReview] = useState<{
+    raw: string; name: string; resources?: WorkflowShareResources; bindings?: PortableNodeBinding[]; nodeNames: Map<string, string>;
+  }>();
+  const ready = review?.raw === raw;
+  const sharePreview = ready ? review.resources : undefined;
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean }>();
   const [busy, setBusy] = useState(false);
   const file = useRef<HTMLInputElement>(null);
@@ -39,7 +43,9 @@ export function WorkflowShareModal(props: Props) {
     } finally { setBusy(false); }
   }
   const importContent = () => act(async () => {
-    const request = { raw, enableSharedAccess, installSharedDependencies: installDependencies };
+    if (!ready) return;
+    const request = { raw, enableSharedAccess: !!sharePreview && enableSharedAccess,
+      installSharedDependencies: !!sharePreview && enableSharedAccess && installDependencies };
     if (props.mode === 'import-node') {
       const result = await window.aiHub.importWorkflowNode(request);
       if (result.node) props.onImportNode(result.node, result.warnings ?? []);
@@ -49,76 +55,101 @@ export function WorkflowShareModal(props: Props) {
     }
     return undefined;
   });
-  const inspectContent = () => act(async () => {
-    const request = { raw, enableSharedAccess: false };
-    const result = props.mode === 'import-node'
-      ? await window.aiHub.importWorkflowNode(request) : await window.aiHub.importWorkflowPackage(request);
-    setSharePreview(result.sharePreview);
+  useEffect(() => {
+    setReview(undefined);
     setEnableSharedAccess(false);
-    return result.sharePreview
-      ? `已安全读取 ${result.sharePreview.skills.length} 个 Skill 和 ${result.sharePreview.servers.length} 个 MCP 服务。尚未导入。`
-      : '此分享没有随附 Skill 或 MCP 服务，尚未导入。';
-  });
+    setFeedback(undefined);
+    if (sharing || !raw.trim()) return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const result = nodeMode ? await window.aiHub.importWorkflowNode({ raw }) : await window.aiHub.importWorkflowPackage({ raw });
+        if (!active) return;
+        const graph = 'graph' in result && result.graph;
+        const single = 'node' in result && result.node;
+        const nodes = graph ? graph.nodes : single ? [single] : [];
+        setReview({ raw, name: graph ? graph.name : single ? single.title : '', resources: result.sharePreview,
+          bindings: result.shareBindings, nodeNames: new Map(nodes.map(node => [node.id, node.title])) });
+      } catch (error) {
+        if (active) setFeedback({ text: String(error).split('Error: ').pop() || '分享内容无效', error: true });
+      }
+    }, 160);
+    return () => { active = false; clearTimeout(timer); };
+  }, [raw, sharing, nodeMode]);
+  const close = () => { if (!busy) onClose(); };
   const copy = (key: 'shareCode' | 'json') => act(async () => {
     const bundle = await pack();
     await navigator.clipboard.writeText(bundle[key]);
     return key === 'shareCode' ? '已复制分享码' : '已复制 JSON 源码';
   });
   return (
-    <div className="wf-modal-backdrop" onPointerDown={(e) => e.stopPropagation()} onClick={onClose}>
+    <div className="wf-modal-backdrop" onPointerDown={(e) => e.stopPropagation()} onClick={close}>
       <section role="dialog" aria-modal="true" aria-labelledby="wf-modal-title" className="wf-modal"
-        onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); e.stopPropagation(); }}>
+        onClick={(e) => e.stopPropagation()} onKeyDown={(e) => { if (e.key === 'Escape') close(); e.stopPropagation(); }}>
         <header>
           <div>
             <h2 id="wf-modal-title">{nodeMode ? sharing ? '分享此节点' : '导入单个节点' : sharing ? '一键导出分享' : '导入工作流'}</h2>
             {props.mode === 'share' && <p>{props.graph.name} · {props.graph.nodes.length} 个节点 · {props.graph.edges.length} 条连线</p>}
             {props.mode === 'share-node' && <p>{props.node.title} · TRIONODE1</p>}
           </div>
-          <button title="关闭" autoFocus={sharing} onClick={onClose}><X size={17} /></button>
+          <button title="关闭" autoFocus={sharing} onClick={close}><X size={17} /></button>
         </header>
         {sharing ? <div className="wf-share-resources">
           <label><input type="checkbox" checked={includeResources} onChange={event => setIncludeResources(event.target.checked)} />
             把节点需要的 Skill 文件和 MCP 服务配置放入分享码与分享包</label>
-          <p>分享包只携带各节点实际引用的资源。常见密钥和个人路径会移除，首次导入默认不启用授权。</p>
-        </div> : <div className="wf-share-resources wf-share-warning">
-          <strong><PackageCheck size={15} /> 导入后会添加本机配置</strong>
-          <p>先预览随附文件和 MCP 配置，再选择是否恢复节点授权。公开 npm/PyPI 依赖会按所选范围安装。本机脚本以当前用户权限运行，MCP 服务可能访问网络或外部系统。</p>
-          <input hidden ref={file} type="file" accept=".trio.json,.trio-node.json,.json,application/json"
+          <p>包含所选技能正文、脚本、依赖清单和服务地址。会过滤常见凭据和本机路径，请在发送前检查 JSON。取消勾选可只分享结构。</p>
+        </div> : <>
+          <input hidden ref={file} type="file" accept=".json,application/json"
             onChange={async event => {
               const selected = event.target.files?.[0];
               event.target.value = '';
               if (!selected) return;
+              setRaw('');
               if (selected.size > MAX_WORKFLOW_SHARE_SIZE) {
                 setFeedback({ text: '分享文件超过 4 MiB。', error: true }); return;
               }
-              try { setRaw(await selected.text()); setSharePreview(undefined); setEnableSharedAccess(false); setFeedback(undefined); }
+              try { setRaw(await selected.text()); }
               catch { setFeedback({ text: '无法读取所选文件。', error: true }); }
             }} />
-          <label><input type="checkbox" checked={enableSharedAccess} disabled={!sharePreview ||
-            (!sharePreview.skills.length && !sharePreview.servers.length)}
-            onChange={event => setEnableSharedAccess(event.target.checked)} />
-            我已审阅并信任这些文件和服务，导入资源、启用可用 MCP 并恢复节点授权</label>
-          {enableSharedAccess && sharePreview?.skills.some(skill => skill.dependencies?.length) && <label>
-            <input type="checkbox" checked={installDependencies} onChange={event => setInstallDependencies(event.target.checked)} />
-            同时安装技能声明的公开 npm/PyPI 依赖，可能需要联网</label>}
-          {sharePreview && <div className="wf-share-preview">
-            {!sharePreview.skills.length && !sharePreview.servers.length
-              ? <p>没有可恢复的 Skill 或 MCP 服务。</p> : <>
-                {sharePreview.skills.map((skill, index) => <details key={skill.portableDigest ?? skill.digest}>
-                  <summary>Skill {index + 1} · {skill.name} · {skill.files?.length ?? 0} 个文件
-                    {skill.dependencies?.length ? ' · 需安装依赖' : ''}</summary>
-                  {(skill.files ?? []).map(item => <details key={item.path}>
+          <textarea autoFocus aria-label="分享码或 JSON" rows={ready ? 2 : 5} disabled={busy}
+            placeholder={nodeMode ? '粘贴 TRIONODE1:… 分享码或节点 JSON' : '粘贴 TRIO1:… 分享码或工作流 JSON'}
+            value={raw} onChange={event => setRaw(event.target.value)} />
+          {ready && <div className="wf-share-resources wf-share-warning">
+            <strong><PackageCheck size={15} /> {review.name} · {sharePreview
+              ? sharePreview.skills.length + ' 个 Skill · ' + sharePreview.servers.length + ' 个 MCP 服务' : '仅导入结构'}</strong>
+            {sharePreview && <>
+              <div className="wf-share-preview">
+                {review.bindings?.map(binding => <details key={binding.nodeId}>
+                  <summary>节点权限 · {review.nodeNames.get(binding.nodeId)}</summary>
+                  {binding.skillRefs.map(ref => <p key={ref.digest}>
+                    {sharePreview.skills.find(skill => skill.digest === ref.digest)?.name} · {ref.scripts?.join('、') || '仅正文和参考文件'}
+                  </p>)}
+                  {binding.mcpBindings.map(rule => <p key={rule.serverId}>
+                    {sharePreview.servers.find(server => server.id === rule.serverId)?.name} · {rule.tools?.join('、') || '全部工具'}
+                  </p>)}
+                </details>)}
+                {sharePreview.skills.map(skill => <details key={skill.digest}>
+                  <summary>Skill · {skill.name} · {skill.files?.length} 个文件{skill.dependencies?.length ? ' · 需安装依赖' : ''}</summary>
+                  {skill.files?.map(item => <details key={item.path}>
                     <summary>{item.path}</summary><pre>{item.text}</pre>
                   </details>)}
                 </details>)}
                 {sharePreview.servers.map(server => <details key={server.id}>
-                  <summary>MCP · {server.name} · {server.transport}{server.setupRequired ? ' · 需补充本机配置' : ''}</summary>
-                  <pre>{JSON.stringify({ url: server.url, command: server.command, args: server.args,
-                    environment: Object.fromEntries(Object.entries(server.env ?? {}).map(([name, value]) => [name, value])) }, null, 2)}</pre>
+                  <summary>MCP · {server.name} · {server.transport}{server.setupRequired ? ' · 需补充配置' : ''}</summary>
+                  <pre>{JSON.stringify(server, null, 2)}</pre>
                 </details>)}
-              </>}
+              </div>
+              <p>预览不会运行代码。恢复后脚本和本地 MCP 以当前账户权限运行，可访问文件和网络。可用服务会加入本机设置。</p>
+              <label><input data-share-trust type="checkbox" checked={enableSharedAccess} disabled={busy}
+                onChange={event => setEnableSharedAccess(event.target.checked)} />
+                我已审阅并信任这些文件和服务，同意恢复节点授权</label>
+              {enableSharedAccess && sharePreview.skills.some(skill => skill.dependencies?.length) && <label>
+                <input data-share-install type="checkbox" disabled={busy} checked={installDependencies}
+                  onChange={event => setInstallDependencies(event.target.checked)} />
+                同时安装技能依赖（可能联网访问 npm 和 PyPI）</label>}
+            </>}
           </div>}
-        </div>}
+        </>}
         {sharing ? (
           <div className="wf-modal-actions">
             <button disabled={busy} onClick={() => void act(async () => {
@@ -136,16 +167,12 @@ export function WorkflowShareModal(props: Props) {
             })}><Send size={16} /> 推送文件至 QQ「我的手机」</button>
           </div>
         ) : (
-          <>
-            <textarea autoFocus aria-label="分享码或 JSON" rows={7} placeholder={nodeMode ? "粘贴 TRIONODE1:… 分享码或节点 JSON" : "粘贴 TRIO1:… 分享码或工作流 JSON"}
-              value={raw} onChange={(event) => { setRaw(event.target.value); setSharePreview(undefined); setEnableSharedAccess(false); }} />
-            <div className="wf-modal-actions">
-              <button disabled={busy} onClick={() => file.current?.click()}><FileUp size={16} /> 选择 {extension} 文件</button>
-              <button disabled={busy || !raw.trim()} onClick={() => void inspectContent()}>预览分享内容</button>
-              <button className="wf-primary" disabled={busy || !raw.trim() || !sharePreview}
-                onClick={() => void importContent()}>{enableSharedAccess ? '导入并恢复授权' : '导入内容'}</button>
-            </div>
-          </>
+          <div className="wf-modal-actions">
+            <button disabled={busy} onClick={() => file.current?.click()}><FileUp size={16} /> 选择 {extension} 文件</button>
+            <button className="wf-primary" disabled={busy || !ready} onClick={() => void importContent()}>
+              {busy ? '正在导入…' : sharePreview ? enableSharedAccess ? '导入并恢复授权' : '仅导入结构' : '导入粘贴内容'}
+            </button>
+          </div>
         )}
         {feedback && <p role={feedback.error ? 'alert' : 'status'} className={feedback.error ? 'wf-error' : 'wf-success'}>
           {feedback.text}

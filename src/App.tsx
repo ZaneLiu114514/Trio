@@ -744,6 +744,7 @@ export const App: React.FC = () => {
                   run={activeRun} models={allModels} full={view === 'canvas'}
                   repoPath={draftRepoPath} instruction={draftInstruction} launching={launching}
                   onChange={(graph) => { setRouting('manual'); setDraftGraph(graph); }} onActivate={activateGraph} onSave={saveGraph} onPickRepo={() => void handlePickRepo()}
+                  onResourcesImported={() => { void window.aiHub.getConfig().then(({ config }) => setConfig(config)); }}
                   onImport={importWorkflow} onOpenImport={workflowSwitch.onImport} onOpenShare={workflowSwitch.onShare}
                   onCaptureSop={() => activeRun && void handlePromoteRunToSop(activeRun)}
                   onRerunNode={async nodeId => { if (activeRun) await window.aiHub.rerunNode(activeRun.id, nodeId); }}

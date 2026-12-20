@@ -83,6 +83,37 @@ function ServerTools({ server, binding, update }: {
   </div>;
 }
 
+function SkillTrial({ skill }: { skill: NodeSkill }) {
+  const [script, setScript] = useState(skill.entries![0]);
+  const [args, setArgs] = useState('[]');
+  const [input, setInput] = useState('');
+  const [output, setOutput] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true);
+    setOutput('');
+    try {
+      let parsed;
+      try { parsed = JSON.parse(args); } catch { throw new Error('请填写 JSON 字符串数组。'); }
+      if (!Array.isArray(parsed) || parsed.some(item => typeof item !== 'string')) throw new Error('请填写字符串数组。');
+      setOutput(await window.aiHub.tryNodeScript(skill.id, skill.digest, script, parsed, input) ?? '');
+    } catch (error) { setOutput(String(error).split('Error: ').pop() || '脚本运行失败'); }
+    finally { setBusy(false); }
+  }
+  return <details className="wf-access-trial"><summary>本机试运行</summary>
+    <p>试运行不调用模型，也不会改变模型的脚本权限。</p>
+    <select value={script} onChange={e => setScript(e.target.value)} disabled={busy} aria-label="试运行脚本">
+      {skill.entries!.map(name => <option key={name}>{name}</option>)}
+    </select>
+    <label>参数（JSON 字符串数组）<textarea disabled={busy} value={args} rows={1} onChange={e => setArgs(e.target.value)} /></label>
+    <label>标准输入<textarea disabled={busy} value={input} rows={2} onChange={e => setInput(e.target.value)} /></label>
+    <button type="button" className="wf-access-action" disabled={busy} onClick={() => void run()}>
+      {busy ? '运行中…' : '试运行脚本'}
+    </button>
+    {output && <pre role="status">{output}</pre>}
+  </details>;
+}
+
 export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
   const [catalog, setCatalog] = useState<Catalog>();
   const [query, setQuery] = useState('');
@@ -170,6 +201,15 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
     } catch (error) { if (mounted.current) setProblem(String(error).split('Error: ').pop() || '安装失败'); }
     finally { setBusy(false); }
   }
+  function dependencies(skill: NodeSkill) {
+    if (!skill.dependencies?.length) return null;
+    return <div className="wf-access-line wf-access-deps">
+      <span className={skill.installed ? 'wf-access-count' : 'wf-access-warn'}>
+        {skill.installed ? '依赖已安装' : skill.dependencies.join('、')}</span>
+      {!skill.installed && <button type="button" className="wf-access-action" data-skill-install disabled={busy}
+        onClick={() => void install(skill)}>{busy ? '处理中…' : '安装技能依赖'}</button>}
+    </div>;
+  }
   async function removeSkill(skill: NodeSkill) {
     if (!window.confirm('从本机删除「' + skill.name + '」？其他绑定它的节点也会失效。')) return;
     setBusy(true);
@@ -194,20 +234,25 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
         <p>按顺序发送给本节点的模型。请先审阅正文，移除敏感信息。演练时不发送。</p>
         {refs.map((ref, i) => <div key={ref.id} className="wf-access-line wf-access-picked">
           {byRef(ref) ? <details><summary title="查看技能正文">{i + 1}. {byRef(ref)?.name}</summary>
-            <pre>{byRef(ref)?.markdown}</pre></details>
+            <pre>{byRef(ref)?.markdown}</pre>
+            {byRef(ref)?.files?.filter(file => file.path !== 'SKILL.md').map(file =>
+              <details key={file.path}><summary>{file.path}</summary><pre>{file.text}</pre></details>)}
+          </details>
             : <span className="wf-access-warn">{catalog ? '已失效，请重新选择' : '读取中…'}</span>}
           <button type="button" title="上移" disabled={!i} onClick={() => swap(i, -1)}><ArrowUp size={13} /></button>
           <button type="button" title="下移" disabled={i === refs.length - 1} onClick={() => swap(i, 1)}><ArrowDown size={13} /></button>
           <button type="button" title="解除绑定" onClick={() => updateRefs(refs.filter(item => item.id !== ref.id))}><X size={14} /></button>
+          {byRef(ref) && dependencies(byRef(ref)!)}
           {byRef(ref)?.entries?.length ? <div className="wf-access-scripts">
-            <strong>随模型授权执行脚本</strong>
+            <strong>允许本节点的模型运行</strong>
             {byRef(ref)?.entries?.map(file => <label key={file} className="wf-access-name">
-              <input type="checkbox" checked={!!ref.scripts?.includes(file)} disabled={!byRef(ref)?.installed}
+              <input type="checkbox" checked={!!ref.scripts?.includes(file)} data-skill-script={file} disabled={!byRef(ref)?.installed && !ref.scripts?.includes(file)}
                 onChange={event => toggleScript(ref, file, event.target.checked)} />
               <span>{file}</span>
             </label>)}
             {!byRef(ref)?.installed && <span className="wf-access-warn">安装依赖后可启用</span>}
             <p>脚本会以当前用户权限运行，并可能访问网络、文件及本机账户数据。</p>
+            {byRef(ref)?.installed && <SkillTrial skill={byRef(ref)!} />}
           </div> : null}
         </div>)}
         {available.length > 4 && <input type="search" placeholder="搜索技能与 SOP" aria-label="搜索技能与 SOP" value={query}
@@ -223,19 +268,14 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
             </div>
             <details><summary>预览技能和附带文件</summary><pre>{skill.markdown + (skill.files?.filter(file => file.path !== 'SKILL.md')
               .map(file => '\n\n--- ' + file.path + ' ---\n' + file.text).join('') ?? '')}</pre></details>
-            {!!skill.dependencies?.length && <div className="wf-access-line">
-              <span className={skill.installed ? 'wf-access-count' : 'wf-access-warn'}>
-                {skill.installed ? '依赖已安装' : skill.dependencies.join('、')}</span>
-              {!skill.installed && <button type="button" className="wf-access-action" disabled={busy}
-                onClick={() => void install(skill)}>安装技能依赖</button>}
-            </div>}
+            {dependencies(skill)}
           </div>;
         })}</div>
         {catalog && !entries.length && <p>可导入 Markdown，也可使用已授权的本项目 SOP。</p>}
         <div className="wf-access-line">
           <button type="button" data-node-import-skill className="wf-access-action" onClick={() => setEditing(!editing)}>
             <FileUp size={13} />{editing ? '收起导入' : '导入 Markdown'}</button>
-          <button type="button" className="wf-access-action" data-node-import-skill-directory disabled={busy}
+          <button type="button" className="wf-access-action" data-node-import-skill-directory disabled={!catalog || busy || refs.length >= 16}
             onClick={() => void importDirectory()}><FolderPlus size={13} />导入技能目录</button>
         </div>
         {editing && <div className="wf-access-import">

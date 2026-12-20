@@ -50,7 +50,7 @@ import type { QqInboundProbeResult, QqInboundSnapshot, QqRelaunchResult, RemoteC
 import type { QqSendResult } from '../../electron/core/qqBridge';
 import type { CliToolStatus } from '../../electron/ipc';
 import type { ChannelId, ModelProbe, ChannelTestResult } from '../../electron/core/channelTests';
-import type { NodeSkill, WorkflowGraph, WorkflowNode, WorkflowShareMeta, WorkflowShareResources } from '../../electron/core/workflowGraph';
+import type { NodeSkill, PortableNodeBinding, WorkflowGraph, WorkflowNode, WorkflowShareMeta, WorkflowShareResources } from '../../electron/core/workflowGraph';
 
 export type {
   AppPersistedConfig,
@@ -162,13 +162,13 @@ export interface AiHubApi {
     Promise<{ canceled?: boolean; filePath?: string; json: string; shareCode: string }>;
   importWorkflowNode: (request?: { fromFile?: boolean; raw?: string; enableSharedAccess?:boolean;
     installSharedDependencies?:boolean }) =>
-    Promise<{ canceled?: boolean; node?: WorkflowNode; warnings?: string[]; sharePreview?:WorkflowShareResources }>;
+    Promise<{ canceled?: boolean; node?: WorkflowNode; warnings?: string[]; sharePreview?: WorkflowShareResources; shareBindings?: PortableNodeBinding[] }>;
   pushWorkflowNodeToQq: (node: WorkflowNode,meta?:WorkflowShareMeta) => Promise<QqSendResult>;
   exportWorkflowPackage: (graph: WorkflowGraph, meta?: WorkflowShareMeta) =>
     Promise<{ canceled?: boolean; filePath?: string; json: string; shareCode: string }>;
   importWorkflowPackage: (request?: { fromFile?: boolean; raw?: string; enableSharedAccess?:boolean;
     installSharedDependencies?:boolean }) =>
-    Promise<{ canceled?: boolean; graph?: WorkflowGraph; warnings?: string[]; sharePreview?:WorkflowShareResources }>;
+    Promise<{ canceled?: boolean; graph?: WorkflowGraph; warnings?: string[]; sharePreview?: WorkflowShareResources; shareBindings?: PortableNodeBinding[] }>;
   confirmWorkflowUntrustedShell: (graphId?: string, nodeId?: string) => Promise<AppPersistedConfig>;
   pushWorkflowToQq: (graph: WorkflowGraph,meta?:WorkflowShareMeta) => Promise<QqSendResult>;
 
@@ -265,7 +265,8 @@ export interface AiHubApi {
   testNotification: (overrideSettings?: Partial<NotificationSettings>) => Promise<QqSendResult>;
   nodeCatalog: (repoPath: string) => Promise<{ skills: NodeSkill[]; servers: Pick<McpServerConfig, 'id' | 'name' | 'enabled'>[] }>;
   importNodeSkillDirectory: () => Promise<NodeSkill | undefined>;
-  installNodeSkill: (id:string,digest:string) => Promise<NodeSkill>;
+  installNodeSkill: (id: string, digest: string) => Promise<NodeSkill>;
+  tryNodeScript: (id: string, digest: string, script: string, args: string[], input: string) => Promise<string | undefined>;
   importNodeSkill: (markdown: string) => Promise<NodeSkill>;
   deleteNodeSkill: (id: string) => Promise<void>;
   listMcpTools: (serverId?: string) => Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }>;

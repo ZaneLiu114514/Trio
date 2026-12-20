@@ -11,6 +11,9 @@ import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../elect
 import { invokeRoleAgent, type RoleTurnOptions } from '../electron/core/drivers/index.ts';
 import { GitWorktreeManager } from '../electron/core/gitWorktree.ts';
 import { activeModelNodes } from '../electron/core/graphEngine.ts';
+import { nodeScriptTools } from '../electron/core/skillRuntime.ts';
+import { applySharedResources } from '../electron/core/shareResources.ts';
+import { importSkillPackage, validateFiles } from '../electron/core/skillPackage.ts';
 import { mcpManager } from '../electron/core/mcpManager.ts';
 import { checkNodeAccess, importNodeSkill, nodeSkillCatalog, nodeSkillPrompt } from '../electron/core/nodeAccess.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
@@ -30,7 +33,7 @@ function local(t: TestContext) {
   return { dir, file, db };
 }
 
-const ref = ({ id, digest }: NodeSkillRef) => ({ id, digest });
+const ref = ({ id, digest, scripts }: NodeSkillRef) => scripts ? ({ id, digest, scripts }) : ({ id, digest });
 const skillA = '---\nname: test-review\ndescription: fixture\n---\n## Guide\nUse the FIRST_PRIVATE_MARKER.';
 const skillB = '# Second guide\nUse the SECOND_PRIVATE_MARKER.';
 const rules = [{ serverId: 'catalog', tools: ['lookup'] }];
@@ -98,6 +101,57 @@ test('local library and workflow survive reopening, both sharing formats require
   for (const mcpBindings of [null, 'catalog', [{ serverId: 'a__b' }], [...rules, ...rules], [{serverId: 'x', tools: null}]]) {
     assert.throws(() => normalizeWorkflowNode({ ...node, config: { allowMcpTools: true, mcpBindings } }), /MCP/);
   }
+});
+
+test('portable skill directories roundtrip with explicit script authority, run in isolation and reject unsafe files', async t => {
+  const { db, dir }=local(t);
+  const skill=importSkillPackage(db,[
+    {path:'SKILL.md',text:'# Safe fixture\nRead reference notes before working.'},
+    {path:'references/notes.md',text:'Fixture reference.'},
+    {path:'scripts/verify.mjs',text:"import fs from 'node:fs'; console.log(process.argv.slice(2).join('|')+':'+fs.readFileSync(0,'utf8'));"},
+  ]);
+  assert.ok(skill.id.startsWith('pkg-'));
+  assert.deepEqual(skill.entries,['scripts/verify.mjs']);
+  assert.equal(skill.installed,true);
+  assert.throws(()=>validateFiles([
+    {path:'SKILL.md',text:'# Skill'}, {path:'scripts/../../outside.js',text:'unsafe'},
+  ]),/无效/);
+  assert.throws(()=>validateFiles([
+    {path:'SKILL.md',text:'# Skill\npassword: plaintext-fixture-secret'},
+  ]),/凭据/);
+  const ref={id:skill.id,digest:skill.digest,scripts:['scripts/verify.mjs']};
+  const tools=nodeScriptTools(db,[ref]);
+  const output=await tools[0].run({args:['ok'],stdin:'from stdin'});
+  assert.equal(output.result,'ok:from stdin');
+  assert.equal((await nodeScriptTools(db,[{...ref,scripts:[]}])).length,0);
+  const dependencySkill=importSkillPackage(db,[
+    {path:'SKILL.md',text:'# Skill with dependencies'},
+    {path:'scripts/verify.mjs',text:"console.log('dependency-ready');"},
+    {path:'package.json',text:'{"dependencies":{"unused":"1.0.0"}}'},
+  ]);
+  const sharedGraph=graphWith([{id:dependencySkill.id,digest:dependencySkill.digest,scripts:dependencySkill.entries}]);
+  sharedGraph.nodes[1].config.mcpBindings=[{serverId:'catalog',tools:['lookup']}];
+  const server:McpServerConfig={id:'catalog',name:'fixture',enabled:true,transport:'http',
+    url:'http://127.0.0.1:8787/mcp?token=private-fixture',env:{API_TOKEN:'private-fixture'}};
+  const portable=exportShareableWorkflow(sharedGraph,{includeResources:true},['private-fixture'],
+    {skills:[dependencySkill],servers:[server]});
+  assert.doesNotMatch(portable.json,/private-fixture|token=|API_TOKEN/);
+  const decoded=importShareableWorkflow(portable.shareCode);
+  assert.ok(decoded.resources && decoded.bindings);
+  assert.equal(decoded.resources!.servers[0].setupRequired,true);
+  assert.equal(decoded.resources!.servers[0].url,'http://127.0.0.1:8787/mcp');
+  assert.equal(decoded.bindings!.length,1,JSON.stringify(decoded.bindings));
+  assert.equal(decoded.bindings![0].skillRefs.length,1,JSON.stringify(decoded.bindings));
+  assert.equal(decoded.bindings![0].skillRefs[0].scripts?.[0],'scripts/verify.mjs',JSON.stringify(decoded.bindings));
+  const destination=local(t);
+  applySharedResources(destination.db,decoded.graph,decoded.resources!,decoded.bindings!);
+  const node=decoded.graph.nodes.find(item=>item.id===decoded.bindings![0].nodeId)!;
+  assert.ok(node.config.skillRefs![0].id.startsWith('pkg-'));
+  assert.deepEqual(node.config.skillRefs![0].scripts,['scripts/verify.mjs']);
+  assert.equal(node.config.mcpBindings![0].serverId,'catalog');
+  assert.equal(destination.db.getConfig().mcpServers.find(item=>item.id==='catalog')?.enabled,false);
+  assert.equal(destination.db.getConfig().mcpServers.find(item=>item.id==='catalog')?.setupRequired,true);
+  assert.throws(()=>nodeScriptTools(destination.db,node.config.skillRefs!),/未安装|依赖/);
 });
 
 test('bound SOP reference is project-specific and pinned to approved steps, never includes traces', t => {

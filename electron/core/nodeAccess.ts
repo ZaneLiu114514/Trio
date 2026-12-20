@@ -81,10 +81,10 @@ export function checkNodeAccess(db: HubDatabase, graph: WorkflowGraph, repoPath:
   const servers = db.getConfig().mcpServers;
   for (const node of graph.nodes) {
     if (node.bypassed || (node.kind === 'delivery_output' && !node.config.enableFinalAudit)) continue;
-    const { skillRefs, allowMcpTools, mcpBindings } = node.config;
+    const { skillRefs, mcpBindings } = node.config;
     try {
       nodeSkillPrompt(db, repoPath, skillRefs);
-      if (allowMcpTools && mcpBindings) {
+      if (mcpBindings && node.config.allowMcpTools !== false) {
         const digest = mcpDigest(selectedMcpServers(servers, mcpBindings));
         if (previous && previous[node.id] !== digest) throw new Error('MCP 服务配置已变更，请启动新任务。');
         digests[node.id] = digest;

@@ -8,7 +8,7 @@ type Catalog = Awaited<ReturnType<typeof window.aiHub.nodeCatalog>>;
 type Server = Catalog['servers'][number];
 
 function scopeLabel(config: WorkflowNodeConfig) {
-  if (!config.allowMcpTools) return '关闭';
+  if (!(config.allowMcpTools ?? config.mcpBindings)) return '关闭';
   if (!config.mcpBindings) return '全部已启用服务';
   const all = config.mcpBindings.filter(rule => !rule.tools).length;
   const count = config.mcpBindings.reduce((sum, rule) => sum + (rule.tools?.length ?? 0), 0);
@@ -17,7 +17,7 @@ function scopeLabel(config: WorkflowNodeConfig) {
 
 export function nodeAccessLabel(c: WorkflowNodeConfig) {
   if (c.enableFinalAudit === false) return '';
-  return [c.skillRefs?.length && (c.skillRefs.length + ' 个 Skill'), c.allowMcpTools && ('MCP · ' + scopeLabel(c)),
+  return [c.skillRefs?.length && (c.skillRefs.length + ' 个 Skill'), (c.allowMcpTools ?? c.mcpBindings) && ('MCP · ' + scopeLabel(c)),
     (c.rebindMcp || c.rebindSkills) && '需重新绑定'].filter(Boolean).join('  /  ');
 }
 
@@ -94,7 +94,7 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
   const latest = useRef({ config: c, change });
   latest.current = { config: c, change };
   const refs = c.skillRefs ?? [];
-  const mode = !c.allowMcpTools ? 'off' : c.mcpBindings ? 'pick' : 'all';
+  const mode = c.mcpBindings ? 'pick' : c.allowMcpTools ? 'all' : 'off';
   const rules = c.mcpBindings ?? [];
   const entries = catalog?.skills ?? [];
   const servers = catalog?.servers ?? [];
@@ -211,7 +211,8 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
       <summary><Plug size={14} />MCP 工具<span className="wf-access-count">{scopeLabel(c)}</span><ChevronDown size={14} /></summary>
       <div className="wf-access-content">
         <select aria-label="本节点 MCP 范围" data-node-mcp-mode value={mode} onChange={e => change({
-          allowMcpTools: e.target.value !== 'off', mcpBindings: e.target.value === 'pick' ? [] : undefined, rebindMcp: undefined,
+          allowMcpTools: e.target.value === 'all' ? true : undefined,
+          mcpBindings: e.target.value === 'pick' ? [] : undefined, rebindMcp: undefined,
         })}>
           <option value="off">关闭 Trio MCP</option>
           <option value="pick">指定服务和工具 · 仅 API</option>

@@ -367,7 +367,7 @@ function workflowSmokeScript(port: number): string {
     click('[data-save-custom-node]', editor());
     const savedNode = await wait(async () => (await config()).savedCustomNodes?.find((n) =>
       n.config.executionRole === 'reviewer' && n.config.customInputs?.includes('task')), 'node library was not saved');
-    check(savedNode.config.skillRefs?.length === 2 && savedNode.config.mcpBindings?.length === 1 &&
+    check(!savedNode.config.allowMcpTools && savedNode.config.skillRefs?.length === 2 && savedNode.config.mcpBindings?.length === 1 &&
       savedNode.config.mcpBindings[0].tools.join(',') === 'lookup', 'node access missing from library');
     click('[data-share-single-node]', editor());
     await wait(() => document.querySelector('.wf-modal')?.innerText.includes('TRIONODE1'), 'node share dialog missing');

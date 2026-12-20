@@ -63,6 +63,7 @@ test('local library and workflow survive reopening, both sharing formats require
     for (const stored of [config.savedCustomNodes?.[0], config.savedWorkflowGraphs?.[0].nodes[1], config.activeWorkflowGraph?.nodes[1]]) {
       assert.deepEqual(stored?.config.skillRefs, node.config.skillRefs);
       assert.deepEqual(stored?.config.mcpBindings, rules);
+      assert.equal(stored?.config.allowMcpTools, undefined, 'v1.5 must not see a global MCP grant');
     }
     assert.ok(nodeSkillCatalog(reopened, '').some(item => item.markdown === skillA));
   } finally { reopened.close(); }
@@ -87,6 +88,8 @@ test('local library and workflow survive reopening, both sharing formats require
   }
   assert.equal(node.config.allowMcpTools, true);
   const legacy = { ...node, config: { allowMcpTools: true } };
+  assert.equal(normalizeWorkflowNode(legacy).config.allowMcpTools, true);
+  assert.equal(normalizeWorkflowNode({ ...node, config: { allowMcpTools: false, mcpBindings: rules } }).config.mcpBindings, undefined);
   assert.equal(normalizeWorkflowNode(legacy).config.mcpBindings, undefined);
   assert.equal(importShareableNode(JSON.stringify({ format: 'trio.node.v1', node: legacy })).node.config.allowMcpTools, undefined);
   for (const mcpBindings of [null, 'catalog', [{ serverId: 'a__b' }], [...rules, ...rules], [{serverId: 'x', tools: null}]]) {

@@ -38,6 +38,7 @@ export interface WorkflowNodeConfig {
   userPromptTemplate?: string;
   writable?: boolean;
   allowShellCommands?: boolean;
+  /** v1.5 reads true as an unrestricted grant. Never persist true with a scoped rule. */
   allowMcpTools?: boolean;
   mcpBindings?: NodeMcpBinding[];
   skillRefs?: NodeSkillRef[];
@@ -320,6 +321,10 @@ export function normalizeWorkflowNode(value: unknown): WorkflowNode {
     node.title = node.title.replace(/^Sol /, 'Astra ');
   }
   Object.assign(node.config, normalizeNodeAccess(source));
+  if (node.config.mcpBindings) {
+    if (node.config.allowMcpTools === false) delete node.config.mcpBindings;
+    else delete node.config.allowMcpTools;
+  }
   return node;
 }
 
@@ -436,7 +441,7 @@ function shareRedactor(sensitiveValues: string[]) {
 
 function removeLocalAccess({ config }: WorkflowNode) {
   if (config.skillRefs?.length) config.rebindSkills = true;
-  if (config.allowMcpTools || config.mcpBindings?.length) config.rebindMcp = true;
+  if (config.allowMcpTools || config.mcpBindings) config.rebindMcp = true;
   delete config.skillRefs;
   delete config.mcpBindings;
   if (config.allowMcpTools) delete config.allowMcpTools;

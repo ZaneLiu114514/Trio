@@ -432,8 +432,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       userPrompt: (prepared ? prompts.userPrompt : await userPromptFor(node, prompts.userPrompt))
         + reference
         + (run.acceptance?.criteria && !run.acceptance.privateCriteria ? `\n\n用户在启动前指定的验收条件（不得自行改写或代替用户确认）：\n${run.acceptance.criteria}` : ''),
-      writable: false, allowShellCommands: false, allowMcpTools: node.config.allowMcpTools === true,
-      mcpBindings: node.config.allowMcpTools ? node.config.mcpBindings : undefined,
+      writable: false, allowShellCommands: false,
+      allowMcpTools: node.config.allowMcpTools ?? !!node.config.mcpBindings,
+      mcpBindings: node.config.mcpBindings,
       nodeMcpDigest: run.nodeMcpDigests?.[node.id],
       nodeSkills: node.config.skillRefs?.length ? { refs: node.config.skillRefs, repoPath: run.repoPath } : undefined,
       enableAutoFailover: run.switches.enableAutoFailover !== false, signal: svc.signal,

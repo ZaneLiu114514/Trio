@@ -1,7 +1,7 @@
 {
   "name": "ai-coding-control-plane",
   "productName": "Trio",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Trio (三重奏) — Claude · Gemini · GPT Tri-Party Coding & Audit Desktop App",
   "main": "dist-electron/main.cjs",
   "private": true,

@@ -41,9 +41,9 @@ Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](
 
 ## Per-node skills and tools
 
-The v1.6.0 source preview adds **Skill 与 MCP** in the node editor. Select multiple Markdown skills, order them, and grant access to individual MCP servers or tools. For example, give a reviewer your regression checklist and a single documentation lookup tool.
+The v1.6.0 source preview adds **Skill 与 MCP** in the node editor. Import Markdown or a skill directory with references, scripts, and dependency manifests. Install dependencies and try scripts locally before granting the model access to each script. Select individual MCP servers or tools for each node.
 
-Scoped MCP uses tool-capable APIs in their configured order and skips CLI routes. Cloud calls may incur charges. Skill text goes to the selected node's model, including any fallback provider. Shared nodes and workflows omit local bindings and grants. The v1.5.0 downloads have only the original MCP switch. [Read the workflow guide](./WORKFLOWS.md#给节点绑定-skill-和-mcp).
+Scoped MCP follows the configured route order. APIs use native tool calls. CLI and SDK requests go through Trio's authorized tool relay, which can require additional model calls. Cloud calls may incur charges. Shared codes and packages can carry the referenced skill files and MCP setup. Recipients can inspect files and permissions, import just the structure, or restore access and install dependencies together. Review all files and service addresses before sharing. Supply local credentials and machine-specific paths on the receiving device. Skill scripts run with the current user's privileges. [Read the workflow guide](./WORKFLOWS.md#给节点绑定-skill-和-mcp).
 
 ## Community workflows
 

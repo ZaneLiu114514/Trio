@@ -32,17 +32,17 @@
 
 比如给项目列表加搜索，接口写好了，切换关键词后页面却还停在第六页。选中前端节点重跑，后端改动原样保留，两端的配合会再检查一遍。
 
-> **版本说明**　下方安装包为 v1.4.0。新手体验、按模型配置通道、Neon 默认路由、独立验收、SOP 联动和节点重跑可从当前源码体验。[从源码运行](#从源码运行) · [查看工作流索引](./docs/workflows/README.md)
+> **v1.5.0 正式版**　已支持按模型名统一调用 CLI 与多个 API 通道，智能路由、节点执行、审查和 SOP 共用优先级，并可按当前顺序测试模型连通性。
 
 ## 下载与安装
 
 | 系统 | 推荐下载 | 便携下载 |
 | --- | --- | --- |
-| Windows x64 | [EXE 安装程序](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/Trio-v1.4.0-windows-x64-setup.exe) | [ZIP 便携版](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/Trio-v1.4.0-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/Trio-v1.4.0-macos-arm64.dmg) | [ZIP](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/Trio-v1.4.0-macos-arm64.zip) |
-| Linux x64 | [DEB](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/Trio-v1.4.0-linux-x64.deb) | [AppImage](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/Trio-v1.4.0-linux-x64.AppImage) |
+| Windows x64 | [EXE 安装程序](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/Trio-v1.5.0-windows-x64-setup.exe) | [ZIP 便携版](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/Trio-v1.5.0-windows-x64.zip) |
+| macOS Apple Silicon | [DMG](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/Trio-v1.5.0-macos-arm64.dmg) | [ZIP](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/Trio-v1.5.0-macos-arm64.zip) |
+| Linux x64 | [DEB](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/Trio-v1.5.0-linux-x64.deb) | [AppImage](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/Trio-v1.5.0-linux-x64.AppImage) |
 
-当前下载对应 [v1.4.0 正式版](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.4.0)，桌面安装包自带运行环境，不需要另装 Node.js。请先阅读 [SHA256SUMS.txt](https://github.com/ZaneLiu114514/Trio/releases/download/v1.4.0/SHA256SUMS.txt) 和发布页的系统提示；Windows 版未做代码签名，macOS 版未做 Developer ID 签名和公证。
+当前下载对应 [v1.5.0 正式版](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.5.0)，桌面安装包自带运行环境，不需要另装 Node.js。请核对 [SHA256SUMS.txt](https://github.com/ZaneLiu114514/Trio/releases/download/v1.5.0/SHA256SUMS.txt) 和发布页的系统提示。Windows 版未做代码签名，macOS 版未做 Developer ID 签名和公证。
 
 ## 功能一览
 
@@ -246,4 +246,4 @@ Trio 采用 [GNU AGPL 第 3 版](./LICENSE)（`AGPL-3.0-only`），允许商业�
 - Windows x64 可在应用内安装 Antigravity CLI。其他系统请自行安装官方 `agy`，确保可在 PATH 中找到，或在设置中填写绝对路径。
 - 桌面 QQ 自动化只支持 Windows。其他系统可以使用 OneBot、Webhook 和系统通知。
 
-发布工作流会在三个系统上检查类型、运行测试、打包并启动应用。它不自动创建 Release；完整发布步骤见 [.github/workflows/desktop.yml](./.github/workflows/desktop.yml) 和 [v1.4.0 发布记录](./docs/releases/v1.4.0.md)。
+发布工作流会在三个系统上检查类型、运行测试、打包并启动应用。发布步骤见 [.github/workflows/desktop.yml](./.github/workflows/desktop.yml)、[v1.4.0 发布记录](./docs/releases/v1.4.0.md) 和 [v1.5.0 发布记录](./docs/releases/v1.5.0.md)。

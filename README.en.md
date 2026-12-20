@@ -17,7 +17,7 @@ Connect your coding tools on a canvas and inspect the changes before merging.</p
 
 Trio is a desktop workspace for AI coding. Describe a feature once, split work across Git worktrees, and review the combined result. If only the UI needs another pass, rerun that node while keeping the API work.
 
-> The v1.4.0 downloads predate guided practice, per-model routing, default Neon classification, independent acceptance checks, workflow SOPs and node replay. Use the [source build](./README.md#从源码运行) for those features.
+> The v1.5.0 release adds guided practice, per-model CLI and multi-API routing, Neon classification, independent acceptance checks, workflow SOPs, and node replay.
 
 ## Download and install
 

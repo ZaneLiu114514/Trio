@@ -326,7 +326,7 @@ export const App: React.FC = () => {
 
   const workflowSwitch: WorkflowSwitchProps = {
     graph: selectedGraph, library: config?.savedWorkflowGraphs ?? [], channel: currentBatchChannel,
-    automatic: routing === 'auto', route,
+    automatic: routing === 'auto', route, routerName: router?.displayName,
     onAuto: () => {
       setRouting('auto');
       setView('dialogue');

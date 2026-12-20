@@ -49,6 +49,7 @@ export function workflowSmokeScript(): string {
       await wait(() => document.querySelector('[data-welcome]'), 'welcome cannot be reopened');
       click('[data-skip-practice]');
     }
+    await wait(() => document.querySelector('[aria-label="查看 Token 用量与阶段耗时"]'), 'composer usage control missing after onboarding');
     click('button[title="Trio 设置"]');
     await wait(settings, 'settings did not open');
     const tabIds = [...settings().querySelectorAll('[data-settings-tab]')].map((tab) => tab.dataset.settingsTab);

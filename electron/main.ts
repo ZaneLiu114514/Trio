@@ -298,7 +298,7 @@ function startApplication(): void {
     mainWindow.webContents.on('did-finish-load', async () => {
       try {
         // Wait for React to finish IPC bootstrap and mount full UI (up to 8s)
-        let info = { hasBridge: false, rootTextLen: 0, title: '', hasTelemetry: false, hasRunActions: false };
+        let info = { hasBridge: false, rootTextLen: 0, title: '', hasLanding: false, hasRunActions: false };
         for (let i = 0; i < 20; i++) {
           await new Promise((r) => setTimeout(r, 400));
           info = (await mainWindow?.webContents.executeJavaScript(`(() => {
@@ -307,13 +307,13 @@ function startApplication(): void {
               hasBridge: typeof window.aiHub === 'object' && typeof window.aiHub.getBootstrap === 'function',
               rootTextLen: root ? root.innerText.trim().length : 0,
               title: document.title,
-              hasTelemetry: !!root?.querySelector('[aria-label="查看 Token 用量与阶段耗时"]'),
+              hasLanding: !!root?.querySelector('[data-welcome], [aria-label="查看 Token 用量与阶段耗时"]'),
               hasRunActions: ['execRemoteCommand', 'discardRunFile', 'openSandbox', 'probeQqInbound', 'relaunchQqAccessible',
                 'sendRunMessage', 'updateQueuedMessage', 'removeQueuedMessage', 'steerQueuedMessage', 'testDesktopToast', 'onToastClicked']
                 .every((action) => typeof window.aiHub?.[action] === 'function')
             };
           })()`)) as typeof info;
-          if (info.hasBridge && info.rootTextLen > 120 && info.hasTelemetry && info.hasRunActions) break;
+          if (info.hasBridge && info.rootTextLen > 120 && info.hasLanding && info.hasRunActions) break;
         }
 
         const remoteStatusOk = info.hasRunActions && await mainWindow?.webContents.executeJavaScript(
@@ -324,7 +324,7 @@ function startApplication(): void {
         ) && BrowserWindow.getAllWindows().length === 1;
         const workflow = await mainWindow?.webContents.executeJavaScript(workflowSmokeScript());
         clearTimeout(smokeTimeout);
-        if (info.title !== 'Trio · 三重奏' || !info.hasBridge || info.rootTextLen <= 120 || !info.hasTelemetry
+        if (info.title !== 'Trio · 三重奏' || !info.hasBridge || info.rootTextLen <= 120 || !info.hasLanding
           || !remoteStatusOk || !desktopToastOk || !workflow || consoleErrors.length > 0) {
           console.error('[SMOKE_TEST] FAIL: renderer check failed', { info, remoteStatusOk, desktopToastOk, workflow, consoleErrors });
           cleanupAndExit(1);

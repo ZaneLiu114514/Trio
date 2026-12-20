@@ -368,11 +368,11 @@ export const HeroComposer: React.FC<HeroComposerProps> = ({
           </div>
         </div>
         {workflow.automatic && instruction.trim() && <div data-route-preview className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 pt-2 text-[11px] text-zinc-400">
-          {sopPreview && !skipSop ? <span className="text-emerald-300" data-sop-estimate>流程适用时复用 SOP · {sopPreview}</span>
-            : <span className="text-emerald-300">{router ? '发送后由' + (router.vendor === 'local' ? '本机 ' : '云端 ') + router.displayName + ' 选择流程' : '离线规则 · ' + workflow.graph.name}</span>}
-          <span>{router ? '分类计 1 次 · 分类不可用时使用备用流程' : workflow.route.reason}</span>
+          {sopPreview && !skipSop && <span className="text-emerald-300" data-sop-estimate>流程适用时复用 SOP · {sopPreview}</span>}
+          <span className="text-emerald-300">{router ? '发送后由' + (router.vendor === 'local' ? '本机 ' : '云端 ') + router.displayName + ' 选择流程' : '离线规则 · ' + workflow.graph.name}</span>
+          <span>{router ? router.vendor === 'local' ? '分类计 1 次' : '将发送脱敏需求，分类计 1 次，可能收费' : workflow.route.reason}</span>
           {router ? <span className="text-zinc-400">备用流程 · {workflow.graph.name}</span> : <span>预计至少 {workflow.route.minimum} 次调用</span>}
-          {workflow.route.warning && <span role="status" className="text-amber-300">{workflow.route.warning}</span>}
+          {!router && workflow.route.warning && <span role="status" className="text-amber-300">{workflow.route.warning}</span>}
           <button type="button" className="ml-auto text-zinc-300 hover:underline" onClick={() => workflow.onSelect(workflow.graph)}>{router ? '固定备用流程' : '固定当前流程'}</button>
         </div>}
         {workflow.automatic && sopEnabled && authorizedSopCount > 0 && <label className="flex items-center gap-2 px-2 pt-2 text-xs text-zinc-400">

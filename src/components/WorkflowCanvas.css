@@ -120,7 +120,7 @@
 .wf-toolbar-icon { display: grid; place-items: center; width: 29px; height: 29px; flex: none; color: #c5c0ff; background: #7566e633; border-radius: 7px; }
 .wf-toolbar input { width: min(235px, 34vw); height: 29px; }
 .wf-run-name { color: #e6e3ff; font-size: 13px; }
-.wf-toolbar button, .wf-hud button, .wf-launch button, .wf-modal-actions button {
+.wf-toolbar button, .wf-hud button, .wf-launch button, .wf-details .wf-primary, .wf-modal-actions button {
   display: inline-flex;
   justify-content: center;
   align-items: center;

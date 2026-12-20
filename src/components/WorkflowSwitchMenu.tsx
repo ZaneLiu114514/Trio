@@ -10,6 +10,7 @@ export interface WorkflowSwitchProps {
   route: ReturnType<typeof routeWorkflow>;
   onAuto: () => void;
   onLibrary: () => void;
+  routerName?: string;
   graph: WorkflowGraph;
   library: WorkflowGraph[];
   channel: ChannelMode | 'mixed';
@@ -26,7 +27,7 @@ const channelChoices = [
 ] as const;
 
 export function WorkflowSwitchMenu({ graph, library, channel, onSelect, onSetChannel, onShowView, onCreate,
-  onImport, onShare, automatic, route, onAuto, onLibrary }: WorkflowSwitchProps) {
+  onImport, onShare, automatic, routerName, route, onAuto, onLibrary }: WorkflowSwitchProps) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -113,7 +114,7 @@ export function WorkflowSwitchMenu({ graph, library, channel, onSelect, onSetCha
         style={position} className="app-no-drag fixed z-50 overflow-auto rounded-xl border border-white/15 bg-[#191821] p-2 text-[12px] text-zinc-200 shadow-2xl">
         <button data-workflow-auto type="button" className={rowClass + ' text-emerald-200'} aria-pressed={automatic}
           onClick={() => action(onAuto)}><WandSparkles size={14} />智能路由
-          <span className="flex-1 text-[11px] text-zinc-400">{route.label} · {route.reason}</span>{automatic && <Check size={14} />}</button>
+          <span className="flex-1 text-[11px] text-zinc-400">{routerName ? routerName + ' · 发送时分类' : '离线规则 · ' + route.label}</span>{automatic && <Check size={14} />}</button>
         <button type="button" data-workflow-library className={rowClass} onClick={() => action(onLibrary)}>
           <Library size={14} />工作流库<span className="ml-auto text-[11px] text-zinc-400">场景模板与我的工作流</span></button>
         <div className="mt-1 border-t border-white/10 px-2 pb-1 pt-2 text-[11px] font-medium text-zinc-400">手动选择</div>

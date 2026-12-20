@@ -564,7 +564,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
           </details>}
           {run.acceptance?.command && <details open={failedAcceptance}>
             <summary className="cursor-pointer">你的预设命令 · 独立工作树 · <span className={failedAcceptance ? 'text-amber-300' : 'text-emerald-300'}>
-              {({ passed: '通过', failed: '失败', blocked: '未执行', absent: '未指定' })[evidence.commandStatus]}</span></summary>
+              {({ passed: '通过', failed: '失败', blocked: '已拦截', absent: '未指定' })[evidence.commandStatus]}</span></summary>
             <pre className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap break-words">{evidence.output}</pre>
           </details>}
         </div>}

@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { HubDatabase } from '../electron/core/db.ts';
+import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
+import { invokeRoleAgent, type RoleTurnOptions } from '../electron/core/drivers/index.ts';
+import { GitWorktreeManager } from '../electron/core/gitWorktree.ts';
+import { mcpManager } from '../electron/core/mcpManager.ts';
+import { checkNodeAccess, importNodeSkill, nodeSkillCatalog, nodeSkillPrompt } from '../electron/core/nodeAccess.ts';
+import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
+import { parseSkillMarkdownToSop, sopProjectKey } from '../electron/core/sopEngine.ts';
+import type { ApiProtocol, McpServerConfig, ModelRoute } from '../electron/core/types.ts';
+import { exportShareableNode, exportShareableWorkflow, importShareableNode, importShareableWorkflow,
+  makeWorkflowNode, normalizeWorkflowNode, type NodeSkillRef, type WorkflowGraph } from '../electron/core/workflowGraph.ts';
+
+function local(t: TestContext) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'trio-access-'));
+  const file = path.join(dir, 'db.sqlite');
+  const db = new HubDatabase(file);
+  t.after(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  return { dir, file, db };
+}
+
+const ref = ({ id, digest }: NodeSkillRef) => ({ id, digest });
+const skillA = '---\nname: test-review\ndescription: fixture\n---\n## Guide\nUse the FIRST_PRIVATE_MARKER.';
+const skillB = '# Second guide\nUse the SECOND_PRIVATE_MARKER.';
+const rules = [{ serverId: 'catalog', tools: ['lookup'] }];
+function graphWith(refs: NodeSkillRef[]): WorkflowGraph {
+  return { id: 'node-access', name: 'scope', nodes: [
+    makeWorkflowNode('task_input', 'start'),
+    makeWorkflowNode('custom_agent', 'advisor', 0, 0, 'specialist', {
+      customPrompt: 'specific-role', promptMode: 'override', userPromptTemplate: 'review {{task}}',
+      channel: 'model', modelSpecId: 'neon', skillRefs: refs.map(ref), allowMcpTools: true, mcpBindings: rules,
+    }),
+    makeWorkflowNode('custom_agent', 'next', 0, 0, 'next', { modelSpecId: 'neon', channel: 'model' }),
+    makeWorkflowNode('coder', 'worker', 0, 0, 'worker', { channel: 'dry_run_sim' }),
+    makeWorkflowNode('delivery_output', 'end', 0, 0, 'end', { enableFinalAudit: false }),
+  ], edges: [
+    ['start', 'advisor', 'task'], ['advisor', 'next', 'task'], ['next', 'worker', 'directive'], ['worker', 'end', 'workspace'],
+  ].map(([source, target, port], i) => ({ id: 'e' + i, source, target, sourcePort: port, targetPort: port })) };
+}
+
+test('local library and workflow survive reopening, both sharing formats require local rebinding', t => {
+  const { db, file } = local(t);
+  const a = importNodeSkill(db, skillA);
+  assert.equal(a.name, 'test-review');
+  assert.deepEqual(importNodeSkill(db, skillA.replaceAll('\n', '\r\n')), a);
+  assert.throws(() => importNodeSkill(db, '---\nname: empty\n---'), /正文/);
+  assert.throws(() => importNodeSkill(db, 'token=not-real-example'), /凭据/);
+  assert.throws(() => importNodeSkill(db, 'a'.repeat(32001)), /字符/);
+  const graph = graphWith([a, importNodeSkill(db, skillB)]);
+  const node = graph.nodes[1];
+  db.saveConfig({ savedCustomNodes: [node], activeWorkflowGraph: graph, savedWorkflowGraphs: [graph] });
+  const reopened = new HubDatabase(file);
+  try {
+    const config = reopened.getConfig();
+    for (const stored of [config.savedCustomNodes?.[0], config.savedWorkflowGraphs?.[0].nodes[1], config.activeWorkflowGraph?.nodes[1]]) {
+      assert.deepEqual(stored?.config.skillRefs, node.config.skillRefs);
+      assert.deepEqual(stored?.config.mcpBindings, rules);
+    }
+    assert.ok(nodeSkillCatalog(reopened, '').some(item => item.markdown === skillA));
+  } finally { reopened.close(); }
+  assert.doesNotMatch(JSON.stringify(graph), /PRIVATE_MARKER/);
+  const standalone = exportShareableNode(node);
+  const bundle = exportShareableWorkflow(graph);
+  for (const json of [standalone.json, bundle.json]) {
+    assert.doesNotMatch(json, /PRIVATE_MARKER|md-[0-9a-f-]{36}|lookup|catalog|skillRefs|mcpBindings|allowMcpTools/);
+    assert.ok(!json.includes(a.digest));
+  }
+  for (const input of [standalone.json, standalone.shareCode, JSON.stringify({ format: 'trio.node.v1', node })]) {
+    const restored = importShareableNode(input);
+    assert.equal(restored.node.config.allowMcpTools, undefined);
+    assert.equal(restored.node.config.skillRefs, undefined);
+    assert.match(restored.warnings.join(''), /Skill.*MCP/);
+  }
+  for (const input of [bundle.json, bundle.shareCode, JSON.stringify({ format: 'trio.workflow.v1', graph })]) {
+    const imported = importShareableWorkflow(input);
+    assert.equal(imported.graph.nodes[1].config.mcpBindings, undefined);
+    assert.equal(imported.graph.nodes[1].config.rebindSkills, true);
+    assert.equal(imported.graph.nodes[1].config.rebindMcp, true);
+  }
+  assert.equal(node.config.allowMcpTools, true);
+  const legacy = { ...node, config: { allowMcpTools: true } };
+  assert.equal(normalizeWorkflowNode(legacy).config.mcpBindings, undefined);
+  assert.equal(importShareableNode(JSON.stringify({ format: 'trio.node.v1', node: legacy })).node.config.allowMcpTools, undefined);
+  for (const mcpBindings of [null, 'catalog', [{ serverId: 'a__b' }], [...rules, ...rules], [{serverId: 'x', tools: null}]]) {
+    assert.throws(() => normalizeWorkflowNode({ ...node, config: { allowMcpTools: true, mcpBindings } }), /MCP/);
+  }
+});
+
+test('bound SOP reference is project-specific and pinned to approved steps, never includes traces', t => {
+  const { db, dir } = local(t);
+  const sop = { ...parseSkillMarkdownToSop('---\nname: inspect\n---\n## 标准步骤\n1. 核对: 标记内容'),
+    authorizedForDeepseek: true, projectKey: sopProjectKey(dir) };
+  db.upsertSopPlaybook(sop);
+  const original = nodeSkillCatalog(db, dir)[0];
+  assert.equal(original.source, 'sop');
+  assert.match(nodeSkillPrompt(db, dir, [ref(original)]), /标记内容/);
+  assert.deepEqual(nodeSkillCatalog(db, path.join(dir,'other')), []);
+  assert.throws(() => nodeSkillPrompt(db, path.join(dir,'other'), [ref(original)]), /其他项目/);
+  for (const patch of [{authorizedForDeepseek:false}, {version:2}, {ignoredByUser:true}, {pitfallsAndGuards:['changed']},
+    {steps:[{...sop.steps[0],isDestructive:true}]}]) {
+    db.upsertSopPlaybook({ ...sop, ...patch });
+    assert.throws(() => nodeSkillPrompt(db, dir, [ref(original)]), /重新选择/);
+  }
+  const md = importNodeSkill(db, skillB);
+  db.deleteNodeSkill(md.id);
+  assert.throws(() => nodeSkillPrompt(db, dir, [ref(md)]), /删除/);
+});
+
+async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatible') {
+  const { dir, db } = local(t);
+  const calls: Array<[string, string, string?]> = [];
+  const models: any[] = [];
+  const state: { request?: string[]; beforeReply?: () => void } = {};
+  const server = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    const body = JSON.parse(data);
+    const reply = (payload: unknown) => res.writeHead(200, { 'Content-Type':'application/json' }).end(JSON.stringify(payload));
+    if (req.url!.startsWith('/mcp/')) {
+      calls.push([req.url!, body.method, body.params?.name]);
+      const result = body.method === 'tools/list'
+        ? { tools: ['lookup', 'report'].map(name => ({ name, inputSchema: { type:'object', properties:{} } })) }
+        : body.method === 'tools/call' ? { content:[{ type:'text', text:'received-test-result' }] } : {};
+      return reply({ id:body.id, jsonrpc:'2.0', result });
+    }
+    models.push(body);
+    state.beforeReply?.();
+    const names = state.request;
+    state.request = undefined;
+    if (protocol === 'anthropic_native') return reply({ content: names
+      ? names.map((name,i) => ({ type:'tool_use', id:'t'+i, name, input:{} })) : [{type:'text', text:'done'}] });
+    if (protocol === 'gemini_native') return reply({ candidates:[{content:{parts:names
+      ? names.map(name => ({functionCall:{name,args:{}}})) : [{text:'done'}]}}] });
+    return reply({ choices:[{ message: names ? {role:'assistant',tool_calls:names.map((name,i) =>
+      ({ type:'function', id:'t'+i, function:{ name, arguments:'{}' } }))} : {role:'assistant',content:'done'} }] });
+  });
+  await new Promise<void>(r => server.listen(0,'127.0.0.1',r));
+  t.after(() => { mcpManager.closeAll(); server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = 'http://127.0.0.1:' + address.port;
+  const servers: McpServerConfig[] = ['catalog', 'docs', 'extra'].map(id =>
+    ({id, name:id, enabled:true, transport:'http', url:base+'/mcp/'+id}));
+  const api: ModelRoute = {kind:'api',baseUrl:base+'/api',apiKey:'fixture-only',protocol};
+  db.saveConfig({ mcpServers:servers, modelRoutes:{neon:[api]},
+    credentials:{ ...db.getConfig().credentials, antigravityMode:'sdk', pythonPath:path.join(dir,'unused-fixture') } });
+  const opts: RoleTurnOptions = { db, cwd:dir, agyBridgeScriptPath:'', slotId:'executor_lead', purposeTag:'test',
+    binding:{...createDefaultRoleBindings().executor_lead,modelSpecId:'neon',channel:'model'},
+    userPrompt:'fixture',systemPrompt:'test',writable:false,allowShellCommands:false,allowMcpTools:true,mcpBindings:rules };
+  return { dir, db, calls, models, servers, opts, state, api };
+}
+
+for (const protocol of ['openai_compatible','anthropic_native','gemini_native'] as const) {
+  test(protocol + ' filters discovery, declarations and actual MCP calls independently', async t => {
+    const { calls, models, opts, state } = await loopback(t, protocol);
+    state.request = ['mcp__catalog__lookup', 'mcp__catalog__report', 'mcp__extra__lookup'];
+    const output = await invokeRoleAgent({ ...opts, mcpBindings:[...rules,{serverId:'docs'}] });
+    assert.equal(output.finalText,'done');
+    assert.equal(models.length,2);
+    const decls = JSON.stringify(models[0].tools);
+    assert.match(decls, /mcp__catalog__lookup/);
+    assert.doesNotMatch(decls, /mcp__catalog__report|mcp__extra__/);
+    assert.match(decls, /mcp__docs__lookup/);
+    assert.match(decls, /mcp__docs__report/);
+    assert.match(JSON.stringify(models[1]), /received-test-result/);
+    assert.equal(calls.some(([url]) => url === '/mcp/extra'), false);
+    assert.deepEqual(calls.filter(([,method]) => method === 'tools/call'), [['/mcp/catalog','tools/call','lookup']]);
+  });
+}
+
+test('no silent expansion on missing tools, no CLI fallback, disabled services and in-flight changes stop calls', async t => {
+  const { db, dir, calls, models, servers, opts, state, api } = await loopback(t);
+  const graph = graphWith([]);
+  const pinned = checkNodeAccess(db, graph, dir)!;
+  for (const mcpBindings of [[], [{serverId:'catalog',tools:[]}], [{serverId:'unknown'}], [{serverId:'catalog',tools:['gone']}]]) {
+    await assert.rejects(invokeRoleAgent({...opts,mcpBindings}), /MCP|工具/);
+  }
+  db.saveConfig({modelRoutes:{neon:[{kind:'cli'}]}});
+  await assert.rejects(invokeRoleAgent(opts), /配置支持工具的 API/);
+  assert.equal(models.length,0);
+  db.saveConfig({modelRoutes:{neon:[api]},mcpServers:servers.map(s=>({...s,enabled:false}))});
+  await assert.rejects(invokeRoleAgent(opts), /禁用/);
+  const changed=servers.map(s=>({...s,url:s.url+'/new'}));
+  db.saveConfig({mcpServers:changed});
+  assert.throws(()=>checkNodeAccess(db,graph,dir,pinned), /变更/);
+  await assert.rejects(invokeRoleAgent({...opts,nodeMcpDigest:pinned.advisor}), /变更/);
+  db.saveConfig({mcpServers:servers});
+  state.beforeReply=()=>{ db.saveConfig({mcpServers:[]}); };
+  state.request=['mcp__catalog__lookup'];
+  await assert.rejects(invokeRoleAgent(opts), /移除/);
+  assert.equal(calls.some(([,method])=>method==='tools/call'),false);
+});
+
+test('two real graph nodes have separate skills and MCP, no raw skill text in the run or a stale replay', async t => {
+  const { db, dir, calls, models } = await loopback(t);
+  const a=importNodeSkill(db,skillA);
+  const b=importNodeSkill(db,skillB);
+  const graph=graphWith([a,b]);
+  const gitMgr=new GitWorktreeManager(path.join(dir,'worktrees'));
+  const control=new ControlPlaneOrchestrator({db,gitMgr,agyBridgeScriptPath:''});
+  const create=()=>control.createAndStartRun({instruction:'fixture graph',repoPath:path.join(dir,'repo'),topology:'scheme_a',
+    workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,autoMergeOnPass:false,enableAutoSopRouting:false,enableAutoFailover:false}});
+  const run=await create();
+  for (let i=0;i<300;i++) {
+    const status=db.getRun(run.id)?.status;
+    if (status==='ready_to_merge' || status==='failed' || status==='waiting_human_arbitration') break;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  const done=db.getRun(run.id)!;
+  assert.equal(done.status,'ready_to_merge',done.errorMessage || done.statusMessage);
+  assert.equal(models.length,2);
+  assert.equal(models[0].messages[0].content,'specific-role');
+  assert.match(models[0].messages[1].content,/review fixture graph[\s\S]*FIRST_PRIVATE_MARKER[\s\S]*SECOND_PRIVATE_MARKER/);
+  assert.match(JSON.stringify(models[0].tools),/mcp__catalog__lookup/);
+  assert.doesNotMatch(JSON.stringify(models[1]),/PRIVATE_MARKER|mcp__/);
+  assert.ok(calls.every(([url])=>url==='/mcp/catalog'));
+  assert.doesNotMatch(JSON.stringify(done),/PRIVATE_MARKER/);
+  assert.ok(done.workflowRuntime?.cache?.targets.worker);
+  db.deleteNodeSkill(a.id);
+  await assert.rejects(control.rerunWorkflowNode(run.id,'worker'),/Skill/);
+  assert.equal(db.getRun(run.id)?.status,'ready_to_merge');
+  const before=readdirSync(path.join(dir,'worktrees'));
+  await assert.rejects(create(),/Skill/);
+  assert.deepEqual(readdirSync(path.join(dir,'worktrees')),before);
+});

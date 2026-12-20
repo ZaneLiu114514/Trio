@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import childProcess, { type SpawnOptionsWithoutStdio } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -180,7 +182,44 @@ for (const protocol of ['openai_compatible','anthropic_native','gemini_native'] 
   });
 }
 
-test('no silent expansion on missing tools, no CLI fallback, disabled services and in-flight changes stop calls', async t => {
+for (const mode of ['cli', 'sdk'] as const) {
+  test(mode + ' keeps priority, relays a selected tool, accounts each round and rejects unselected tools', async t => {
+    const { db, dir, opts, api, calls, models } = await loopback(t);
+    const file = path.join(dir, 'bridge-fixture.cjs');
+    writeFileSync(file, `
+      const data=JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+      const text=data.message?.content ?? data.system_instructions+data.prompt;
+      if(!text.includes('mcp__catalog__lookup') || /__report|mcp__extra|fixture-only|127.0.0.1/.test(text)) process.exit(2);
+      const response=text.includes('received-test-result')?'received':
+        JSON.stringify({trioTool:{name:'mcp__catalog__'+process.env.FIXTURE_TOOL,arguments:{q:1}}});
+      console.log(JSON.stringify(data.message ? {event:'result',result:{status:'SUCCESS',response}} :
+        {type:'done',final_text:response}));
+    `);
+    db.saveConfig({ modelRoutes:{ neon:[{kind:'cli'},api] }, credentials:{ ...db.getConfig().credentials,
+      antigravityMode:mode, pythonPath:process.execPath, agyCliPath:process.execPath } });
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess,'spawn',(cli:string,args:string[],options:SpawnOptionsWithoutStdio) => {
+      assert.equal(cli,process.execPath);
+      assert.equal(args[0],mode==='cli'?'--input-format':file);
+      return spawn(cli,[file],options);
+    });
+    syncBuiltinESMExports();
+    t.after(()=>{ t.mock.restoreAll(); syncBuiltinESMExports(); });
+    let budget=0;
+    const invoke=(tool:string)=>invokeRoleAgent({...opts,agyBridgeScriptPath:file,extraEnv:{FIXTURE_TOOL:tool},
+      onBeforeInvoke:()=>{budget++;}});
+    const result=await invoke('lookup');
+    assert.equal(result.finalText,'received');
+    assert.equal(result.toolTurns,1);
+    assert.equal(budget,2);
+    assert.ok(result.usage?.totalTokens);
+    await assert.rejects(invoke('report'),/未获本节点授权/);
+    assert.equal(models.length,0);
+    assert.deepEqual(calls.filter(([,method])=>method==='tools/call'),[['/mcp/catalog','tools/call','lookup']]);
+  });
+}
+
+test('no silent expansion on missing tools, disabled services and in-flight changes stop calls', async t => {
   const { db, dir, calls, models, servers, opts, state, api } = await loopback(t);
   const graph = graphWith([]);
   graph.nodes.push(makeWorkflowNode('custom_agent','unused',0,0,'draft',{mcpBindings:[{serverId:'removed'}]}));
@@ -190,7 +229,7 @@ test('no silent expansion on missing tools, no CLI fallback, disabled services a
     await assert.rejects(invokeRoleAgent({...opts,mcpBindings}), /MCP|工具/);
   }
   db.saveConfig({modelRoutes:{neon:[{kind:'cli'}]}});
-  await assert.rejects(invokeRoleAgent(opts), /配置支持工具的 API/);
+  await assert.rejects(invokeRoleAgent(opts), /无法启动 Antigravity SDK/);
   assert.equal(models.length,0);
   db.saveConfig({modelRoutes:{neon:[api]},mcpServers:servers.map(s=>({...s,enabled:false}))});
   await assert.rejects(invokeRoleAgent(opts), /禁用/);

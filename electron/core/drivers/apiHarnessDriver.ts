@@ -1,6 +1,7 @@
 import { classifyFailure } from '../deliveryFailure.ts';
 import { tokenCount, UsageTracker } from './usage.ts';
 import { mcpManager, type McpToolInfo } from '../mcpManager.ts';
+import { NodeAccessError } from '../nodeAccess.ts';
 import type { ApiProtocol, ModelSpec } from '../types.ts';
 import type { DriverInvokeContext, DriverInvokeResult } from './codexCliDriver.ts';
 import { localBaseUrl } from '../localModels.ts';
@@ -13,6 +14,7 @@ import {
 const MAX_TOOL_TURNS = 24;
 
 async function requestModel(ctx: DriverInvokeContext, endpoint: string, options: RequestInit) {
+  ctx.confirmNodeAccess?.();
   if (!ctx.connectivityTest) {
     const timeout = AbortSignal.timeout(180_000);
     return fetch(endpoint, { ...options, redirect: 'error',
@@ -169,21 +171,28 @@ async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: Us
 async function loadMcpToolDeclarations(
   ctx: DriverInvokeContext,
 ): Promise<Array<{ name: string; description: string; parameters: Record<string, unknown> }>> {
-  const servers = (ctx.mcpServers || []).filter((s) => s && s.enabled);
-  if (servers.length === 0) return [];
-  try {
-    const { tools } = await mcpManager.listAllTools(servers);
-    return tools.map((t: McpToolInfo) => ({
-      name: t.qualifiedName,
-      description: `[MCP:${t.serverName}] ${t.description}`,
-      parameters:
-        t.inputSchema && typeof t.inputSchema === 'object'
-          ? { type: 'object', properties: {}, ...t.inputSchema }
-          : { type: 'object', properties: {} },
-    }));
-  } catch {
-    return [];
+  const servers = (ctx.mcpServers || []).filter(s => s.enabled &&
+    (!ctx.mcpBindings || ctx.mcpBindings.some(rule => rule.serverId === s.id)));
+  ctx.declaredMcpTools = new Set();
+  if (!servers.length || ctx.connectivityTest) return [];
+  ctx.signal?.throwIfAborted();
+  const { tools, statuses } = await mcpManager.listAllTools(servers);
+  for (const rule of ctx.mcpBindings ?? []) {
+    const status = statuses.find(s => s.serverId === rule.serverId);
+    if (!status?.connected || !status.tools.length ||
+      rule.tools?.some(name => !status.tools.some(t => t.toolName === name)))
+      throw new NodeAccessError('所选 MCP 服务未连接或工具已变更，请在节点中重新读取工具。');
   }
+  const visible = tools.filter(t => {
+    const rule = ctx.mcpBindings?.find(item => item.serverId === t.serverId);
+    return !ctx.mcpBindings || (rule && (!rule.tools || rule.tools.includes(t.toolName)));
+  });
+  ctx.declaredMcpTools = new Set(visible.map(t => t.qualifiedName));
+  return visible.map((t: McpToolInfo) => ({
+    name: t.qualifiedName,
+    description: `[MCP:${t.serverName}] ${t.description}`,
+    parameters: { type: 'object', properties: {}, ...t.inputSchema },
+  }));
 }
 
 async function dispatchHarnessTool(
@@ -193,7 +202,10 @@ async function dispatchHarnessTool(
   parsedArgs: Record<string, unknown>,
 ): Promise<{ result: string; isError?: boolean }> {
   if (ctx.connectivityTest) throw new Error('Unexpected probe tool call');
+  ctx.signal?.throwIfAborted();
+  ctx.confirmNodeAccess?.();
   if (toolName.startsWith('mcp__')) {
+    if (!ctx.declaredMcpTools?.has(toolName)) return { result: '该节点未获准使用此 MCP 工具。', isError: true };
     return mcpManager.callTool(ctx.mcpServers || [], toolName, parsedArgs);
   }
   const execResult = await executeSandboxTool(
@@ -224,6 +236,8 @@ export async function runApiHarnessDriver(
   protocol: ApiProtocol,
   vendor?: ModelSpec['vendor'],
 ): Promise<DriverInvokeResult> {
+  // The declaration list belongs to this one model call, including its tool turns.
+  ctx = { ...ctx, declaredMcpTools: undefined };
   const policy: SandboxPermissionPolicy = {
     writable: ctx.writable,
     invokeDeepseekTool: ctx.invokeDeepseekTool,

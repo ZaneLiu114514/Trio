@@ -2,6 +2,7 @@ import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, canLearnWorkflowSop, supportsWorkflowSop } from './workflowCatalog.ts';
 import { assertRunnableWorkflow, executeWorkflowGraphRun, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
+import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
 import { execFile } from 'node:child_process';
@@ -282,6 +283,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const effectiveRepoPath = hasExplicitRepo
       ? params.repoPath!.trim()
       : this.gitMgr.getOpsWorkspacePath();
+    let nodeMcpDigests: TaskRun['nodeMcpDigests'];
+    try {
+      if (workflowGraph) nodeMcpDigests = checkNodeAccess(this.db, workflowGraph, effectiveRepoPath);
+    } catch (error) {
+      secretVault.clearRun(runId);
+      throw error;
+    }
 
     const effectiveStageConfig = normalizeStageConfig(params.stageConfig, params.switches);
     const effectiveSwitches: AutomationSwitches = {
@@ -369,6 +377,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       followUps: [],
       pendingQueue: [],
       executionMode: workflowGraph ? 'workflow_graph' : matchedSop ? 'deepseek_sop' : 'standard',
+      nodeMcpDigests,
       workflowGraph: workflowGraph ?? buildGraphFromLegacyConfig(effectiveStageConfig, params.topology, defaultRoleBindings, effectiveSwitches),
       matchedSopId: matchedSop?.id,
       matchedSopName: matchedSop?.name,
@@ -558,6 +567,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     );
     this.broadcastRun(run);
     return { sop, run };
+  }
+
+  listNodeSkills(repoPath: string) {
+    return nodeSkillCatalog(this.db, repoPath.trim() || this.gitMgr.getOpsWorkspacePath());
   }
 
   exportSopSkill(sopId: string): string {
@@ -889,6 +902,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         if (!sop || sop.projectKey !== sopProjectKey(run.repoPath) || sop.version !== run.sopExecution.version || sop.ignoredByUser || !sop.authorizedForDeepseek)
           throw new Error('原 SOP 已变更或撤销，请启动新任务。');
       }
+      checkNodeAccess(this.db, run.workflowGraph!, run.repoPath, run.nodeMcpDigests);
       prepareNodeReplay(run, nodeId, head);
       this.broadcastRun(run);
       this.emitTelemetry(run, undefined, 'phase', run.statusMessage,
@@ -1678,6 +1692,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       let run = this.mustGetRun(runId);
 
       if (run.executionMode === 'workflow_graph') {
+        checkNodeAccess(this.db, run.workflowGraph!, run.repoPath, run.nodeMcpDigests);
         await executeWorkflowGraphRun(run, {
           git: this.gitMgr, signal,
           onDelivery: snapshot => {

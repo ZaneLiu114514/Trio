@@ -36,6 +36,9 @@ export interface DriverInvokeContext {
   credentials: GlobalCredentials;
   notificationSettings?: NotificationSettings;
   mcpServers?: McpServerConfig[];
+  mcpBindings?: import('../workflowGraph.ts').NodeMcpBinding[];
+  declaredMcpTools?: Set<string>;
+  confirmNodeAccess?: () => void;
   customBaseUrl?: string;
   customApiKey?: string;
   extraEnv?: Record<string, string>;

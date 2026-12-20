@@ -500,6 +500,7 @@ export interface TaskRun {
   /** SOP & Secret Masking extensions */
   executionMode?: 'standard' | 'deepseek_sop' | 'workflow_graph';
   workflowGraph?: WorkflowGraph;
+  nodeMcpDigests?: Record<string, string>;
   nodeStates?: Record<string, WorkflowNodeRunState>;
   activeNodeIds?: string[];
   workflowRuntime?: WorkflowRuntime;

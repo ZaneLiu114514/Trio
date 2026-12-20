@@ -5,6 +5,8 @@ import { classifyFailure, SopDiagnosisRequested, type FailureHandler } from '../
 import { extractJsonObject } from '../jsonExtract.ts';
 import type { DriverUsageMetrics, ImageAttachment, ModelSpec, RoleBinding, RoleSlotId } from '../types.ts';
 import { resolveRoutes, type ResolvedRoute } from '../routingModels.ts';
+import { mcpDigest, nodeSkillPrompt, selectedMcpServers, NodeAccessError } from '../nodeAccess.ts';
+import type { NodeMcpBinding, NodeSkillRef } from '../workflowGraph.ts';
 import { normalizeModelBinding } from '../modelAliases.ts';
 import { runAntigravityBridgeDriver } from './agyBridgeDriver.ts';
 import { runApiHarnessDriver } from './apiHarnessDriver.ts';
@@ -41,6 +43,9 @@ export interface RoleTurnOptions {
   blockedWritePrefixes?: string[];
   ephemeralCleanRoom?: boolean;
   allowMcpTools?: boolean;
+  mcpBindings?: NodeMcpBinding[];
+  nodeMcpDigest?: string;
+  nodeSkills?: { refs: NodeSkillRef[]; repoPath: string };
   resumeSessionId?: string;
   attachments?: ImageAttachment[];
   extraEnv?: Record<string, string>;
@@ -101,6 +106,17 @@ async function dispatchSingleBinding(
     throw new Error('本机模型未绑定或已移除，请在节点中重新选择本地模型。');
   }
   const cfg = opts.db.getConfig();
+  const rules = opts.allowMcpTools === true ? opts.mcpBindings : undefined;
+  const servers = opts.allowMcpTools === false ? [] : rules ? selectedMcpServers(cfg.mcpServers, rules) : cfg.mcpServers;
+  const pinned = rules && (opts.nodeMcpDigest ?? mcpDigest(servers));
+  const resolveSkills = () => opts.nodeSkills
+    ? nodeSkillPrompt(opts.db, opts.nodeSkills.repoPath, opts.nodeSkills.refs) : '';
+  const confirmNodeAccess = () => {
+    if (rules && mcpDigest(selectedMcpServers(opts.db.getConfig().mcpServers, rules)) !== pinned)
+      throw new NodeAccessError('MCP 服务已变更，请重新启动任务。');
+    resolveSkills();
+  };
+  if (rules && mcpDigest(servers) !== pinned) throw new NodeAccessError('MCP 服务已变更，请重新启动任务。');
 
   const resolvedCliModel =
     binding.customModelOverride?.trim() ||
@@ -112,7 +128,7 @@ async function dispatchSingleBinding(
     modelId: route?.kind === 'api' ? resolvedApiModel : resolvedCliModel,
     thinkingLevel: binding.thinkingLevel,
     systemPrompt: opts.systemPrompt,
-    userPrompt: effectiveUserPrompt,
+    userPrompt: binding.channel === 'dry_run_sim' ? effectiveUserPrompt : effectiveUserPrompt + resolveSkills(),
     writable: opts.writable,
     invokeDeepseekTool: opts.slotId === 'auto_chore' ? undefined : opts.invokeDeepseekTool,
     workflowToolDelegates: opts.workflowToolDelegates,
@@ -125,7 +141,9 @@ async function dispatchSingleBinding(
     attachments: opts.attachments,
     credentials: cfg.credentials,
     notificationSettings: cfg.notificationSettings,
-    mcpServers: opts.allowMcpTools === false ? [] : cfg.mcpServers,
+    mcpServers: servers,
+    mcpBindings: rules,
+    confirmNodeAccess: rules || opts.nodeSkills ? confirmNodeAccess : undefined,
     customBaseUrl: route?.kind === 'api' ? route.base : undefined,
     customApiKey: route?.kind === 'api' ? route.key : undefined,
     extraEnv: opts.extraEnv,
@@ -189,6 +207,12 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (!candidates) {
       const config = opts.db.getConfig();
       candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
+      // Only the API harness can enforce a per-server/tool selection. Never retry via an unconstrained CLI.
+      if (!simulation && opts.allowMcpTools && opts.mcpBindings) {
+        candidates = candidates.filter(route => route.kind === 'api');
+        if (!candidates.length || (spec.vendor === 'local' && spec.localTools === false))
+          throw new NodeAccessError(name + ' 的节点选择了指定 MCP，请配置支持工具的 API 或启用本机模型工具。');
+      }
     }
     const route = candidates[priority];
     if (simulation || route) opts.onBeforeInvoke?.(opts.slotId);
@@ -216,7 +240,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       verifyDelivery(opts, result);
       return attempts.length ? { ...result, attempts } : result;
     } catch (error) {
-      if (opts.signal?.aborted || error instanceof SopDiagnosisRequested ||
+      if (opts.signal?.aborted || error instanceof SopDiagnosisRequested || error instanceof NodeAccessError ||
           /Scope Guard|路径越界|sandbox escape|超出.*预算|用户已取消/i.test(String(error))) throw error;
       const { reason, kind } = classifyFailure(error);
       const irreversible = opts.purposeTag === 'sop_execute_destructive' || usedTool || (unknownWrites && kind !== 'configuration');

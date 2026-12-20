@@ -130,6 +130,12 @@ export class HubDatabase {
         value TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS node_skills (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        markdown TEXT NOT NULL UNIQUE
+      );
+
       CREATE TABLE IF NOT EXISTS task_runs (
         id TEXT PRIMARY KEY,
         created_at TEXT NOT NULL,
@@ -473,6 +479,28 @@ export class HubDatabase {
       updatedAt: raw.updatedAt || now,
       sourceRunId: raw.sourceRunId,
     };
+  }
+
+  listNodeSkills(): Array<{ id: string; name: string; markdown: string }> {
+    return this.db.prepare('SELECT id, name, markdown FROM node_skills ORDER BY rowid DESC').all() as
+      Array<{ id: string; name: string; markdown: string }>;
+  }
+
+  getNodeSkill(id: string) {
+    return this.db.prepare('SELECT name, markdown FROM node_skills WHERE id = ?').get(id) as
+      { name: string; markdown: string } | undefined;
+  }
+
+  addNodeSkill(name: string, markdown: string) {
+    const existing = this.db.prepare('SELECT id FROM node_skills WHERE markdown = ?').get(markdown);
+    if (existing) return String(existing.id);
+    const id = 'md-' + crypto.randomUUID();
+    this.db.prepare('INSERT INTO node_skills (id, name, markdown) VALUES (?, ?, ?)').run(id, name, markdown);
+    return id;
+  }
+
+  deleteNodeSkill(id: string) {
+    this.db.prepare('DELETE FROM node_skills WHERE id = ?').run(id);
   }
 
   listSopPlaybooks(): SopPlaybook[] {

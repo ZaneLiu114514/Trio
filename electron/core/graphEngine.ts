@@ -231,7 +231,8 @@ function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
   }
   const key = digest([1, run.id, run.repoPath, run.baselineSha, sha, run.instruction, run.userPlanFeedback,
     run.followUps, run.attachments, run.pinnedFiles, run.acceptance, run.acceptanceBaseline, run.roleBindings,
-    run.switches, run.sopExecution, run.matchedSopId, graph, run.plan, runtime.roundIndex]);
+    run.switches, run.sopExecution, run.matchedSopId, graph, run.plan, runtime.roundIndex,
+    ...(run.nodeMcpDigests ? [run.nodeMcpDigests] : [])]);
   return { sha, key, outputs, targets };
 }
 
@@ -432,6 +433,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         + reference
         + (run.acceptance?.criteria && !run.acceptance.privateCriteria ? `\n\n用户在启动前指定的验收条件（不得自行改写或代替用户确认）：\n${run.acceptance.criteria}` : ''),
       writable: false, allowShellCommands: false, allowMcpTools: node.config.allowMcpTools === true,
+      mcpBindings: node.config.allowMcpTools ? node.config.mcpBindings : undefined,
+      nodeMcpDigest: run.nodeMcpDigests?.[node.id],
+      nodeSkills: node.config.skillRefs?.length ? { refs: node.config.skillRefs, repoPath: run.repoPath } : undefined,
       enableAutoFailover: run.switches.enableAutoFailover !== false, signal: svc.signal,
       ephemeralCleanRoom: !opts.writable,
       onThought: (thought) => emit(node, 'thought', thought),

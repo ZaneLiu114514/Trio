@@ -109,7 +109,7 @@
 
 在画布中点击审查节点，打开「编辑节点详细参数... → Skill 与 MCP」。绑定自己的回归检查清单和接口约定，再从文档服务中只勾选要用的查询工具。也可以导入带脚本的 Skill 目录，安装依赖，在本机试运行后逐个授权。保存后可以把这个节点放进自己的节点库。
 
-<p align="center"><img src="./docs/images/node-access.png" width="364" alt="审查节点绑定了两份技能，只选择文档检索服务的 lookup 工具"></p>
+<p align="center"><img src="./docs/images/skill-runtime.png" width="364" alt="审查节点已安装技能依赖，在本机试运行 scripts/verify.js 并查看输出"></p>
 
 指定工具后仍按模型配置的优先级使用 CLI、SDK 或 API。Trio 会把 CLI 和 SDK 的工具请求转给已授权的服务，再把结果交还模型。每轮回传可能增加模型费用。[查看操作步骤和使用范围](./WORKFLOWS.md#给节点绑定-skill-和-mcp)
 

@@ -1,28 +1,31 @@
 <h1 align="center"><img src="./docs/images/trio.svg" width="40" alt=""> Trio</h1>
 
-<p align="center"><strong>Let AI work in parallel; you decide what to merge.</strong><br>
-Describe the goal once, then review the plan, changes, and evidence before merging.</p>
+<p align="center"><strong>One request. Parallel implementation. Independent review.</strong><br>
+Connect your coding tools on a canvas and inspect the changes before merging.</p>
 
 <p align="center">
   <a href="https://github.com/ZaneLiu114514/Trio/releases/latest"><strong>Download latest ↗</strong></a> ·
   <a href="./docs/media/trio-demo.mp4">Watch the demo</a> ·
+  <a href="./docs/workflows/README.md">Workflows and submissions</a> ·
   <a href="https://github.com/ZaneLiu114514/Trio/issues">GitHub Issues</a> ·
   <a href="./README.md">简体中文</a>
 </p>
 
 <p align="center">
-  <img src="./docs/images/route.png" width="900" alt="Trio previews a route for a project list search and pagination task">
+  <a href="./docs/images/canvas.png"><img src="./docs/images/parallel.png" width="820" alt="Carbon assigns the API to Astra and the search UI to Opus in a desktop simulation"></a>
 </p>
 
-Trio is a desktop AI coding workspace for routing tasks, running models in separate Git worktrees, reviewing changes independently, and keeping the final merge decision with you. Small edits can go straight to one model; larger frontend and backend tasks can be split into parallel work.
+Trio is a desktop workspace for AI coding. Describe a feature once, split work across Git worktrees, and review the combined result. If only the UI needs another pass, rerun that node while keeping the API work.
+
+> The v1.4.0 downloads predate guided practice, default Neon classification, independent acceptance checks, workflow SOPs and node replay. Use the [source build](./README.md#从源码运行) for those features.
 
 ## Download and install
 
-Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](https://github.com/ZaneLiu114514/Trio/releases/latest). Packaged apps include their runtime, so Node.js is not required. Windows builds are unsigned; macOS builds are not Developer ID signed or notarized. Check the release's `SHA256SUMS.txt` before opening a download.
+Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](https://github.com/ZaneLiu114514/Trio/releases/latest). Packaged apps include their runtime, so Node.js is not required. Windows builds are unsigned. macOS builds are not Developer ID signed or notarized. Check the release's `SHA256SUMS.txt` before opening a download.
 
 ## What you can do
 
-- Describe a feature and preview who will handle it before sending.
+- Let Neon select a workflow at send time or pin a graph manually.
 - Use the workflow canvas to drag nodes, connect stages, change models, and save reusable templates.
 - Split frontend and backend work into isolated Git worktrees.
 - Keep independent review, terminal verification, failure decisions, and manual merge in the same run.
@@ -30,17 +33,20 @@ Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](
 
 ## Quick start
 
-1. Install Trio and choose a Git project with at least one commit.
-2. Start a new conversation and describe the task. Review the proposed route and minimum call count.
-3. Start directly, or choose **固定当前流程** to edit the workflow yourself.
-4. Inspect the diff and actual verification records before merging.
+1. Install Git and choose **立即体验** for a guided practice run. Simulated models edit a separate sample repository. Review the local diff and confirm the acceptance condition. No API key is required.
+2. For your own task, connect your coding tools, open a Git repository and describe the change. Automatic routing defaults to Neon with a configured Gemini API. Local classification and an offline fallback are available.
+3. Enter private acceptance criteria or a trusted command. For regression fixes you can require failure on the original commit and success on the delivery commit. Inspect the logs and diff before merging.
+4. Before merging, select a completed coding, verification or review node to preview and rerun its dependencies downstream. Existing changes stay in place, the call budget carries over and the delivery needs fresh acceptance.
+5. Capture reviewed steps as a project SOP. Authorize reuse on compatible tasks, or opt out for a single run. QQ phone notifications are off by default for new profiles.
 
-For a zero-quota workflow preview, import [Project list · search and pagination](./docs/examples/project-list.trio.json) from the workflow menu. The file uses `dry_run_sim`, so it does not call a cloud model or build a production feature. Switch nodes to configured channels before running a real task.
+## Community workflows
 
-The [whiteboard reconnect example](./docs/examples/whiteboard.trio.json) is an optional conflict-review exercise. It is not the main product example, and its simulated notes do not represent a complete whiteboard implementation.
+Try [Project list search and pagination](./docs/examples/project-list.trio.json) in a practice repository. This simulation keeps terminal verification and automatic merge disabled. Explore the [catalog](./docs/workflows/README.md) and [machine-readable index](./docs/workflows/index.json).
+
+**We welcome submissions.** Export a sanitized simulation, add it to the catalog and run `npm run test:workflows`. Open a pull request with an example prompt, expected checks and what you actually verified, or propose a workflow in [Issues](https://github.com/ZaneLiu114514/Trio/issues/new).
 
 ## Models and local services
 
-Configure a CLI, SDK, API endpoint, or local model from **设置 → 通道与凭据** and **设置 → 系统与自定义模型 → 本地模型**. The available models, quotas, and costs depend on your setup. A local model only affects the node to which it is bound; other nodes, tools, commands, and notifications may still use the network.
+Configure a CLI, SDK, API endpoint, or local model from **设置 → 通道与凭据** and **设置 → 系统与自定义模型 → 本地模型**. The available models, quotas, and costs depend on your setup. A local model only affects the node to which it is bound. Other nodes, tools, commands, and notifications may still use the network.
 
 See the [workflow guide](./WORKFLOWS.md) for routing, local models, verification gates, sharing, and failure decisions. Trio is licensed under [GNU AGPL-3.0-only](./LICENSE). Remove credentials and private information before opening an issue.

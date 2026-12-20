@@ -1,17 +1,15 @@
 <h1 align="center"><img src="./docs/images/trio.svg" width="40" alt=""> Trio 三重奏</h1>
 
 <p align="center">
-  <strong>让 AI 分头写代码，合不合并你来定。</strong><br>
-  说清楚目标，Trio 帮你分工、复核并保留最后的决定权。
+  <strong>说一次需求，让多个 AI 分工写代码。</strong><br>
+  在画布上安排协作，合不合并你来定。
 </p>
 
 <p align="center">
   <a href="https://github.com/ZaneLiu114514/Trio/releases/latest"><img src="https://img.shields.io/github/v/release/ZaneLiu114514/Trio?style=flat-square&color=777ff5" alt="最新版本"></a>
   <a href="https://github.com/ZaneLiu114514/Trio/stargazers"><img src="https://img.shields.io/github/stars/ZaneLiu114514/Trio?style=flat-square&color=e7bd72" alt="GitHub Stars"></a>
-  <a href="https://github.com/ZaneLiu114514/Trio/releases"><img src="https://img.shields.io/github/downloads/ZaneLiu114514/Trio/total?style=flat-square&color=23898d&filter=Trio-*" alt="下载量"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/github/license/ZaneLiu114514/Trio?style=flat-square&color=848da5" alt="许可证 AGPL-3.0-only"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-848da5?style=flat-square" alt="支持 Windows、macOS 和 Linux">
-  <img src="https://img.shields.io/badge/built%20with-Electron%20%2B%20React-848da5?style=flat-square" alt="使用 Electron 和 React 构建">
   <a href="https://github.com/ZaneLiu114514/Trio/actions/workflows/desktop.yml"><img src="https://img.shields.io/github/actions/workflow/status/ZaneLiu114514/Trio/desktop.yml?branch=main&label=build&style=flat-square" alt="构建状态"></a>
 </p>
 
@@ -19,17 +17,22 @@
   <a href="https://github.com/ZaneLiu114514/Trio/releases/latest"><strong>下载最新版 ↗</strong></a> ·
   <a href="#快速上手">快速上手</a> ·
   <a href="#功能一览">功能一览</a> ·
+  <a href="./docs/workflows/README.md">工作流与投稿</a> ·
   <a href="#反馈问题">反馈问题</a> ·
   <a href="./README.en.md">English</a>
 </p>
 
 <p align="center">
-  <img src="./docs/images/route.png" width="900" alt="输入项目列表的搜索和分页需求后，Trio 在发送前显示推荐分工和预计最低调用次数">
+  <a href="./docs/images/canvas.png"><img src="./docs/images/parallel.png" width="820" alt="项目列表协作画布局部。Carbon 将接口和页面分给 Astra 与 Opus，两路改动汇入同一个校验节点"></a>
   <br>
-  <sub>输入一个真实开发需求，先看 Trio 准备怎么安排，再决定直接开始还是自己改流程。</sub>
+  <sub>桌面端演练 · 点击查看完整画布 · <a href="./docs/examples/project-list.trio.json">导入这套工作流</a></sub>
 </p>
 
-Trio 是一个桌面端 AI 编程工作台。你可以只说一次需求，让多个模型分别处理规划、后端、前端和复核；也可以像搭积木一样拖节点、换模型、保存流程。每次交付都保留差异、验证记录和人工合并入口。
+**Trio 三重奏** 是一个桌面 AI 编程工作台。你可以直接发需求，也可以拖动节点，把规划、前端、后端和复核交给不同的模型。
+
+比如给项目列表加搜索，接口写好了，切换关键词后页面却还停在第六页。选中前端节点重跑，后端改动原样保留，两端的配合会再检查一遍。
+
+> **版本说明**　下方安装包为 v1.4.0。新手体验、Neon 默认路由、独立验收、SOP 联动和节点重跑可从当前源码体验。[从源码运行](#从源码运行) · [查看工作流索引](./docs/workflows/README.md)
 
 ## 下载与安装
 
@@ -43,55 +46,68 @@ Trio 是一个桌面端 AI 编程工作台。你可以只说一次需求，让�
 
 ## 功能一览
 
-| 你想做的事 | Trio 怎么帮你 |
-| --- | --- |
-| 改一个小地方 | 直接交给一个编码节点，查看差异后决定是否采用。 |
-| 做一个需要多步跟进的功能 | 先拆出任务和文件范围，再按顺序或并行推进。 |
-| 同时改前端和后端 | 两个模型在独立 Git 工作树中分别实现，合流前对照接口。 |
-| 不确定结果是否可靠 | 让不同节点独立检查需求、边界、交互和验证证据。 |
-| 想自己安排模型 | 打开工作流画布，拖节点、拉线、改提示词，保存成模板。 |
-| 想复用或交给队友 | 导出整张工作流或单个节点，生成分享码或 .trio.json。 |
+| 场景 | 以前需要自己做 | 在 Trio 里 |
+| --- | --- | --- |
+| 交代需求 | 在几个窗口反复补上下文 | 发一次需求，自动安排分工，或固定自己的流程 |
+| 前后端一起改 | 分别开分支、转述接口变化 | 两路在独立目录开发，合流后统一检查 |
+| 检查交付 | 从聊天记录里找“已完成”背后的证据 | 对照实际改动、原始要求和命令输出 |
+| 一处没做好 | 重新整理上下文再发给模型 | 点选节点重跑，保留没受影响的工作 |
+| 同类任务又来了 | 翻历史记录找提示词和易错点 | 保存步骤与检查点，在同一项目按需复用 |
 
-<p align="center"><img src="./docs/images/templates.png" width="760" alt="工作流库包含轻改、前后端协作、论文算法复现、嵌入式固件、跨模块重构、回归测试与修复和界面设计模板"></p>
+<details>
+<summary><strong>展开查看内置模板</strong></summary>
+
+<p align="center"><img src="./docs/images/templates.png" width="760" alt="从界面设计、回归修复、前后端协作等七种场景中选择模板"></p>
+
+</details>
 
 <p align="center">
   <a href="./docs/media/trio-demo.mp4"><img src="./docs/images/guide.png" width="900" alt="Trio 88 秒桌面端演示视频封面"></a>
   <br>
   <sub><a href="./docs/media/trio-demo.mp4"><strong>观看 88 秒桌面端演示</strong></a> · 中文配音与字幕 · 源码版录制</sub><br>
-  <sub>演示中的模型回复是模拟内容；演示代码在本地复放检查，不能当作云端模型能力评测。</sub>
+  <sub>视频用模拟模型演示工作流。界面以当前应用为准。</sub>
 </p>
 
 ## 快速上手
 
-默认路径只需要四步：
+### 先体验一次，无需密钥
 
-1. 安装 Trio，选择一个有 Git 提交的项目目录。
-2. 新建对话，直接描述你要完成的事情；发送前查看 Trio 推荐的分工、原因和最低调用次数。
-3. 直接开始，或点「固定当前流程」自己调整节点和模型。
-4. 完成后查看差异与实际验证记录，确认无误再手动合并。
+装好 Git，打开源码版，点 **立即体验**。Trio 会创建单独的练习项目，带你修复空列表显示 NaN 的问题。打开 **查看文件差异**，找到提前返回 0 的改动，再到对话中选择 **确认符合条件**。
 
-### 主示例：项目列表搜索与分页
+<p align="center"><img src="./docs/images/welcome.png" width="490" alt="新手体验提供免密练习、连接我的 AI、打开已有项目和跳过四个入口"></p>
 
-把下面这句话直接发给 Trio，能看出前后端协作、边界处理和独立复核分别在哪里发生：
+练习中模型回答是模拟的，文件改动、Git 差异和命令输出来自本机。命令检查指定代码是否存在，业务行为仍由你核对。跳过后可以从新对话里的 **新手体验** 再次进入。
+
+### 用自己的项目做一次前后端协作
+
+1. 在 **设置 → 通道与凭据** 接入已有工具，打开一个已提交的 Git 项目。
+2. 新建对话，选择 **自动安排**。配置 Gemini API 后，默认由 Neon 在发送时选择工作流。只登录 CLI 时可用离线预案，也能指定本机分类模型。
+3. 输入需求。有现成测试时，展开 **验收条件**，填入可信的本地命令。完成后检查差异和结果，再决定是否合并。
+
 
 ~~~text
 给项目列表增加搜索和分页，前后端分别实现。切换关键词时回到第一页，空结果要有清晰提示，并补充接口和界面测试。
 ~~~
 
-也可以下载 [项目列表协作工作流](./docs/examples/project-list.trio.json)，在新对话的「工作流」菜单里选择「导入工作流」，再按需要绑定自己的模型。这个文件使用 `dry_run_sim` 作为零配额演练通道，不会调用云端模型；把节点切换到已配置的真实通道后，再在测试仓库中运行。
+<p align="center"><img src="./docs/images/route.png" width="700" alt="以演练通道输入搜索和分页需求，显示离线预案和验收条件入口"></p>
 
-### 不用密钥也能看懂分工
+想看具体分工，可以下载 [项目列表工作流](./docs/examples/project-list.trio.json) 并在 **工作流 → 导入工作流** 打开。确认方案后，Carbon 分派任务，Astra 负责接口，Opus 负责页面，Neon 与 Fable 复核。示例使用模拟通道，终端命令和自动合并均关闭。请先在练习仓库中熟悉操作。
 
-如果只是想看看节点如何协作，可以导入上面的项目列表工作流，确认节点显示「演练」，点「设计 / 编辑节点工作流」查看画布，再到「工作流库」复制编辑。演练不会生成可直接上线的项目，也不会替你运行测试或自动合并。
+### 只重跑需要改的部分
 
-<details>
-<summary><strong>可选：多人白板断网重连演练</strong></summary>
+在待合并的任务中打开画布，选择 **Opus 前端**，展开重跑清单。这个例子共 13 个节点，重新执行 6 个，复用 7 个。后端无需再写一次，接口和页面仍会一起复核。
 
-这个例子用于演示冲突复核和重复提交检查，不是 Trio 的主产品案例。复制 [白板工作流](./docs/examples/whiteboard.trio.json) 全文，在「导入工作流」里粘贴，选择一个干净的测试仓库后启动演练。它会在独立目录写模拟文件，黄色便签、绿色便签和重复提交只是演练中的测试数据；不会生成完整白板，也不会自动运行视频里的本地检查。
+<p align="center"><img src="./docs/images/replay.png" width="365" alt="画布列出将重跑的六个节点，并提供从此节点重跑按钮"></p>
 
-</details>
+### 让下次任务记住这次的经验
 
-### 分享与自定义
+验收通过后点 **提炼为 SOP**，只保留有用的步骤和检查点，例如“切换关键词要回到第一页”。授权后，同一项目的相似任务可以复用这些步骤。下次仍需重新验收，也可以单次取消复用。
+
+### 工作流索引与社区投稿
+
+**[浏览工作流索引](./docs/workflows/README.md) · [提交工作流](./docs/workflows/README.md#社区投稿) · [给工具读取的 JSON](./docs/workflows/index.json)**
+
+我们接收社区投稿。欢迎分享一套你用顺手的分工，附一条输入、预期结果和验证方法。可以直接发 PR，也可以先在 [Issues](https://github.com/ZaneLiu114514/Trio/issues/new) 介绍使用场景。
 
 打开「工作流 → 设计 / 编辑节点工作流」，可以拖节点、拉线、编辑单节点提示词、绑定本地模型、导入节点或保存到「我的工作流」。点击「一键导出分享」可复制分享码或导出 `.trio.json`。
 
@@ -103,11 +119,11 @@ Trio 是一个桌面端 AI 编程工作台。你可以只说一次需求，让�
 
 ## 给 AI 和开发者
 
-以下内容按当前源码和 v1.4.0 公开版整理。需要给编程助手读取时，先告诉它你使用的是安装版还是源码版，并同时读取 [WORKFLOWS.md](./WORKFLOWS.md)。
+以下按当前源码说明。协作前确认安装包版本或 Git 提交，再读取对应的 [工作流手册](./WORKFLOWS.md) 和 [可导入示例索引](./docs/workflows/index.json)。
 
 ### 当前默认分工
 
-| 需求 | 默认安排（预算充足时） |
+| 需求 | 典型工作流，最终以模型分类或手动选择为准 |
 | --- | --- |
 | 局部文案、颜色、样式 | Neon 直接修改，人工检查差异 |
 | 新增后端接口、数据或算法 | Astra 编写，Carbon 与 Fable 复核 |
@@ -116,10 +132,12 @@ Trio 是一个桌面端 AI 编程工作台。你可以只说一次需求，让�
 | 前后端协作 | Carbon 分派；Astra 后端、Opus 前端，使用独立 Git 工作树；Neon 和 Fable 分开检查 |
 | 支付、权限等高风险改动 | 保留三方审查和 Fable 终审，缺少验证时暂停交付 |
 
-- **智能路由**：`electron/core/workflowCatalog.ts` 根据任务描述、文件范围、附件、仓库规模和预算选择本地流程，不额外调用分类模型。界面显示的是最低调用次数，不含工具、重试、返工和追问，不能当作报价。
-- **保留旧工作流**：已启动的任务和追问沿用原图；保存过的工作流保留手动绑定。新建指挥节点默认使用 Carbon，旧版内置 Sol、Terra 和 Astra 会映射到 `gpt-6.3-astra`，但不会覆盖自定义部署名和手写提示词。
-- **并行与验收**：编码节点可以限制写入目录并使用独立工作树；复核节点独立读取差异和验证记录。未执行、失败和人工放行分别记录，交付前仍需人工检查并决定是否合并。
-- **演练边界**：`dry_run_sim` 只用于界面和流程演示，不能证明云端模型的编程能力。真实模型调用、命令执行和硬件验证必须分别确认。
+- **路由**　`electron/core/workflowRouter.ts` 在自动模式下最多发一次分类请求，计入预算。默认使用 Gemini Neon。只发送遮蔽凭据后的任务、允许共享的文字条件及文件和图片数量。不要把私密数据放进任务正文。可改用本机模型或关闭模型分类。
+- **约束**　模型从候选图里返回 ID、风险和置信度。高风险保留三方全审。未配置、超时、无效结果和预算不足时有离线预案。手动固定图、新手练习和模拟通道不发分类请求。Carbon 负责多步拆解，Neon 负责分类与部分复核。
+- **验收**　可将文字条件仅留给自己。预设命令只在隔离工作树运行，回归对照会在原始提交额外运行一次。原有测试或关键配置被改动时会暂停。仅模型自拟检查或工作流命令通过不足以自动合并。请检查完整输出，工作树无法隔离命令的外部副作用。
+- **重跑**　同一任务的最近一轮缓存绑定工作流、模型设置、输入、节点输出和交付提交。仅限未合并、已通过且工作树干净的任务。增量执行保留已有改动，沿用剩余预算，清空旧验收，不跨项目共享缓存。详见 [节点重跑规则](./WORKFLOWS.md#节点缓存与局部重跑)。
+- **SOP**　只有已授权、唯一匹配且流程适用的执行节点会读取步骤。可在输入区取消本次复用。分享码不传递授权或私有剧本。历史结论不能替代本次验收。
+- **通知**　新配置默认关闭 QQ 手机推送与双向控制，保留桌面通知。升级保留已保存的选择。开启推送前请检查目标和可能发送的内容。
 
 ### 给编程助手的任务模板
 
@@ -194,6 +212,8 @@ npm start
 | `npm run dev` | 启动 Vite 和 Electron 开发环境 |
 | `npx tsc --noEmit` | 检查应用和测试的类型 |
 | `npm test` | 运行更新器和编排器测试，包含模拟模型与本机回环测试 |
+| `npm run test:routing` | 离线路由、独立练习、对照验收和节点重跑 |
+| `npm run test:workflows` | 校验社区索引、示例导入和演练设置 |
 | `npm run test:updater` | 检查版本筛选、偏好、下载校验和安装保护 |
 | `npm run test:antigravity` | 检查 CLI 选择、权限、流式协议及下载校验，不调用云端模型 |
 | `npm run test:instance` | 隔离验证单实例行为 |

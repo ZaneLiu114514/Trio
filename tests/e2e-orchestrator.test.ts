@@ -3641,7 +3641,8 @@ async function testIndependentDelivery(): Promise<void> {
     roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES,
   });
   try {
-    const task = await create('human', '页面上的按钮应为蓝色', "if (!(Test-Path frontend/direct.ts)) { exit 2 }; Set-Content checked.tmp ok");
+    const task = await create('human', '页面上的按钮应为蓝色',
+      `node -e "const fs=require('node:fs'); if (!fs.existsSync('frontend/direct.ts')) process.exit(2); fs.writeFileSync('checked.tmp','ok')"`);
     const pending = await waitForRunStatus(orchestrator, db, task.id, ['waiting_human_arbitration']);
     assert.equal(pending.workflowRuntime?.waiting?.kind, 'acceptance');
     assert.equal(pending.routingDecision?.source, 'rules');
@@ -3684,7 +3685,7 @@ async function testIndependentDelivery(): Promise<void> {
     fs.mkdirSync(repo);
     fs.writeFileSync(path.join(repo, 'existing.test.ts'), 'original');
     const edited = minimalWorkflow();
-    edited.nodes[1].config.postVerifyCommands = ["Set-Content existing.test.ts changed"];
+    edited.nodes[1].config.postVerifyCommands = [`node -e "require('node:fs').writeFileSync('existing.test.ts','changed')"`];
     const changed = await create('drift', '', 'exit 0', edited);
     const blocked = await waitForRunStatus(orchestrator, db, changed.id, ['waiting_human_arbitration']);
     assert.equal(blocked.deliveryEvidence?.commandStatus, 'blocked');

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "workflows": [
+    {
+      "id": "project-list-search",
+      "name": "项目列表 · 搜索与分页",
+      "file": "project-list.trio.json",
+      "author": "Trio",
+      "tags": [
+        "前后端",
+        "并行开发",
+        "独立复核"
+      ],
+      "prompt": "给项目列表增加搜索和分页，切换关键词时回到第一页，空结果要有提示。",
+      "nodes": 13,
+      "edges": 25,
+      "approval": true,
+      "mode": "dry_run_sim"
+    },
+    {
+      "id": "whiteboard-reconnect",
+      "name": "多人白板 · 断网重连",
+      "file": "whiteboard.trio.json",
+      "author": "Trio",
+      "tags": [
+        "离线同步",
+        "冲突处理",
+        "自定义复核"
+      ],
+      "prompt": "模拟两个成员同时编辑白板，重连时检查远端删除和重复提交。",
+      "nodes": 8,
+      "edges": 11,
+      "approval": false,
+      "mode": "dry_run_sim"
+    }
+  ]
+}

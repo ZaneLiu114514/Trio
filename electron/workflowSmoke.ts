@@ -1,4 +1,5 @@
 import { BUILTIN_WORKFLOW_TEMPLATES } from './core/workflowGraph.ts';
+import { describePackage } from './core/skillPackage.ts';
 import { createServer } from 'node:http';
 import type { WebContents } from 'electron';
 
@@ -29,6 +30,9 @@ export async function runWorkflowSmoke(contents: WebContents) {
 
 /** Runs inside the packaged renderer with the real preload and an isolated smoke-test profile. */
 function workflowSmokeScript(port: number): string {
+  const demo = describePackage([{ path: 'SKILL.md', text: '# 可移植测试技能' },
+    { path: 'scripts/verify.js', text: 'console.log("fixture-only")' },
+    { path: 'package.json', text: '{"name":"fixture-only","version":"1.0.0"}' }]);
   return `(async () => {
     const check = (condition, description) => {
       if (!condition) throw new Error('Workflow UI: ' + description);
@@ -377,6 +381,13 @@ function workflowSmokeScript(port: number): string {
       'node share retained local access');
     check(single.shareCode.startsWith('TRIONODE1:') && (await window.aiHub.importWorkflowNode({ raw: single.json })).node?.id === savedNode.id,
       'node share codec failed');
+    const portable = await window.aiHub.exportWorkflowNode(savedNode, { includeResources:true });
+    const incoming = JSON.parse(portable.json);
+    check(incoming.resources.servers.length === 1 && incoming.resources.servers[0].url === 'http://127.0.0.1:${port}/docs'
+      && incoming.resources.skills.length === 2, 'portable export lost endpoint or includes unrelated servers');
+    const demo = ${JSON.stringify(demo)};
+    incoming.resources.skills.push(demo);
+    incoming.bindings[0].skillRefs.push({ digest:demo.digest, scripts:['scripts/verify.js'] });
     const nodeQq = await window.aiHub.pushWorkflowNodeToQq(savedNode);
     check(nodeQq.ok && nodeQq.details === 'mock_captured' && nodeQq.sentFiles[0].endsWith('.trio-node.json'), 'node QQ attachment failed');
     click('button[title="关闭"]', document.querySelector('.wf-modal'));
@@ -408,11 +419,38 @@ function workflowSmokeScript(port: number): string {
       await wait(() => countNodes() === count + 1, 'renamed node drop did not append exactly one node');
       check([...canvas().querySelectorAll('[data-workflow-node]')].at(-1).innerText.includes(libraryTitle), 'dropped node contents changed');
     }
+    const beforePortableCount = countNodes();
+    const dropBundle = new DataTransfer();
+    dropBundle.items.add(new File([JSON.stringify(incoming)], 'portable.json', { type:'application/json' }));
+    canvas().dispatchEvent(new DragEvent('drop', { dataTransfer:dropBundle, bubbles:true, cancelable:true }));
+    const preview = await wait(() => document.querySelector('.wf-share-preview'), 'resource preview missing');
+    const trust = document.querySelector('[data-share-trust]');
+    check(!trust.checked && !document.querySelector('[data-share-install]') && preview.textContent.includes('scripts/verify.js')
+      && preview.textContent.includes('lookup') && countNodes() === beforePortableCount, 'preview did not isolate permissions');
+    check(!(await window.aiHub.nodeCatalog('')).skills.some(item => item.digest === demo.digest), 'preview imported local files');
+    const dialog = document.querySelector('.wf-modal');
+    check(dialog.scrollWidth <= dialog.clientWidth + 1, 'share preview overflow');
+    click('[data-share-trust]', dialog);
+    await wait(() => dialog.querySelector('[data-share-install]'), 'missing install option');
+    click('[data-share-install]', dialog);
+    click('.wf-primary', dialog);
+    await wait(() => countNodes() === beforePortableCount + 1 && !document.querySelector('.wf-modal'), 'portable node not restored');
+    check((await window.aiHub.nodeCatalog('')).skills.some(item => item.digest === demo.digest && !item.installed),
+      'deferred install did not persist');
     click('button[title="保存工作流"]', canvas());
     await wait(async () => {
       const saved = await config();
       return saved.savedWorkflowGraphs.some((g) => g.id === saved.activeWorkflowGraph?.id);
     }, 'custom workflow was not saved');
+    const sharedConfig = await config();
+    const lastNode = sharedConfig.activeWorkflowGraph.nodes.at(-1);
+    check(lastNode.config.skillRefs?.at(-1)?.scripts?.[0] === 'scripts/verify.js' &&
+      lastNode.config.mcpBindings?.[0]?.tools?.join(',') === 'lookup' && sharedConfig.mcpServers.length === 2,
+      'node bindings or existing servers changed');
+    const withResources = await window.aiHub.exportWorkflowPackage(sharedConfig.activeWorkflowGraph, { includeResources:true });
+    const reloaded = await window.aiHub.importWorkflowPackage({ raw: withResources.shareCode, enableSharedAccess:true });
+    check(reloaded.graph.nodes.at(-1).config.skillRefs?.length === 3 && !reloaded.graph.nodes.at(-1).config.rebindSkills,
+      'portable workflow did not restore from code');
     const bundle = await window.aiHub.exportWorkflowPackage(graph);
     const code = await window.aiHub.importWorkflowPackage({ raw: bundle.shareCode });
     const json = await window.aiHub.importWorkflowPackage({ raw: bundle.json });

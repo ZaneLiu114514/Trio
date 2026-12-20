@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import childProcess, { type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,9 +11,9 @@ import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../elect
 import { invokeRoleAgent, type RoleTurnOptions } from '../electron/core/drivers/index.ts';
 import { GitWorktreeManager } from '../electron/core/gitWorktree.ts';
 import { activeModelNodes } from '../electron/core/graphEngine.ts';
-import { nodeScriptTools } from '../electron/core/skillRuntime.ts';
-import { applySharedResources } from '../electron/core/shareResources.ts';
-import { importSkillPackage, validateFiles } from '../electron/core/skillPackage.ts';
+import { installSkill, nodeScriptTools, runSkill, removeSkillPackage } from '../electron/core/skillRuntime.ts';
+import { applySharedResources, collectShareResources } from '../electron/core/shareResources.ts';
+import { importSkillPackage, readSkillDirectory, validateFiles } from '../electron/core/skillPackage.ts';
 import { mcpManager } from '../electron/core/mcpManager.ts';
 import { checkNodeAccess, importNodeSkill, nodeSkillCatalog, nodeSkillPrompt } from '../electron/core/nodeAccess.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
@@ -330,4 +330,102 @@ test('two real graph nodes have separate skills and MCP, no raw skill text in th
   const before=readdirSync(path.join(dir,'worktrees'));
   await assert.rejects(create(),/Skill/);
   assert.deepEqual(readdirSync(path.join(dir,'worktrees')),before);
+});
+
+test('local npm and Python installations use a version directory, ignore install scripts, and retry safely', async t => {
+  const { db, dir } = local(t);
+  const root = path.join(dir, '本地技能');
+  mkdirSync(path.join(root, 'scripts'), { recursive: true });
+  writeFileSync(path.join(root, 'SKILL.md'), '# Local dependencies');
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({
+    name:'offline-skill', version:'1.0.0', scripts:{ preinstall:'exit 27', postinstall:'exit 28' },
+  }));
+  writeFileSync(path.join(root, 'scripts', 'requirements.txt'), '# offline fixture');
+  writeFileSync(path.join(root, 'scripts', 'check.py'), 'import sys\nprint(sys.prefix != sys.base_prefix, sys.stdin.read())');
+  writeFileSync(path.join(root, 'scripts', 'check.mjs'), 'console.log("node-ok")');
+  writeFileSync(path.join(root, '.env'), 'omitted');
+  const files = await readSkillDirectory(root);
+  assert.equal(files.length, 5);
+  const skill = importSkillPackage(db, files);
+  const scoped = { ...ref(skill), scripts: skill.entries };
+  assert.equal(skill.installed, false);
+  assert.throws(() => nodeScriptTools(db, [scoped]), /安装依赖/);
+  assert.equal((await installSkill(db, scoped)).installed, true);
+  assert.equal((await installSkill(db, scoped)).installed, true);
+  assert.equal(await runSkill(db, scoped, 'scripts/check.py', [], 'input'), 'True input');
+  assert.equal(await runSkill(db, scoped, 'scripts/check.mjs'), 'node-ok');
+  await assert.rejects(runSkill(db, ref(skill), 'scripts/check.mjs'), /脚本/);
+  assert.deepEqual(readdirSync(root).sort(), ['.env', 'SKILL.md', 'package.json', 'scripts']);
+  for (const file of [{path:'package.json',text:'{"dependencies":{"example":"file:../example"}}'},
+    {path:'requirements.txt',text:'-r missing.txt'}]) {
+    const invalid = importSkillPackage(db, [files.find(f => f.path === 'SKILL.md')!, file]);
+    await assert.rejects(installSkill(db,invalid), /registry|requirements/);
+    await assert.rejects(installSkill(db,invalid), /registry|requirements/);
+  }
+  await removeSkillPackage(db, skill.id);
+  db.deleteNodeSkill(skill.id);
+  assert.throws(() => nodeScriptTools(db, [scoped]), /删除/);
+});
+
+test('portable node and workflow restore exact authorizations on a second database and never leak the local ids or env', async t => {
+  const { db } = local(t);
+  const destination = local(t).db;
+  const skill = importSkillPackage(db, [{path:'SKILL.md',text:'# Local scripts'},
+    {path:'scripts/核对.js',text:'console.log("ok")'}, {path:'scripts/unused.js',text:'console.log("unused")'}]);
+  const md = importNodeSkill(db, skillB);
+  const graph = graphWith([{ ...ref(skill), scripts:['scripts/核对.js'] }, md]);
+  const docs: McpServerConfig = {id:'catalog', name:'Docs', transport:'http', url:'https://docs.example.org/mcp', enabled:true};
+  db.saveConfig({mcpServers:[docs, { ...docs, id:'unrelated', url:'https://unrelated.example.org' }]});
+  destination.saveConfig({mcpServers:[{ ...docs, url:'https://local.example.org' }]});
+  const resources = collectShareResources(db,graph.nodes);
+  const bundle = exportShareableWorkflow(graph,{ includeResources:true },[],resources);
+  const single = exportShareableNode(graph.nodes[1],{ includeResources:true },[],resources);
+  for (const raw of [bundle.json, single.json]) {
+    assert.doesNotMatch(raw,/unrelated|pkg-[\w-]{36}|md-[\w-]{36}/);
+    assert.match(raw,/docs.example.org/);
+  }
+  for (const raw of [single.shareCode, single.json, bundle.shareCode, bundle.json]) {
+    const decoded = raw === single.json || raw === single.shareCode ? importShareableNode(raw) : importShareableWorkflow(raw);
+    const target = 'node' in decoded ? decoded.node : decoded.graph;
+    const node = 'nodes' in target ? target.nodes[1] : target;
+    assert.equal(node.config.skillRefs, undefined);
+    applySharedResources(destination,target,decoded.resources!,decoded.bindings!);
+    assert.equal(destination.getConfig().mcpServers.length,2);
+    assert.equal(destination.getConfig().mcpServers[0].url, 'https://local.example.org');
+    assert.deepEqual(node.config.mcpBindings, [{serverId:destination.getConfig().mcpServers[1].id,tools:['lookup']}]);
+    const tools = nodeScriptTools(destination,node.config.skillRefs!);
+    assert.equal(tools.length,1);
+    assert.equal((await tools[0].run({})).result,'ok');
+    assert.equal(node.config.rebindSkills, undefined);
+    assert.equal(node.config.rebindMcp, undefined);
+  }
+  const tampered = JSON.parse(single.json);
+  tampered.resources.skills[0].files[0].text += ' modified';
+  const changed = importShareableNode(JSON.stringify(tampered));
+  const empty = local(t).db;
+  assert.throws(() => applySharedResources(empty,changed.node,changed.resources!,changed.bindings!), /摘要/);
+  assert.equal(empty.skillPackages().length,0);
+  assert.deepEqual(empty.getConfig().mcpServers,[]);
+  tampered.bindings[0].skillRefs[0].scripts = ['scripts/missing.py'];
+  assert.throws(() => importShareableNode(JSON.stringify(tampered)),/脚本/);
+  const sensitiveServer = { ...docs,transport:'stdio' as const, command:'C:\\Users\\sample\\service.exe',
+    args:['--token','fixture-should-disappear'], env:{ OTHER:'fixture-should-disappear' } };
+  const privateShare = exportShareableNode(graph.nodes[1],{ includeResources:true },[],{...resources,servers:[sensitiveServer]});
+  assert.doesNotMatch(privateShare.json,/fixture-should-disappear|Users|OTHER/);
+  assert.equal(importShareableNode(privateShare.shareCode).resources?.servers[0].setupRequired,true);
+});
+
+test('a model can call an approved script without having MCP, shell or write access', async t => {
+  const { opts, db, dir, calls, models, state } = await loopback(t);
+  const skill = importSkillPackage(db,[{path:'SKILL.md',text:'# Example'},
+    {path:'scripts/reply.cjs',text:'console.log("script-result-only")'}]);
+  state.request = ['trio_skill_1', 'trio_skill_2'];
+  const result = await invokeRoleAgent({ ...opts, allowMcpTools:false, mcpBindings:undefined,
+    nodeSkills:{repoPath:dir,refs:[{...ref(skill),scripts:skill.entries}]} });
+  assert.equal(result.finalText,'done');
+  assert.equal(calls.length,0);
+  assert.match(JSON.stringify(models[0].tools),/trio_skill_1/);
+  assert.doesNotMatch(JSON.stringify(models[0]),/script-result-only|trio_skill_2/);
+  assert.match(JSON.stringify(models[1]),/script-result-only/);
+  assert.match(JSON.stringify(models[1]),/未获准/);
 });

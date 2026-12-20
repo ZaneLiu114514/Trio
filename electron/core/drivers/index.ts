@@ -151,13 +151,15 @@ async function dispatchSingleBinding(
 
 export async function dispatchCli(spec: ModelSpec, baseCtx: DriverInvokeContext, bridgePath: string, overridden = false) {
   if (spec.preferredCliDriver === 'codex_cli') {
-    return runCodexCliDriver(baseCtx);
+    // Let the CLI use its own login. API keys entered for a fallback must stay on that API.
+    return runCodexCliDriver({ ...baseCtx, credentials: { ...baseCtx.credentials, openaiApiKey: '' } });
   }
 
   if (spec.preferredCliDriver === 'claude_cli') {
     const cliModel = !overridden && spec.vendor === 'anthropic'
       ? baseCtx.modelId.replace(/-(?:low|medium|high|xhigh)$/, '') : baseCtx.modelId;
-    const result = await runClaudeCliDriver({ ...baseCtx, modelId: cliModel });
+    const result = await runClaudeCliDriver({ ...baseCtx, modelId: cliModel,
+      credentials: { ...baseCtx.credentials, anthropicApiKey: '', anthropicBaseUrl: '' } });
     return result ?? runAntigravityBridgeDriver(baseCtx, bridgePath, false);
   }
 

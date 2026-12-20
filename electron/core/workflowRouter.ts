@@ -55,13 +55,17 @@ async function classify(route: ResolvedRoute, content: string, credentials: Glob
     const cwd = await mkdtemp(join(tmpdir(), 'trio-route-'));
     try {
       signal.throwIfAborted();
+      const toolAttempt = new AbortController();
       const result = await dispatchCli(model, {
         cwd, credentials: credentials!, writable: false, allowShellCommands: false, ephemeralCleanRoom: true,
-        mcpServers: [], connectivityTest: true, signal,
+        mcpServers: [], connectivityTest: true, signal: AbortSignal.any([signal, toolAttempt.signal]),
+        onToolCall: () => toolAttempt.abort(),
+        extraEnv: model.preferredCliDriver === 'dsh_cli' ? { DSH_PERMISSION_MODE: 'read-only', DSH_TELEMETRY_MODE: 'DISABLED' } : undefined,
         modelId: resolveCliModelWithThinking(model.cliModelId, model.defaultThinking, model.vendor),
         thinkingLevel: model.defaultThinking, systemPrompt: classificationSystem(), userPrompt: content,
       }, runtime.bridgePath!);
       signal.throwIfAborted();
+      toolAttempt.signal.throwIfAborted();
       return result.truncated ? undefined : result.finalText;
     } finally {
       await rm(cwd, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});

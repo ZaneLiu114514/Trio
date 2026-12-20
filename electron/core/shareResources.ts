@@ -1,90 +1,95 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { HubDatabase } from './db.ts';
-import { describePackage, importSkillPackage, skillPackages } from './skillPackage.ts';
-import type { NodeSkill, NodeSkillRef, PortableNodeBinding, WorkflowNode, WorkflowShareResources } from './workflowGraph.ts';
+import { describePackage, importSkillPackage } from './skillPackage.ts';
+import { nodeSkillCatalog } from './nodeAccess.ts';
+import type { McpServerConfig } from './types.ts';
+import { normalizeWorkflowNode, type NodeSkill, type PortableNodeBinding, type WorkflowNode,
+  type WorkflowShareResources } from './workflowGraph.ts';
 
-export function collectShareResources(db: HubDatabase, nodes: WorkflowNode[], catalog: NodeSkill[] = []): WorkflowShareResources {
-  const requested = [...new Set(nodes.flatMap(node => node.config.skillRefs?.map(ref => ref.id) ?? []))];
-  const local: NodeSkill[] = db.listNodeSkills().filter(skill=>requested.includes(skill.id)).map(skill=>({
-    ...skill, digest:createHash('sha256').update(skill.markdown).digest('hex'), source:'markdown',
-    files:[{path:'SKILL.md',text:skill.markdown}], entries:[], dependencies:[],
-  }));
-  const skills = [...local,...skillPackages(db),...catalog.filter(skill=>skill.source==='sop')]
-    .filter(skill=>requested.includes(skill.id));
-  for (const ref of nodes.flatMap(node=>node.config.skillRefs??[])) {
-    if (!skills.some(skill=>skill.id===ref.id&&skill.digest===ref.digest))
-      throw new Error('本机 Skill 已删除、撤销授权或改变。请在节点中重新选择。');
+export function collectShareResources(db: HubDatabase, nodes: WorkflowNode[], catalog?: NodeSkill[]): WorkflowShareResources {
+  const available = catalog ?? nodeSkillCatalog(db, db.getConfig().lastRepoPath);
+  const skills = new Map<string, NodeSkill>();
+  const configured = db.getConfig().mcpServers;
+  const ids = new Set<string>();
+  for (const input of nodes) {
+    const { config } = normalizeWorkflowNode(input);
+    for (const ref of config.skillRefs ?? []) {
+      const skill = available.find(item => item.id === ref.id && item.digest === ref.digest);
+      if (!skill) throw new Error('本机 Skill 已删除、撤销授权或改变。请在节点中重新选择。');
+      skills.set(skill.digest, skill);
+    }
+    if (config.mcpBindings) config.mcpBindings.forEach(rule => ids.add(rule.serverId));
+    else if (config.allowMcpTools) configured.filter(server => server.enabled).forEach(server => ids.add(server.id));
   }
-  const configured=db.getConfig().mcpServers;
-  const serverIds = new Set(nodes.flatMap(node =>
-    node.config.mcpBindings?.map(rule=>rule.serverId) ??
-    (node.config.allowMcpTools ? configured.filter(server=>server.enabled).map(server=>server.id) : [])));
-  const servers=configured.filter(server=>serverIds.has(server.id));
-  if (servers.length!==serverIds.size) throw new Error('节点的 MCP 服务已删除或未启用。');
-  return {skills,servers};
+  const servers = configured.filter(server => ids.has(server.id));
+  if (servers.length !== ids.size) throw new Error('节点的 MCP 服务已删除或标识重复。');
+  return { skills: [...skills.values()], servers };
+}
+
+export function verifyShareResources(resources: WorkflowShareResources) {
+  for (const skill of resources.skills) {
+    const pkg = describePackage(skill.files);
+    // Plain Markdown / approved SOP snapshots use the normalized text as their original version.
+    const textOnly = pkg.files.length === 1 && createHash('sha256').update(pkg.markdown).digest('hex') === skill.digest;
+    if (!textOnly && pkg.digest !== skill.digest) throw new Error('分享包中的 Skill 文件与版本摘要不符。');
+  }
+}
+
+function sameServer(a: McpServerConfig, b: McpServerConfig) {
+  if (a.transport !== b.transport || a.enabled !== b.enabled || !!a.setupRequired !== !!b.setupRequired ||
+      a.name !== b.name || Object.keys(a.env ?? {}).length || Object.keys(b.env ?? {}).length) return false;
+  return a.transport === 'http' ? a.url === b.url :
+    a.command === b.command && JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? []);
 }
 
 export function applySharedResources<T extends WorkflowNode | { nodes: WorkflowNode[] }>(
   db: HubDatabase, result: T, resources: WorkflowShareResources, bindings: PortableNodeBinding[]) {
-  const nodes=('nodes' in result?result.nodes:[result]) as WorkflowNode[];
-  const packages=resources.skills.map(skill=>{
-    const sourceDigest=skill.portableDigest??skill.digest;
-    if(!/^[a-f0-9]{64}$/.test(sourceDigest)||!skill.files?.length) throw new Error('分享包中的 Skill 文件不完整。');
-    const pkg=describePackage(skill.files);
-    return {sourceDigest,files:pkg.files,entries:pkg.entries};
-  });
-  const sourceDigests=new Set(packages.map(pkg=>pkg.sourceDigest));
-  if(sourceDigests.size!==packages.length) throw new Error('分享包包含重复的 Skill 版本。');
-  for(const binding of bindings) {
-    if(!nodes.some(node=>node.id===binding.nodeId)||!Array.isArray(binding.skillRefs)||!Array.isArray(binding.mcpBindings))
-      throw new Error('分享包中的节点授权无效。');
-    for(const ref of binding.skillRefs) {
-      const pkg=packages.find(item=>item.sourceDigest===ref.digest);
-      if(!pkg||ref.scripts?.some(file=>!pkg.entries.includes(file)))
-        throw new Error('分享包授权的 Skill 脚本不在附带文件中。');
+  verifyShareResources(resources);
+  const nodes: WorkflowNode[] = 'nodes' in result ? result.nodes : [result as WorkflowNode];
+  const current = db.getConfig().mcpServers;
+  const imported: McpServerConfig[] = [];
+  const serverMap = new Map<string, string>();
+  for (const item of resources.servers) {
+    const server = { ...item, enabled: item.enabled && !item.setupRequired };
+    const existing = [...current, ...imported].find(s => sameServer(s, server));
+    let id = existing?.id ?? item.id;
+    if (!existing) {
+      if ([...current, ...imported].some(s => s.id === id)) id = 'shared-' + randomUUID();
+      imported.push({ ...server, id });
     }
+    serverMap.set(item.id, id);
   }
-  const current=db.getConfig();
-  const serverMap=new Map<string,string>();
-  const imported: typeof current.mcpServers=[];
-  for(const value of resources.servers) {
-    const {setupRequired,...server}=value;
-    let id=server.id;
-    const same=(a: typeof server,b: typeof server)=>JSON.stringify({...a,id:''})===JSON.stringify({...b,id:''});
-    const old=current.mcpServers.find(item=>item.id===id);
-    if(old&&!same(old,server)) {
-      id=('shared-'+id).slice(0,150);
-      while(current.mcpServers.some(item=>item.id===id)||imported.some(item=>item.id===id))
-        id=('shared-'+randomUUID().replaceAll('-','')).slice(0,150);
-    }
-    const existing=current.mcpServers.find(item=>item.id===id)??imported.find(item=>item.id===id);
-    serverMap.set(server.id,id);
-    if(!existing) imported.push({...server,id,enabled:server.enabled&&!setupRequired,setupRequired:!!setupRequired});
-  }
-  const restored=new Map<string,{id:string;digest:string}>();
-  db.importResources(()=>{
-    for(const pkg of packages) {
-      const skill=importSkillPackage(db,pkg.files);
-      restored.set(pkg.sourceDigest,{id:skill.id,digest:skill.digest});
-    }
-    if(imported.length) db.saveConfig({mcpServers:[...current.mcpServers,...imported]});
-  });
-  const byNode=new Map(bindings.map(binding=>[binding.nodeId,binding]));
-  for(const node of nodes) {
-    const binding=byNode.get(node.id);
-    if(!binding) continue;
-    if(!Array.isArray(binding.skillRefs)||!Array.isArray(binding.mcpBindings)) throw new Error('分享包中的节点绑定无效。');
-    node.config.skillRefs=binding.skillRefs.map((ref:Pick<NodeSkillRef,'digest'|'scripts'>)=>{
-      const skill=restored.get(ref.digest);
-      if(!skill) throw new Error('Skill 资源映射缺失。');
-      return {...skill,scripts:ref.scripts};
+
+  const replacements = db.importResources(() => {
+    const restored = new Map(resources.skills.map(skill => [skill.digest, importSkillPackage(db, skill.files)]));
+    const changes = bindings.map(binding => {
+      const node = nodes.find(candidate => candidate.id === binding.nodeId);
+      if (!node) throw new Error('分享包中找不到对应的节点。');
+      const config = { ...node.config };
+      const seen = new Set<string>();
+      config.skillRefs = binding.skillRefs.flatMap(ref => {
+        const skill = restored.get(ref.digest);
+        if (!skill || ref.scripts?.some(file => !skill.entries?.includes(file)))
+          throw new Error('分享包授权的 Skill 脚本不在附带文件中。');
+        if (seen.has(skill.id)) throw new Error('分享包在同一节点重复绑定相同 Skill。');
+        seen.add(skill.id);
+        return [{ id: skill.id, digest: skill.digest, scripts: ref.scripts }];
+      });
+      delete config.allowMcpTools;
+      if (binding.mcpBindings.length) {
+        config.mcpBindings = binding.mcpBindings.map(rule => {
+          const serverId = serverMap.get(rule.serverId);
+          if (!serverId) throw new Error('MCP 服务映射缺失。');
+          return { ...rule, serverId };
+        });
+        delete config.rebindMcp;
+      }
+      if (config.skillRefs.length) delete config.rebindSkills;
+      return { node, config: normalizeWorkflowNode({ ...node, config }).config };
     });
-    const mcpBindings=binding.mcpBindings.map(rule=>({...rule,serverId:serverMap.get(rule.serverId)}));
-    if(mcpBindings.some(rule=>!rule.serverId)) throw new Error('MCP 服务映射缺失。');
-    if(mcpBindings.length) node.config.mcpBindings=mcpBindings as typeof node.config.mcpBindings;
-    else { delete node.config.mcpBindings; node.config.allowMcpTools=false; }
-    delete node.config.rebindSkills;
-    delete node.config.rebindMcp;
-  }
+    if (imported.length) db.saveConfig({ mcpServers: [...current, ...imported] });
+    return changes;
+  });
+  for (const { node, config } of replacements) node.config = config;
   return result;
 }

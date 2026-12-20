@@ -2,6 +2,7 @@ import { THINKING_LEVEL_PRESETS } from '../../electron/core/types.ts';
 import { CUSTOM_INPUTS, CUSTOM_INPUT_SOCKETS, EXECUTION_ROLES, WORKFLOW_NODES, WORKFLOW_PORTS, executionKind, getNodeSockets,
   type WorkflowNode, type WorkflowNodeConfig, type WorkflowPortType, type ExecutionRole, type CustomInput } from '../../electron/core/workflowGraph.ts';
 import type { ModelSpec } from '../types/ipc';
+import { NodeAccessPanel } from './NodeAccessPanel';
 
 const roleNames = { advisor: '顾问', coder: '编码', commander: '指挥', reviewer: '审计', planner: '规划', tool: '按需工具' };
 const focusOptions = [
@@ -9,7 +10,7 @@ const focusOptions = [
   ['engineering_security', '工程与安全'], ['custom', '自定义审计'],
 ] as const;
 
-export function NodeParameters({ node, models, change, rename }: { node: WorkflowNode; models: ModelSpec[];
+export function NodeParameters({ node, models, repoPath, change, rename }: { node: WorkflowNode; models: ModelSpec[]; repoPath: string;
   change: (patch: Partial<WorkflowNodeConfig>) => void; rename: (title: string) => void }) {
   const c = node.config;
   const kind = executionKind(node);
@@ -73,6 +74,8 @@ export function NodeParameters({ node, models, change, rename }: { node: Workflo
         {c.customModelOverride && <p>旧版模型名覆盖 · {c.customModelOverride}
           <button type="button" onClick={() => change({ customModelOverride: undefined })}>使用模型默认值</button></p>}
       </>}
+      {modelConfig && (!final || c.enableFinalAudit) &&
+        <NodeAccessPanel key={node.id + ':' + repoPath} config={c} repoPath={repoPath} change={change} />}
       {kind === 'reviewer' && <label className="wf-field">审计重点<select value={c.auditFocus}
         onChange={(e) => change({ auditFocus: e.target.value as WorkflowNodeConfig['auditFocus'] })}>
         {focusOptions.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>}
@@ -106,8 +109,6 @@ export function NodeParameters({ node, models, change, rename }: { node: Workflo
           onChange={(e) => change({ toolDescription: e.target.value })} /></label>}
       </>}
       <h3>沙箱与后置校验</h3>
-      {modelConfig && <label className="wf-check"><input type="checkbox" checked={c.allowMcpTools === true}
-        onChange={(e) => change({ allowMcpTools: e.target.checked })} />允许 MCP 工具</label>}
       {['coder', 'advisor', 'tool_agent', 'commander'].includes(kind) && <>
         {([['writable', '允许写入', kind !== 'advisor'], ['allowShellCommands', '允许模型执行终端命令', ['coder', 'commander'].includes(kind)],
           ['isolatedWorktree', '隔离 Git 工作树', false]] as const).map(([key, name, fallback]) =>

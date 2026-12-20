@@ -14,6 +14,7 @@ import type { AppPersistedConfig, HubDatabase } from './core/db.ts';
 import type { FailureAction, FailurePolicy } from './core/deliveryFailure.ts';
 import { BUILTIN_MODELS, ROLE_SLOT_META, TOPOLOGY_PRESETS } from './core/defaults.ts';
 import { mcpManager } from './core/mcpManager.ts';
+import { importNodeSkill } from './core/nodeAccess.ts';
 import type { ControlPlaneOrchestrator } from './core/orchestrator.ts';
 import type { QqInboundRemoteController } from './core/qqInboundPoller.ts';
 import { sendToPhoneOrChannel } from './core/qqBridge.ts';
@@ -470,6 +471,7 @@ export function registerIpcHandlers(params: {
     const config = db.getConfig();
     return [
       ...Object.values(config.credentials), config.lastRepoPath, config.notificationSettings.onebotAccessToken,
+      ...config.mcpServers.flatMap(server => [server.url, ...Object.values(server.env ?? {})]),
       config.notificationSettings.webhookUrl,
       ...config.customModels.flatMap((model) => [model.customApiKey, model.customBaseUrl]),
       ...Object.values(config.modelRoutes ?? {}).flatMap(routes =>
@@ -845,9 +847,16 @@ export function registerIpcHandlers(params: {
     },
   );
 
-  ipcMain.handle('hub:list-mcp-tools', async () => {
+  ipcMain.handle('hub:node-catalog', (_event, repoPath: string) => ({
+    skills: orchestrator.listNodeSkills(repoPath),
+    servers: db.getConfig().mcpServers.map(({ id, name, enabled }) => ({ id, name, enabled })),
+  }));
+  ipcMain.handle('hub:import-node-skill', (_event, markdown: string) => importNodeSkill(db, markdown));
+  ipcMain.handle('hub:delete-node-skill', (_event, id: string) => db.deleteNodeSkill(id));
+
+  ipcMain.handle('hub:list-mcp-tools', async (_event, serverId?: string) => {
     const servers = db.getConfig().mcpServers || [];
-    return mcpManager.listAllTools(servers);
+    return mcpManager.listAllTools(serverId === undefined ? servers : servers.filter(server => server.id === serverId));
   });
 
   ipcMain.handle('hub:export-pr-bundle', async (_event, runId: string) => {

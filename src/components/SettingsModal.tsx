@@ -280,6 +280,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const slug = name
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/_{2,}/g, '_')
+      .slice(0, 38)
       .replace(/^-+|-+$/g, '');
     const id = `${slug || 'mcp'}-${Date.now().toString(36).slice(-4)}`;
     const parsedArgs = newMcpArgs

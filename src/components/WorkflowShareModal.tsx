@@ -59,6 +59,7 @@ export function WorkflowShareModal(props: Props) {
           </div>
           <button title="关闭" autoFocus={sharing} onClick={onClose}><X size={17} /></button>
         </header>
+        {sharing && <p>分享会移除本机 Skill 绑定和 MCP 授权。接收方可以在节点中重新选择。</p>}
         {sharing ? (
           <div className="wf-modal-actions">
             <button disabled={busy} onClick={() => void act(async () => {

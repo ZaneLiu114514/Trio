@@ -187,8 +187,11 @@ const api = {
   testNotification: (
     overrideSettings?: Partial<NotificationSettings>,
   ): Promise<QqSendResult> => ipcRenderer.invoke('hub:test-notification', overrideSettings),
-  listMcpTools: (): Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }> =>
-    ipcRenderer.invoke('hub:list-mcp-tools'),
+  nodeCatalog: (repoPath: string) => ipcRenderer.invoke('hub:node-catalog', repoPath),
+  importNodeSkill: (markdown: string) => ipcRenderer.invoke('hub:import-node-skill', markdown),
+  deleteNodeSkill: (id: string) => ipcRenderer.invoke('hub:delete-node-skill', id),
+  listMcpTools: (serverId?: string): Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }> =>
+    ipcRenderer.invoke('hub:list-mcp-tools', serverId),
   exportPrBundle: (runId: string): Promise<PrBundleResult> =>
     ipcRenderer.invoke('hub:export-pr-bundle', runId),
 

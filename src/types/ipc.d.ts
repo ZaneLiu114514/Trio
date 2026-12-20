@@ -50,7 +50,7 @@ import type { QqInboundProbeResult, QqInboundSnapshot, QqRelaunchResult, RemoteC
 import type { QqSendResult } from '../../electron/core/qqBridge';
 import type { CliToolStatus } from '../../electron/ipc';
 import type { ChannelId, ModelProbe, ChannelTestResult } from '../../electron/core/channelTests';
-import type { WorkflowGraph, WorkflowNode, WorkflowShareMeta } from '../../electron/core/workflowGraph';
+import type { NodeSkill, WorkflowGraph, WorkflowNode, WorkflowShareMeta } from '../../electron/core/workflowGraph';
 
 export type {
   AppPersistedConfig,
@@ -261,7 +261,10 @@ export interface AiHubApi {
     title?: string;
   }) => Promise<QqSendResult>;
   testNotification: (overrideSettings?: Partial<NotificationSettings>) => Promise<QqSendResult>;
-  listMcpTools: () => Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }>;
+  nodeCatalog: (repoPath: string) => Promise<{ skills: NodeSkill[]; servers: Pick<McpServerConfig, 'id' | 'name' | 'enabled'>[] }>;
+  importNodeSkill: (markdown: string) => Promise<NodeSkill>;
+  deleteNodeSkill: (id: string) => Promise<void>;
+  listMcpTools: (serverId?: string) => Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }>;
   exportPrBundle: (runId: string) => Promise<PrBundleResult>;
 
   onRunUpdated: (cb: (run: TaskRun) => void) => () => void;

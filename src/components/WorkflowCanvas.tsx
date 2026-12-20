@@ -4,6 +4,7 @@ import {
   Minus, Plus, RotateCcw, Save, Search, Share2, SlidersHorizontal, Trash2, X, Zap,
 } from 'lucide-react';
 import { NodeParameters } from './WorkflowNodeParameters';
+import { nodeAccessLabel } from './NodeAccessPanel';
 import { WorkflowShareModal } from './WorkflowShareModal';
 import { canLearnWorkflowSop } from '../../electron/core/workflowCatalog.ts';
 import {
@@ -510,6 +511,7 @@ export function WorkflowCanvas(props: Props) {
               </div>
               {node.config.subtitle && <div className="wf-node-subtitle truncate" title={node.config.subtitle}>{node.config.subtitle}</div>}
               <div className="wf-node-summary" title={summary}>{summary}</div>
+              {nodeAccessLabel(node.config) && <div className="wf-node-access-summary">{nodeAccessLabel(node.config)}</div>}
               {(current || node.bypassed || executionKind(node) === 'tool_agent') && <footer className={`wf-node-footer ${current?.status ?? ''}`}>
                 <span>{statusText(node, current)}</span>
                 {current?.summary && <span className="wf-node-preview" title={current.summary}>{current.summary}</span>}
@@ -621,6 +623,7 @@ export function WorkflowCanvas(props: Props) {
       {selectedNode && run && <aside className="wf-details">
         <header><strong>{selectedNode.title}</strong><button title="关闭节点详情" onClick={() => setSelection(undefined)}><X size={15} /></button></header>
         <p>{statusText(selectedNode, nodeState) || '会话阶段快照'}</p>
+        {nodeAccessLabel(selectedNode.config) && <p>{nodeAccessLabel(selectedNode.config)}</p>}
         {run.workflowRuntime?.replay?.reused.includes(selectedNode.id) && <p>本次复用已保存的节点结果，未重新调用。</p>}
         {cache && replayTargets && <div className="mb-3 space-y-2" data-replay-preview>
           <p>在 {cache.sha.slice(0, 8)} 上增量执行，保留已有改动。复用 {Object.keys(cache.outputs).length - replayTargets.length} 个节点，重新验收后手动合并。</p>
@@ -649,7 +652,7 @@ export function WorkflowCanvas(props: Props) {
           <button type="button" title="关闭节点参数" data-close-node-editor onClick={() => setEditorNodeId(undefined)}><X size={17} /></button>
         </header>
         <div className="wf-editor-scroll">
-          <NodeParameters node={editorNode} models={models} rename={(title) => patchNode(editorNode.id, { title })}
+          <NodeParameters node={editorNode} models={models} repoPath={props.repoPath} rename={(title) => patchNode(editorNode.id, { title })}
             change={(patch) => patchNodeConfig(editorNode, patch)} />
         </div>
         <footer>

@@ -429,3 +429,60 @@ test('a model can call an approved script without having MCP, shell or write acc
   assert.match(JSON.stringify(models[1]),/script-result-only/);
   assert.match(JSON.stringify(models[1]),/未获准/);
 });
+
+test('imported MCP stays out of unrelated global grants, even when the shared node requested all services', async t => {
+  const { db, servers, calls, opts, state, models } = await loopback(t);
+  const source = local(t).db;
+  source.saveConfig({ mcpServers:[servers[0], { ...servers[1], enabled:false }] });
+  const node = graphWith([]).nodes[1];
+  delete node.config.mcpBindings;
+  node.config.allowMcpTools = true;
+  const portable = exportShareableNode(node,{includeResources:true},[],collectShareResources(source,[node]));
+  db.saveConfig({mcpServers:[servers[2]]});
+  const shared = importShareableNode(portable.shareCode);
+  applySharedResources(db,shared.node,shared.resources!,shared.bindings!);
+  assert.deepEqual(shared.node.config.mcpBindings,[{serverId:'catalog'}]);
+  assert.equal(db.getConfig().mcpServers.find(s=>s.id==='catalog')?.nodeOnly,true);
+  await invokeRoleAgent({...opts,mcpBindings:undefined});
+  assert.doesNotMatch(JSON.stringify(models[0].tools),/mcp__catalog/);
+  assert.ok(calls.every(([url])=>url==='/mcp/extra'));
+  state.request=['mcp__catalog__lookup'];
+  await invokeRoleAgent({...opts,mcpBindings:shared.node.config.mcpBindings});
+  assert.match(JSON.stringify(models.at(-1)),/received-test-result/);
+  assert.doesNotMatch(JSON.stringify(models.at(-1).tools),/mcp__extra/);
+});
+
+for (const mode of ['cli', 'sdk'] as const) {
+  test(mode + ' can invoke an approved script then a scoped MCP on the same route', async t => {
+    const { db, dir, opts, calls, models } = await loopback(t);
+    const pkg = importSkillPackage(db, [{ path:'SKILL.md',text:'# Tool sequence' },
+      { path:'scripts/check.cjs',text:'console.log("reply-"+process.argv[2])' }]);
+    const fixture = path.join(dir, 'local-driver.cjs');
+    writeFileSync(fixture, [
+      "const data=JSON.parse(require('node:fs').readFileSync(0,'utf8'));",
+      "const prompt=data.message?.content ?? data.system_instructions+data.prompt;",
+      "if (!prompt.includes('trio_skill_1') || !prompt.includes('mcp__catalog__lookup')) process.exit(3);",
+      "const response=prompt.includes('received-test-result')?'finished':JSON.stringify({trioTool:prompt.includes('reply-from-script')?",
+      "{name:'mcp__catalog__lookup',arguments:{}}:{name:'trio_skill_1',arguments:{args:['from-script']}}});",
+      "console.log(JSON.stringify(data.message ? {event:'result',result:{status:'SUCCESS',response}} : {type:'done',final_text:response}));",
+    ].join('\n'));
+    db.saveConfig({ modelRoutes:{ neon:[{kind:'cli'}] }, credentials:{...db.getConfig().credentials,
+      antigravityMode:mode, pythonPath:process.execPath, agyCliPath:process.execPath} });
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess,'spawn',(bin:string,args:string[],options:SpawnOptionsWithoutStdio) => {
+      if (bin === 'node') return spawn(process.execPath,args,options);
+      assert.equal(bin,process.execPath);
+      return spawn(bin,[fixture],options);
+    });
+    syncBuiltinESMExports();
+    t.after(()=>{t.mock.restoreAll();syncBuiltinESMExports();});
+    let rounds = 0;
+    const result = await invokeRoleAgent({...opts, agyBridgeScriptPath:fixture, onBeforeInvoke:()=>{ rounds++; },
+      nodeSkills:{repoPath:dir,refs:[{...ref(pkg),scripts:pkg.entries}]}});
+    assert.equal(result.finalText,'finished');
+    assert.equal(result.toolTurns,2);
+    assert.equal(rounds,3);
+    assert.equal(calls.filter(([,method])=>method==='tools/call').length,1);
+    assert.equal(models.length,0);
+  });
+}

@@ -275,7 +275,7 @@ export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
   pushRemoteReplyToQq: false,
   remotePollIntervalSec: 8,
   onebotReversePort: 38910,
-  enabled: process.platform === 'win32',
+  enabled: false,
   channel: process.platform === 'win32' ? 'qq_desktop' : 'webhook',
   qqTargetName: '我的手机',
   qqSendKey: 'enter',

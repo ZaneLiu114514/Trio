@@ -3,10 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { HubDatabase } from '../electron/core/db.ts';
 import { DEFAULT_CREDENTIALS } from '../electron/core/defaults.ts';
 import { runCodexCliDriver } from '../electron/core/drivers/codexCliDriver.ts';
 import { runShellVerification } from '../electron/core/gitWorktree.ts';
 import { shellCommand } from '../electron/core/platform.ts';
+
+test('新安装不推送，保存其他设置不会改变用户的通知选择', () => {
+  const db = new HubDatabase(':memory:');
+  try {
+    const settings = db.getConfig().notificationSettings;
+    assert.equal(settings.enabled, false);
+    assert.equal(settings.enableTwoWayRemote, false);
+    db.saveConfig({ notificationSettings: { ...settings, enabled: true } });
+    db.saveConfig({ minimizeToTray: false });
+    assert.equal(db.getConfig().notificationSettings.enabled, true);
+  } finally {
+    db.close();
+  }
+});
 
 test('select the host shell without expanding the command or the working directory', () => {
   const input = 'echo "hello world"';

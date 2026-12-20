@@ -19,11 +19,17 @@ export type ExecutionRole = typeof EXECUTION_ROLES[number];
 export const CUSTOM_INPUTS = ['task', 'plan', 'directive', 'workspace', 'verify_log', 'verdicts', 'tools'] as const;
 export type CustomInput = typeof CUSTOM_INPUTS[number];
 
-export interface NodeSkillRef { id: string; digest: string }
+export interface SkillFile { path: string; text: string }
+export interface NodeSkillRef { id: string; digest: string; scripts?: string[] }
 export interface NodeSkill extends NodeSkillRef {
   name: string;
   markdown: string;
-  source: 'markdown' | 'sop';
+  source: 'markdown' | 'sop' | 'directory';
+  files?: SkillFile[];
+  entries?: string[];
+  dependencies?: string[];
+  installed?: boolean;
+  portableDigest?: string;
 }
 // No tools field grants the whole server. An empty array grants nothing.
 export interface NodeMcpBinding { serverId: string; tools?: string[] }
@@ -173,7 +179,7 @@ export interface WorkflowNodeRunState {
 }
 
 export interface TrioWorkflowSharePackage {
-  format: 'trio.workflow.v1';
+  format: 'trio.workflow.v1' | 'trio.workflow.v2';
   name: string;
   description: string;
   author?: string;
@@ -181,9 +187,22 @@ export interface TrioWorkflowSharePackage {
   nodeCount: number;
   edgeCount: number;
   graph: WorkflowGraph;
+  resources?: WorkflowShareResources;
+  bindings?: PortableNodeBinding[];
 }
 
-export interface WorkflowShareMeta { name?: string; description?: string; author?: string; saveToFile?: boolean }
+export interface WorkflowShareResources {
+  skills: NodeSkill[];
+  servers: import('./types.ts').McpServerConfig[];
+}
+export interface PortableNodeBinding {
+  nodeId: string;
+  skillRefs: Pick<NodeSkillRef,'digest'|'scripts'>[];
+  mcpBindings: NodeMcpBinding[];
+}
+export interface WorkflowShareMeta {
+  name?: string; description?: string; author?: string; saveToFile?: boolean; includeResources?: boolean; repoPath?: string;
+}
 
 const MAX_NODES = 256;
 const MAX_EDGES = 2048;
@@ -229,11 +248,15 @@ function normalizeNodeAccess(source: Record<string, unknown>): WorkflowNodeConfi
     if (!Array.isArray(refs) || refs.length > 16) throw new Error('单个节点最多绑定 16 个 Skill。');
     const ids = new Set<string>();
     fields.skillRefs = refs.map(ref => {
-      const { id, digest } = object(ref);
+      const { id, digest, scripts } = object(ref);
       if (typeof id !== 'string' || !/^[\w.:-]{1,200}$/.test(id) || ids.has(id)
         || typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('节点 Skill 引用无效或重复。');
       ids.add(id);
-      return { id, digest };
+      if (scripts === undefined) return { id, digest };
+      if (!Array.isArray(scripts) || scripts.length > 64 || scripts.some(file =>
+        typeof file !== 'string' || !file.startsWith('scripts/') || file.length > 180 || file.includes('..') || /[\\\x00-\x1f]/.test(file)))
+        throw new Error('节点 Skill 脚本列表无效。');
+      return { id, digest, scripts: [...new Set<string>(scripts)] };
     });
   }
   if (source.mcpBindings !== undefined) {
@@ -463,10 +486,116 @@ function redactNode(node: WorkflowNode, clean: (text: string) => string) {
   }
 }
 
+function portableBindings(nodes: WorkflowNode[], resources: WorkflowShareResources): PortableNodeBinding[] {
+  return nodes.filter(node => node.config.skillRefs?.length ||
+    node.config.mcpBindings?.length || node.config.allowMcpTools).map(node => {
+    const refs = node.config.skillRefs ?? [];
+    for (const ref of refs) if (!resources.skills.some(skill => skill.digest === ref.digest))
+      throw new Error('无法在分享包中找到节点引用的 Skill：' + ref.id);
+    const mcp = node.config.mcpBindings ?? (node.config.allowMcpTools
+      ? resources.servers.filter(server => server.enabled).map(server => ({ serverId: server.id })) : []);
+    if (mcp.some(rule => !resources.servers.some(server => server.id === rule.serverId)))
+      throw new Error('无法在分享包中找到节点授权的 MCP 服务。');
+    return { nodeId: node.id, skillRefs: refs.map(ref => structuredClone(ref)),
+      mcpBindings: mcp.map(rule => structuredClone(rule)) };
+  });
+}
+
+function cleanResources(input: WorkflowShareResources, clean: (text: string) => string): WorkflowShareResources {
+  if (!input || !Array.isArray(input.skills) || input.skills.length > 64 ||
+      !Array.isArray(input.servers) || input.servers.length > 64)
+    throw new Error('分享资源无效。');
+  let total = 0;
+  const sourceDigests = new Set<string>();
+  const skills = input.skills.map(skill => {
+    if (!skill || typeof skill !== 'object' || typeof skill.digest !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(skill.digest) || typeof skill.name !== 'string' ||
+        !['markdown', 'directory', 'sop'].includes(skill.source)) throw new Error('Skill 分享资源无效。');
+    const sourceDigest = skill.portableDigest ?? skill.digest;
+    if (typeof sourceDigest !== 'string' || !/^[a-f0-9]{64}$/.test(sourceDigest) || sourceDigests.has(sourceDigest))
+      throw new Error('Skill 分享内容含重复或无效的版本摘要。');
+    sourceDigests.add(sourceDigest);
+    const sourceFiles = skill.files ?? [{ path: 'SKILL.md', text: skill.markdown }];
+    if (!Array.isArray(sourceFiles) || !sourceFiles.length || sourceFiles.length > 100)
+      throw new Error('Skill 文件列表无效。');
+    const paths = new Set<string>();
+    let skillTotal = 0;
+    const files = sourceFiles.map(file => {
+      if (!file || typeof file.path !== 'string' || typeof file.text !== 'string' ||
+          !/^(?:SKILL\.md|package(?:-lock)?\.json|requirements\.txt|(?:scripts|references|assets|templates)\/.+\.(?:py|js|mjs|cjs|ps1|sh|txt|md|json|ya?ml|csv|tsv|toml|css|html|svg|j2))$/i.test(file.path) ||
+          (/(?:^|\/)(?:package(?:-lock)?\.json|requirements\.txt)$/i.test(file.path) &&
+            !/^(?:scripts\/)?(?:package(?:-lock)?\.json|requirements\.txt)$/i.test(file.path)) ||
+          file.path.split('/').some(part => !part || part === '.' || part === '..' || part.startsWith('.') ||
+            /[\\:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(part)) ||
+          paths.has(file.path.normalize().toLowerCase()))
+        throw new Error('Skill 文件路径无效。');
+      paths.add(file.path.normalize().toLowerCase());
+      const size = new TextEncoder().encode(file.text).length;
+      skillTotal += size;
+      total += size;
+      if (skillTotal > 1_500_000 || total > 2_500_000)
+        throw new Error('分享包内 Skill 文件超过大小限制。');
+      return { path: file.path, text: clean(file.text) };
+    });
+    const markdown = files.find(file => file.path === 'SKILL.md')?.text;
+    if (!markdown?.trim()) throw new Error('Skill 分享内容缺少 SKILL.md。');
+    const entries = files.map(file => file.path).filter(file => /^scripts\/.+\.(?:py|js|mjs|cjs|ps1|sh)$/i.test(file));
+    const dependencies = files.map(file => file.path).filter(file => /^(?:scripts\/)?(?:requirements\.txt|package(?:-lock)?\.json)$/.test(file));
+    return { id: 'portable-' + sourceDigest.slice(0, 24), source: 'directory' as const, portableDigest: sourceDigest,
+      name: clean(skill.name), markdown, digest: skill.digest, files, entries, dependencies, installed: false };
+  });
+  if (input.servers.some(server => !server || typeof server !== 'object' || typeof server.id !== 'string'))
+    throw new Error('MCP 服务配置无效。');
+  const serverIds = new Set(input.servers.map(server => server.id));
+  if (serverIds.size !== input.servers.length || [...serverIds].some(id => !/^[\w-]{1,160}$/.test(id) || id.includes('__')))
+    throw new Error('MCP 服务数量或标识无效。');
+  const servers = input.servers.map(server => {
+    if (!server || typeof server !== 'object' || typeof server.id !== 'string' || typeof server.name !== 'string' ||
+        typeof server.enabled !== 'boolean' || typeof server.transport !== 'string' ||
+        (server.command !== undefined && typeof server.command !== 'string') ||
+        (server.url !== undefined && typeof server.url !== 'string') ||
+        (server.args !== undefined && (!Array.isArray(server.args) || server.args.length > 64 ||
+          server.args.some(arg => typeof arg !== 'string' || arg.length > 1024))) ||
+        (server.env !== undefined && (!server.env || typeof server.env !== 'object' || Array.isArray(server.env))))
+      throw new Error('MCP 服务配置无效。');
+    if (!server.name || server.name.length > 128) throw new Error('MCP 服务名称无效。');
+    const env: Record<string,string> = {};
+    for (const [key,value] of Object.entries(server.env ?? {})) {
+      if (!/^[\w.-]{1,120}$/.test(key) || ['__proto__','prototype','constructor'].includes(key) ||
+          typeof value !== 'string' || value.length > 8000) continue;
+      if (!/(?:secret|token|password|passwd|api.?key|auth|credential|private.?key|client.?secret)/i.test(key))
+        env[key] = clean(value);
+    }
+    let url = '';
+    let setupRequired = !!server.setupRequired || Object.keys(env).length !== Object.keys(server.env ?? {}).length;
+    if (server.transport === 'http') {
+      try {
+        const parsed = new URL(server.url ?? '');
+        const local = ['127.0.0.1','localhost','::1'].includes(parsed.hostname);
+        if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+            (parsed.protocol === 'http:' && !local)) throw new Error('unsupported');
+        setupRequired ||= [...parsed.searchParams.keys()].length > 0;
+        url = parsed.origin + parsed.pathname;
+      } catch { throw new Error('分享中的 MCP HTTP 服务地址无效或包含敏感信息。'); }
+    } else if (server.transport === 'stdio') {
+      setupRequired ||= /[\\/]|\s/.test(server.command ?? '');
+    } else throw new Error('MCP 服务传输协议无效。');
+    const command = server.transport === 'stdio' ? (server.command ?? '').split(/[\\/]/).at(-1) ?? '' : '';
+    const args = (server.args ?? []).filter(arg => !/(?:api.?key|token|password|secret|authorization)/i.test(arg))
+      .map(arg => clean(arg)).filter(arg => arg.length <= 1024);
+    if (args.length !== (server.args ?? []).length || args.some((arg, index) => arg !== server.args?.[index])) setupRequired = true;
+    return { ...server, name: clean(server.name), command: clean(command), url: clean(url), setupRequired,
+      args, env };
+  });
+  return { skills, servers };
+}
+
 export function exportShareableWorkflow(value: WorkflowGraph, meta: WorkflowShareMeta = {},
-  sensitiveValues: string[] = []): { json: string; shareCode: string } {
+  sensitiveValues: string[] = [], resources?: WorkflowShareResources): { json: string; shareCode: string } {
   const clean = shareRedactor(sensitiveValues);
   const graph = normalizeWorkflowGraph(value);
+  if (meta.includeResources && !resources) throw new Error('无法读取工作流引用的 Skill 和 MCP 服务。');
+  const portable = meta.includeResources ? portableBindings(graph.nodes, resources!) : undefined;
   graph.nodes.forEach((node) => redactNode(node, clean));
   // IDs are data too. Remap any identifier that contains a known sensitive value.
   const remap = (id: string, replacement: string) => clean(id) === id ? id : replacement;
@@ -481,13 +610,15 @@ export function exportShareableWorkflow(value: WorkflowGraph, meta: WorkflowShar
   const edgeIds = new Set(graph.edges.map((edge) => edge.id));
   graph.id = remap(graph.id, 'shared-workflow');
   for (const node of graph.nodes) node.id = nodeIds.get(node.id)!;
+  const portableShared = portable?.map(binding => ({ ...binding, nodeId: nodeIds.get(binding.nodeId) ?? binding.nodeId }));
   graph.edges = graph.edges.map((edge, i) => ({ ...edge, id: remap(edge.id, nextId('edge', i, edgeIds)),
     source: nodeIds.get(edge.source)!, target: nodeIds.get(edge.target)! }));
   graph.name = clean(safeString(meta.name, 160)?.trim() || graph.name);
   graph.description = clean(safeString(meta.description, 2000) ?? graph.description ?? '');
-  const bundle: TrioWorkflowSharePackage = { format: 'trio.workflow.v1', name: graph.name,
+  const bundle: TrioWorkflowSharePackage = { format: meta.includeResources ? 'trio.workflow.v2' : 'trio.workflow.v1', name: graph.name,
     description: graph.description, author: meta.author ? clean(safeString(meta.author, 160) ?? '') : undefined,
-    exportedAt: new Date().toISOString(), nodeCount: graph.nodes.length, edgeCount: graph.edges.length, graph };
+    exportedAt: new Date().toISOString(), nodeCount: graph.nodes.length, edgeCount: graph.edges.length, graph,
+    ...(meta.includeResources ? { resources: cleanResources(resources!, clean), bindings: portableShared } : {}) };
   return encodeBundle(bundle, 'TRIO1:');
 }
 
@@ -512,7 +643,7 @@ function decodeBundle(raw: string, prefix: string) {
     if (value.startsWith(prefix)) {
       const encoded = value.slice(prefix.length);
       if (!/^[\w-]+$/.test(encoded)) throw new Error('invalid base64url');
-      const decoded = atob(encoded.replaceAll('-', '+').replaceAll('_', '/'));
+      const decoded = atob(encoded.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - encoded.length % 4) % 4));
       value = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(decoded, (ch) => ch.charCodeAt(0)));
     }
     bundle = object(JSON.parse(value));
@@ -523,17 +654,24 @@ function decodeBundle(raw: string, prefix: string) {
 }
 
 export interface TrioNodeSharePackage {
-  format: 'trio.node.v1'; name: string; description: string; author?: string; exportedAt: string; node: WorkflowNode;
+  format: 'trio.node.v1' | 'trio.node.v2'; name: string; description: string; author?: string; exportedAt: string;
+  node: WorkflowNode; resources?: WorkflowShareResources; bindings?: PortableNodeBinding[];
 }
 
-export function exportShareableNode(node: WorkflowNode, meta: WorkflowShareMeta = {}, sensitiveValues: string[] = []) {
+export function exportShareableNode(node: WorkflowNode, meta: WorkflowShareMeta = {}, sensitiveValues: string[] = [],
+  resources?: WorkflowShareResources) {
   const clean = shareRedactor(sensitiveValues);
   const shared = normalizeWorkflowNode(node);
+  if (meta.includeResources && !resources) throw new Error('无法读取此节点引用的 Skill 和 MCP 服务。');
+  const portable = meta.includeResources ? portableBindings([shared], resources!) : undefined;
   redactNode(shared, clean);
+  const portableShared = portable?.map(binding => ({ ...binding, nodeId: clean(shared.id) !== shared.id ? 'shared-node' : binding.nodeId }));
   if (clean(shared.id) !== shared.id) shared.id = 'shared-node';
-  return encodeBundle({ format: 'trio.node.v1', name: clean(safeString(meta.name, 160)?.trim() || shared.title),
+  return encodeBundle({ format: meta.includeResources ? 'trio.node.v2' : 'trio.node.v1',
+    name: clean(safeString(meta.name, 160)?.trim() || shared.title),
     description: clean(safeString(meta.description, 2000) ?? ''), author: meta.author && clean(safeString(meta.author, 160) ?? ''),
-    exportedAt: new Date().toISOString(), node: shared }, 'TRIONODE1:');
+    exportedAt: new Date().toISOString(), node: shared,
+    ...(meta.includeResources ? { resources: cleanResources(resources!, clean), bindings: portableShared } : {}) }, 'TRIONODE1:');
 }
 
 function flagExternalCommands(node: WorkflowNode, warnings: string[]) {
@@ -555,22 +693,54 @@ function flagExternalCommands(node: WorkflowNode, warnings: string[]) {
   }
 }
 
+function readPortable(bundle: Record<string, unknown>, nodes: WorkflowNode[]) {
+  if (bundle.resources === undefined && bundle.bindings === undefined) return {};
+  const resources = cleanResources(object(bundle.resources) as unknown as WorkflowShareResources, value => value);
+  if (!Array.isArray(bundle.bindings) || bundle.bindings.length > nodes.length)
+    throw new Error('分享包的节点授权无效。');
+  const ids = new Set<string>();
+  const bindings = bundle.bindings.map(value => {
+    const input = object(value);
+    const nodeId = typeof input.nodeId === 'string' ? input.nodeId : '';
+    const node = nodes.find(item => item.id === nodeId);
+    if (!node || ids.has(nodeId) || !Array.isArray(input.skillRefs) ||
+        input.skillRefs.length > 16 || !Array.isArray(input.mcpBindings))
+      throw new Error('分享包的节点授权无效。');
+    ids.add(nodeId);
+    const skillRefs=(input.skillRefs as unknown[]).map(value=> {
+      const ref=object(value);
+      const skill=resources.skills.find(item=>(item.portableDigest??item.digest)===ref.digest);
+      if(!skill||typeof ref.digest!=='string'||(ref.scripts!==undefined&&(!Array.isArray(ref.scripts)||
+         ref.scripts.length>64||ref.scripts.some(file=>typeof file!=='string'||!/^scripts\/.+\.(?:py|js|mjs|cjs|ps1|sh)$/i.test(file)||
+           file.includes('..')||file.includes('\\'))))) throw new Error('分享包的 Skill 脚本授权无效。');
+      return {digest:ref.digest,scripts:Array.isArray(ref.scripts)?[...ref.scripts as string[]]:undefined};
+    });
+    const mcpBindings = normalizeNodeAccess({mcpBindings:input.mcpBindings}).mcpBindings ?? [];
+    if (mcpBindings.some(rule => !resources.servers.some(server => server.id === rule.serverId)))
+      throw new Error('分享包的节点授权引用缺失的 MCP 服务。');
+    return { nodeId, skillRefs, mcpBindings };
+  });
+  return { resources, bindings };
+}
+
 export function importShareableNode(raw: string) {
   const bundle = decodeBundle(raw, 'TRIONODE1:');
-  if (bundle.format !== 'trio.node.v1') throw new Error('不支持的 Trio 节点格式。');
+  if (bundle.format !== 'trio.node.v1' && bundle.format !== 'trio.node.v2') throw new Error('不支持的 Trio 节点格式。');
   const node = normalizeWorkflowNode(bundle.node);
   const warnings: string[] = [];
   flagExternalCommands(node, warnings);
-  return { node, warnings };
+  if (bundle.resources) warnings.push('分享码包含 Skill 文件与 MCP 服务配置。勾选信任选项后才会恢复授权。');
+  return { node, warnings, ...readPortable(bundle, [node]) };
 }
 
 export function importShareableWorkflow(raw: string) {
   const bundle = decodeBundle(raw, 'TRIO1:');
-  if (bundle.format !== 'trio.workflow.v1') throw new Error('不支持的 Trio 工作流格式。');
+  if (bundle.format !== 'trio.workflow.v1' && bundle.format !== 'trio.workflow.v2') throw new Error('不支持的 Trio 工作流格式。');
   const graph = normalizeWorkflowGraph(bundle.graph);
   const warnings: string[] = [];
   graph.nodes.forEach((node) => flagExternalCommands(node, warnings));
-  return { graph, warnings };
+  if (bundle.resources) warnings.push('分享包包含 Skill 文件与 MCP 服务配置。勾选信任选项后才会恢复授权。');
+  return { graph, warnings, ...readPortable(bundle, graph.nodes) };
 }
 
 type TemplateLink = [source: string, port: string, target: string, input?: string];

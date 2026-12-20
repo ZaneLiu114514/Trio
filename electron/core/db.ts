@@ -114,8 +114,10 @@ function normalizeRoleBindings(
 
 export class HubDatabase {
   private db: DatabaseSync;
+  readonly skillRoot: string;
 
   constructor(dbFilePath: string) {
+    this.skillRoot = path.resolve(path.dirname(dbFilePath), 'skill-runtimes');
     fs.mkdirSync(path.dirname(dbFilePath), { recursive: true });
     this.db = new DatabaseSync(dbFilePath);
     this.db.exec('PRAGMA journal_mode = WAL;');
@@ -134,6 +136,12 @@ export class HubDatabase {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         markdown TEXT NOT NULL UNIQUE
+      );
+
+      CREATE TABLE IF NOT EXISTS skill_packages (
+        id TEXT PRIMARY KEY,
+        digest TEXT NOT NULL UNIQUE,
+        payload TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS task_runs (
@@ -499,7 +507,32 @@ export class HubDatabase {
     return id;
   }
 
+  addSkillPackage(digest: string, payload: string) {
+    const id = 'pkg-' + crypto.randomUUID();
+    this.db.prepare('INSERT OR IGNORE INTO skill_packages (id,digest,payload) VALUES (?,?,?)').run(id,digest,payload);
+    return String(this.db.prepare('SELECT id FROM skill_packages WHERE digest=?').get(digest)!.id);
+  }
+
+  skillPackages(id?: string) {
+    const rows = id === undefined ? this.db.prepare('SELECT * FROM skill_packages ORDER BY rowid DESC').all()
+      : this.db.prepare('SELECT * FROM skill_packages WHERE id=?').all(id);
+    return rows as { id: string; digest: string; payload: string }[];
+  }
+
+  importResources<T>(operation: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = operation();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   deleteNodeSkill(id: string) {
+    this.db.prepare('DELETE FROM skill_packages WHERE id = ?').run(id);
     this.db.prepare('DELETE FROM node_skills WHERE id = ?').run(id);
   }
 

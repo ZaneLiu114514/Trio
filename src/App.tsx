@@ -870,7 +870,7 @@ export const App: React.FC = () => {
         onShare={(graph) => { setShowLibrary(false); setWorkflowModal({ mode: 'share', graph }); }}
         onImport={() => { setShowLibrary(false); workflowSwitch.onImport(); }} />}
       {workflowModal && <WorkflowShareModal mode={workflowModal.mode} graph={workflowModal.graph}
-        onClose={() => setWorkflowModal(undefined)} onImport={importWorkflow} />}
+        repoPath={draftRepoPath} onClose={() => setWorkflowModal(undefined)} onImport={importWorkflow} />}
 
       {sopDraft && <SopCaptureModal draft={sopDraft.draft} enabled={config?.defaultSwitches.enableAutoSopRouting !== false}
         canPrefill={!draftInstruction.trim() && !draftPinnedFiles.length && !draftAttachments.length && !acceptance.command && !acceptance.criteria}

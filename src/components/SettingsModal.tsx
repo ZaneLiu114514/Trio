@@ -1294,6 +1294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           role="switch"
                           aria-checked={srv.enabled}
                           onClick={() => toggleMcpServer(srv.id)}
+                          disabled={!!srv.setupRequired}
                           className={`relative w-7 h-4 rounded-full transition-colors shrink-0 ${
                             srv.enabled ? 'bg-zinc-200' : 'bg-white/[0.12]'
                           }`}
@@ -1318,7 +1319,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono-code text-zinc-400 uppercase">
                               {srv.transport}
                             </span>
+                            {srv.setupRequired && <span className="text-[10px] text-amber-300">需重新配置</span>}
                           </div>
+                          {srv.setupRequired && <div className="text-[10px] text-amber-200">
+                            导入时已移除认证信息或本机路径。请删除后重新添加可信配置。
+                          </div>}
                           <div className="text-[11px] font-mono-code text-zinc-500 truncate">
                             {srv.transport === 'stdio'
                               ? `${srv.command || ''} ${(srv.args || []).join(' ')}`.trim()

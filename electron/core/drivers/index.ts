@@ -10,6 +10,7 @@ import type { NodeMcpBinding, NodeSkillRef } from '../workflowGraph.ts';
 import { normalizeModelBinding } from '../modelAliases.ts';
 import { runAntigravityBridgeDriver } from './agyBridgeDriver.ts';
 import { runToolBridge } from './nodeTools.ts';
+import { nodeScriptTools } from '../skillRuntime.ts';
 import { runApiHarnessDriver } from './apiHarnessDriver.ts';
 import {
   runCodexCliDriver,
@@ -152,6 +153,8 @@ async function dispatchSingleBinding(
     onThought: opts.onThought,
     onToolCall: opts.onToolCall,
     onDelta: opts.onDelta,
+    skillTools: binding.channel !== 'dry_run_sim' && opts.nodeSkills?.refs
+      ? nodeScriptTools(opts.db, opts.nodeSkills.refs, opts.signal) : undefined,
   };
 
   if (binding.channel === 'dry_run_sim') {

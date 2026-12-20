@@ -24,6 +24,7 @@ interface View extends Point { zoom: number }
 interface WireStart { node: WorkflowNode; port: WorkflowSocket }
 interface Wire extends WireStart { point: Point; snap?: Point }
 interface Menu { at: Point; world: Point; source?: WireStart }
+type ShareImport = { mode: 'import-node' | 'import-workflow'; raw: string; at: Point };
 interface Drag {
   kind: 'pan' | 'node' | 'wire';
   start: Point;
@@ -76,7 +77,7 @@ function isDroppedNodePackage(fileName: string, raw: string): boolean {
   const text = raw.trimStart();
   if (/\.trio-node\.json$/i.test(fileName) || text.startsWith('TRIONODE1:')) return true;
   if (!text.startsWith('{')) return false;
-  try { return JSON.parse(text)?.format === 'trio.node.v1'; }
+  try { return ['trio.node.v1','trio.node.v2'].includes(JSON.parse(text)?.format); }
   catch { return false; } // The import codec supplies the validation error.
 }
 const blockedBrowserInput = (target: EventTarget | null) =>
@@ -128,7 +129,7 @@ export function WorkflowCanvas(props: Props) {
   const [drop, setDrop] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
   const [rerunning, setRerunning] = useState(false);
-  const [nodeModal, setNodeModal] = useState<'import-node' | WorkflowNode>();
+  const [nodeModal, setNodeModal] = useState<'import-node' | WorkflowNode | ShareImport>();
   const [saving, setSaving] = useState(false);
   const [size, setSize] = useState({ width: 1, height: 1 });
   const readonly = Boolean(run);
@@ -425,12 +426,8 @@ export function WorkflowCanvas(props: Props) {
         const at = world(position(e.clientX, e.clientY));
         void file.text().then(async (raw) => {
           if (isDroppedNodePackage(file.name, raw)) {
-            const result = await window.aiHub.importWorkflowNode({ raw });
-            if (result.node) importNode(result.node, result.warnings ?? [], at);
-          } else {
-            const result = await window.aiHub.importWorkflowPackage({ raw });
-            if (result.graph) props.onImport(result.graph, result.warnings ?? []);
-          }
+              setNodeModal({ mode: 'import-node', raw, at });
+            } else setNodeModal({ mode: 'import-workflow', raw, at });
         })
           .catch((error) => setNotice({ text: String(error), error: true }));
       }}>
@@ -689,8 +686,16 @@ export function WorkflowCanvas(props: Props) {
           {!compatibleKinds.length && !matchingLibrary.length && <p>没有匹配的节点</p>}
         </div>
       </aside>}
-      {nodeModal === 'import-node' ? <WorkflowShareModal mode="import-node" onImportNode={importNode} onClose={() => setNodeModal(undefined)} />
-        : nodeModal && <WorkflowShareModal mode="share-node" node={nodeModal} onClose={() => setNodeModal(undefined)} />}
+      {nodeModal === 'import-node' ? <WorkflowShareModal mode="import-node" repoPath={props.repoPath}
+        onImportNode={importNode} onClose={() => setNodeModal(undefined)} />
+        : nodeModal && 'mode' in nodeModal ? nodeModal.mode === 'import-node'
+          ? <WorkflowShareModal mode="import-node" repoPath={props.repoPath} initialRaw={nodeModal.raw}
+            onImportNode={(node, warnings) => importNode(node, warnings, nodeModal.at)}
+            onClose={() => setNodeModal(undefined)} />
+          : <WorkflowShareModal mode="import" graph={graph} repoPath={props.repoPath} initialRaw={nodeModal.raw}
+            onImport={props.onImport} onClose={() => setNodeModal(undefined)} />
+        : nodeModal && <WorkflowShareModal mode="share-node" node={nodeModal} repoPath={props.repoPath}
+          onClose={() => setNodeModal(undefined)} />}
       {drop && <div className="wf-drop"><FileUp size={30} /><strong>松开导入节点或工作流</strong></div>}
     </div>
   );

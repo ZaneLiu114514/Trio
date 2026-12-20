@@ -4,7 +4,7 @@ import type { AppPersistedConfig } from './core/db.ts';
 import type { McpServerStatus, McpToolInfo } from './core/mcpManager.ts';
 import type { QqInboundProbeResult, QqRelaunchResult, RemoteCommandResult } from './core/qqInboundPoller.ts';
 import type { QqSendResult } from './core/qqBridge.ts';
-import type { WorkflowGraph } from './core/workflowGraph.ts';
+import type { WorkflowGraph, WorkflowShareMeta } from './core/workflowGraph.ts';
 import type {
   DesktopToastPayload,
   AutomationSwitches,
@@ -64,7 +64,7 @@ const api = {
     ipcRenderer.invoke('hub:import-workflow', ...args),
   confirmWorkflowUntrustedShell: (...args: Parameters<AiHubApi['confirmWorkflowUntrustedShell']>) =>
     ipcRenderer.invoke('hub:confirm-workflow-shell', ...args),
-  pushWorkflowToQq: (graph: WorkflowGraph) => ipcRenderer.invoke('hub:push-workflow-qq', graph),
+  pushWorkflowToQq: (graph: WorkflowGraph,meta?:WorkflowShareMeta) => ipcRenderer.invoke('hub:push-workflow-qq', graph,meta),
 
   listRuns: (limit?: number): Promise<TaskRun[]> => ipcRenderer.invoke('hub:list-runs', limit),
   getRun: (runId: string): Promise<TaskRun | null> => ipcRenderer.invoke('hub:get-run', runId),
@@ -188,6 +188,8 @@ const api = {
     overrideSettings?: Partial<NotificationSettings>,
   ): Promise<QqSendResult> => ipcRenderer.invoke('hub:test-notification', overrideSettings),
   nodeCatalog: (repoPath: string) => ipcRenderer.invoke('hub:node-catalog', repoPath),
+  importNodeSkillDirectory: () => ipcRenderer.invoke('hub:import-node-skill-directory'),
+  installNodeSkill: (id:string,digest:string) => ipcRenderer.invoke('hub:install-node-skill',id,digest),
   importNodeSkill: (markdown: string) => ipcRenderer.invoke('hub:import-node-skill', markdown),
   deleteNodeSkill: (id: string) => ipcRenderer.invoke('hub:delete-node-skill', id),
   listMcpTools: (serverId?: string): Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }> =>

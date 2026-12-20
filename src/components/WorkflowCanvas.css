@@ -211,6 +211,18 @@
 .wf-modal textarea { margin-top: 12px; }
 .wf-modal-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 14px; }
 .wf-modal-actions button { justify-content: start; min-height: 37px; border: 1px solid #ffffff16; padding: 0 10px; }
+.wf-share-resources { display: grid; gap: 7px; margin-top: 12px; padding: 10px; border: 1px solid #8a7bd144; border-radius: 9px; background: #9985ed0a; line-height: 1.55; }
+.wf-share-resources label { display: flex; align-items: flex-start; gap: 7px; }
+.wf-share-resources input { margin-top: 3px; accent-color: #ac9bf9; }
+.wf-share-resources strong { display: flex; align-items: center; gap: 6px; color: #fbd08a; }
+.wf-share-preview { display: grid; gap: 6px; max-height: 34vh; overflow: auto; padding: 8px; border: 1px solid #ffffff18; border-radius: 7px; background: #08071055; }
+.wf-share-preview details { min-width: 0; }
+.wf-share-preview summary { cursor: pointer; overflow-wrap: anywhere; }
+.wf-share-preview pre { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 5px; padding: 7px; background: #08071066; }
+.wf-modal .wf-share-warning p { color: #e1c9a1; }
+.wf-access-scripts { flex-basis: 100%; display: grid; gap: 3px; margin-top: 6px; padding: 8px; border: 1px solid #efbd6752; border-radius: 7px; background: #efbd6709; }
+.wf-access-scripts strong { color: #f5cb85; font-size: 11px; }
+.wf-access-scripts p { font-size: 10px; }
 .wf-modal .wf-success { color: #7be8a8; }
 .wf-modal .wf-error, .wf-canvas .wf-error { color: #fca5a5; }
 .wf-drop { pointer-events: none; align-content: center; gap: 12px; border: 3px dashed #c5bfff; color: #e9e6ff; background: #57458870; box-shadow: inset 0 0 70px #a18cff55; }

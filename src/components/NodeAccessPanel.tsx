@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, BookOpen, ChevronDown, FileUp, Plug, RefreshCw, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookOpen, ChevronDown, FileUp, FolderPlus, Plug, RefreshCw, Trash2, X } from 'lucide-react';
 import type { NodeMcpBinding, NodeSkill, NodeSkillRef, WorkflowNodeConfig } from '../../electron/core/workflowGraph';
 import type { McpToolInfo } from '../types/ipc';
 
@@ -110,6 +110,12 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
     if (checked) next.push({ id: skill.id, digest: skill.digest });
     updateRefs(next);
   };
+  const toggleScript = (ref: NodeSkillRef, file: string, checked: boolean) => {
+    const next = (latest.current.config.skillRefs ?? []).map(item => item.id !== ref.id ? item : {
+      ...item, scripts: checked ? [...new Set([...(item.scripts ?? []), file])] : (item.scripts ?? []).filter(p => p !== file),
+    });
+    updateRefs(next);
+  };
   const swap = (index: number, offset: number) => {
     const next = refs.slice();
     [next[index], next[index + offset]] = [next[index + offset], next[index]];
@@ -142,6 +148,28 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
     } catch (error) { setProblem(String(error).split('Error: ').pop() || '导入失败'); }
     finally { setBusy(false); }
   }
+  async function importDirectory() {
+    setProblem('');
+    setBusy(true);
+    try {
+      const skill = await window.aiHub.importNodeSkillDirectory();
+      if (!mounted.current || !skill) return;
+      setCatalog(prev => prev && { ...prev, skills: [skill, ...prev.skills.filter(item => item.id !== skill.id)] });
+      toggle(skill, true);
+    } catch (error) { setProblem(String(error).split('Error: ').pop() || '导入失败'); }
+    finally { setBusy(false); }
+  }
+  async function install(skill: NodeSkill) {
+    if (!window.confirm('安装「' + skill.name + '」声明的 Python 或 Node 依赖。安装过程可能访问包源。')) return;
+    setBusy(true);
+    setProblem('');
+    try {
+      await window.aiHub.installNodeSkill(skill.id, skill.digest);
+      const fresh = await window.aiHub.nodeCatalog(repoPath);
+      if (mounted.current) setCatalog(fresh);
+    } catch (error) { if (mounted.current) setProblem(String(error).split('Error: ').pop() || '安装失败'); }
+    finally { setBusy(false); }
+  }
   async function removeSkill(skill: NodeSkill) {
     if (!window.confirm('从本机删除「' + skill.name + '」？其他绑定它的节点也会失效。')) return;
     setBusy(true);
@@ -171,6 +199,16 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
           <button type="button" title="上移" disabled={!i} onClick={() => swap(i, -1)}><ArrowUp size={13} /></button>
           <button type="button" title="下移" disabled={i === refs.length - 1} onClick={() => swap(i, 1)}><ArrowDown size={13} /></button>
           <button type="button" title="解除绑定" onClick={() => updateRefs(refs.filter(item => item.id !== ref.id))}><X size={14} /></button>
+          {byRef(ref)?.entries?.length ? <div className="wf-access-scripts">
+            <strong>随模型授权执行脚本</strong>
+            {byRef(ref)?.entries?.map(file => <label key={file} className="wf-access-name">
+              <input type="checkbox" checked={!!ref.scripts?.includes(file)} disabled={!byRef(ref)?.installed}
+                onChange={event => toggleScript(ref, file, event.target.checked)} />
+              <span>{file}</span>
+            </label>)}
+            {!byRef(ref)?.installed && <span className="wf-access-warn">安装依赖后可启用</span>}
+            <p>脚本会以当前用户权限运行，并可能访问网络、文件及本机账户数据。</p>
+          </div> : null}
         </div>)}
         {available.length > 4 && <input type="search" placeholder="搜索技能与 SOP" aria-label="搜索技能与 SOP" value={query}
           onChange={e => setQuery(e.target.value)} />}
@@ -183,12 +221,23 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
               {skill.source === 'sop' ? <span className="wf-access-count">SOP</span>
                 : <button type="button" title="从本机删除" disabled={busy} onClick={() => void removeSkill(skill)}><Trash2 size={13} /></button>}
             </div>
-            <details><summary>查看正文</summary><pre>{skill.markdown}</pre></details>
+            <details><summary>预览技能和附带文件</summary><pre>{skill.markdown + (skill.files?.filter(file => file.path !== 'SKILL.md')
+              .map(file => '\n\n--- ' + file.path + ' ---\n' + file.text).join('') ?? '')}</pre></details>
+            {!!skill.dependencies?.length && <div className="wf-access-line">
+              <span className={skill.installed ? 'wf-access-count' : 'wf-access-warn'}>
+                {skill.installed ? '依赖已安装' : skill.dependencies.join('、')}</span>
+              {!skill.installed && <button type="button" className="wf-access-action" disabled={busy}
+                onClick={() => void install(skill)}>安装技能依赖</button>}
+            </div>}
           </div>;
         })}</div>
         {catalog && !entries.length && <p>可导入 Markdown，也可使用已授权的本项目 SOP。</p>}
-        <button type="button" data-node-import-skill className="wf-access-action" onClick={() => setEditing(!editing)}>
-          <FileUp size={13} />{editing ? '收起导入' : '导入 SKILL.md'}</button>
+        <div className="wf-access-line">
+          <button type="button" data-node-import-skill className="wf-access-action" onClick={() => setEditing(!editing)}>
+            <FileUp size={13} />{editing ? '收起导入' : '导入 Markdown'}</button>
+          <button type="button" className="wf-access-action" data-node-import-skill-directory disabled={busy}
+            onClick={() => void importDirectory()}><FolderPlus size={13} />导入技能目录</button>
+        </div>
         {editing && <div className="wf-access-import">
           <input hidden type="file" ref={file} accept=".md,.markdown,text/markdown" onChange={async e => {
             const selected = e.target.files?.[0];

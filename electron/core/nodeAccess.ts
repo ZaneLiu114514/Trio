@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parseSkillText, sensitive, skillPackages } from './skillPackage.ts';
 import type { HubDatabase } from './db.ts';
 import { sopProjectKey } from './sopEngine.ts';
 import type { McpServerConfig, SopPlaybook } from './types.ts';
@@ -7,23 +8,13 @@ import type { NodeMcpBinding, NodeSkill, NodeSkillRef, WorkflowNode } from './wo
 export class NodeAccessError extends Error {}
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-const sensitive = /(?:-----BEGIN [^-\n]*PRIVATE KEY-----|\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{16,}|Bearer\s+[\w.+/=-]{12,}|(?:password|api[_-]?key|token|secret|密码|密钥)["']?\s*[:=：]\s*["']?[\w+./=-]{8,})/i;
 
 function localSkill(id: string, name: string, markdown: string): NodeSkill {
   return { id, name, markdown, source: 'markdown', digest: hash(markdown) };
 }
 
 export function importNodeSkill(db: HubDatabase, text: string): NodeSkill {
-  if (typeof text !== 'string' || text.length > 32_000 || !text.trim() || text.includes('\0'))
-    throw new Error('请导入 1 至 32,000 字符的 Markdown 文本。');
-  const markdown = text.replace(/\r\n?/g, '\n').trim();
-  if (sensitive.test(markdown)) throw new Error('Skill 可能含明文凭据，请移除后再导入。');
-  const front = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(markdown);
-  const body = markdown.slice(front?.[0].length ?? 0).trim();
-  if (!body) throw new Error('Skill 缺少正文。');
-  const title = /^name:[ \t]*(.+)$/im.exec(front?.[1] ?? '')?.[1].trim().replace(/^['"]|['"]$/g, '')
-    || /^#+[ \t]+(.+)$/m.exec(body)?.[1] || body.split('\n')[0];
-  const name = title.trim().slice(0, 100);
+  const { name, markdown } = parseSkillText(text);
   return localSkill(db.addNodeSkill(name, markdown), name, markdown);
 }
 
@@ -41,6 +32,7 @@ function fromSop(sop: SopPlaybook, key: string): NodeSkill | undefined {
 export function nodeSkillCatalog(db: HubDatabase, repoPath: string): NodeSkill[] {
   const key = sopProjectKey(repoPath);
   return [
+    ...skillPackages(db),
     ...db.listNodeSkills().map(item => localSkill(item.id, item.name, item.markdown)),
     ...db.listSopPlaybooks().map(sop => fromSop(sop, key)).filter((item): item is NodeSkill => !!item),
   ];
@@ -50,6 +42,16 @@ export function nodeSkillPrompt(db: HubDatabase, repoPath: string, refs?: NodeSk
   if (!refs?.length) return '';
   const key = sopProjectKey(repoPath);
   const skills = refs.map(ref => {
+    if (ref.id.startsWith('pkg-')) {
+      const entry = skillPackages(db, ref.id)[0];
+      if (!entry || entry.digest !== ref.digest || ref.scripts?.some(p => !entry.entries?.includes(p)))
+        throw new NodeAccessError('节点 Skill 或脚本已删除或变更，请重新绑定。');
+      return entry.markdown + '\n\nSkill 参考文件（仅提供非执行文本）：\n' + JSON.stringify(
+        (entry.files ?? []).filter(file => file.path.startsWith('references/') && /\.(md|txt|json)$/i.test(file.path))
+          .map(file => ({ path: file.path, text: file.text })),
+      );
+    }
+    if (ref.scripts?.length) throw new NodeAccessError('文本 Skill 不包含可执行脚本。');
     const local = ref.id.startsWith('md-') && db.getNodeSkill(ref.id);
     const sop = !local && db.getSopPlaybook(ref.id);
     const entry = local ? localSkill(ref.id, local.name, local.markdown) : sop && fromSop(sop, key);

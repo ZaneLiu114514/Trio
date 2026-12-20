@@ -15,6 +15,9 @@ import type { FailureAction, FailurePolicy } from './core/deliveryFailure.ts';
 import { BUILTIN_MODELS, ROLE_SLOT_META, TOPOLOGY_PRESETS } from './core/defaults.ts';
 import { mcpManager } from './core/mcpManager.ts';
 import { importNodeSkill } from './core/nodeAccess.ts';
+import { installSkill, removeSkillPackage } from './core/skillRuntime.ts';
+import { importSkillPackage, readSkillDirectory, skillPackages } from './core/skillPackage.ts';
+import { applySharedResources, collectShareResources } from './core/shareResources.ts';
 import type { ControlPlaneOrchestrator } from './core/orchestrator.ts';
 import type { QqInboundRemoteController } from './core/qqInboundPoller.ts';
 import { sendToPhoneOrChannel } from './core/qqBridge.ts';
@@ -37,7 +40,7 @@ import type {
 import type { DesktopToastManager } from './desktopToast.ts';
 import {
   exportShareableNode, importShareableNode, exportShareableWorkflow, importShareableWorkflow, MAX_WORKFLOW_SHARE_SIZE,
-  type WorkflowGraph, type WorkflowNode, type WorkflowShareMeta,
+  type WorkflowGraph, type WorkflowNode, type WorkflowShareMeta, type WorkflowShareResources,
 } from './core/workflowGraph.ts';
 
 const execFileAsync = promisify(execFile);
@@ -481,9 +484,61 @@ export function registerIpcHandlers(params: {
   }
 
   function registerShare<T>(kind: 'workflow' | 'node', label: string, extension: string,
-    encode: (value: T, meta?: WorkflowShareMeta, secrets?: string[]) => { json: string; shareCode: string },
+    encode: (value: T, meta?: WorkflowShareMeta, secrets?: string[], resources?: WorkflowShareResources) => { json: string; shareCode: string },
     decode: (raw: string) => unknown) {
     const workflowFilters = [{ name: label, extensions: [extension, 'json'] }];
+    const resourcesFor = (value:T,meta?:WorkflowShareMeta) => {
+      if (!meta?.includeResources) return undefined;
+      const nodes = Array.isArray((value as WorkflowGraph)?.nodes)
+        ? (value as WorkflowGraph).nodes : [value as WorkflowNode];
+      return collectShareResources(db,nodes,orchestrator.listNodeSkills(meta.repoPath??db.getConfig().lastRepoPath));
+    };
+    const encodeShared = (value:T,meta?:WorkflowShareMeta) => encode(value,meta,shareSecrets(),resourcesFor(value,meta));
+    const decodeShared = async (raw:string,enableResources=false,installDependencies=false) => {
+      const decoded = decode(raw) as Record<string,unknown>;
+      if (!enableResources) {
+        if (decoded.resources || decoded.bindings) {
+          const warnings=Array.isArray(decoded.warnings)?decoded.warnings as string[]:[];
+          if(!warnings.some(warning=>warning.includes('未导入'))) warnings.push('分享资源尚未导入。如已审阅，请勾选信任选项后重新导入。');
+          decoded.warnings=warnings;
+          decoded.sharePreview=decoded.resources;
+          delete decoded.resources;
+          delete decoded.bindings;
+        }
+        return decoded;
+      }
+      if (!decoded.resources || !Array.isArray(decoded.bindings)) throw new Error('分享内容没有可恢复的节点 Skill 与 MCP 服务。');
+      const target = kind==='workflow' ? decoded.graph as WorkflowGraph : decoded.node as WorkflowNode;
+      if (!target) throw new Error('分享内容缺少工作流或节点。');
+      applySharedResources(db,target,decoded.resources as WorkflowShareResources,
+        decoded.bindings as import('./core/workflowGraph.ts').PortableNodeBinding[]);
+      const warnings=(Array.isArray(decoded.warnings)?decoded.warnings as string[]:[])
+        .filter(warning=>!warning.includes('勾选信任选项后才会恢复授权'));
+      if(installDependencies) {
+        const sharedNodes=Array.isArray((target as WorkflowGraph).nodes)
+          ? (target as WorkflowGraph).nodes : [target as WorkflowNode];
+        const refs=sharedNodes.flatMap(node=>node.config.skillRefs??[]);
+        const seen=new Set<string>();
+        for(const ref of refs) {
+          const key=ref.id+'@'+ref.digest;
+          if(seen.has(key)) continue;
+          seen.add(key);
+          const skill=skillPackages(db,ref.id).find(item=>item.digest===ref.digest);
+          if(!skill?.dependencies?.length) continue;
+          try { await installSkill(db,{id:ref.id,digest:ref.digest}); }
+          catch { warnings.push('Skill「'+skill.name+'」的公开依赖未能全部安装，可在节点面板中检查并重试。'); }
+        }
+      }
+      delete decoded.resources;
+      delete decoded.bindings;
+      const referencedServers=new Set((Array.isArray((target as WorkflowGraph).nodes)
+        ? (target as WorkflowGraph).nodes : [target as WorkflowNode]).flatMap(node=>
+          node.config.mcpBindings?.map(binding=>binding.serverId)??[]));
+      for(const server of db.getConfig().mcpServers.filter(server=>referencedServers.has(server.id)&&server.setupRequired))
+        warnings.push('MCP 服务「'+server.name+'」缺少本机配置，需在设置中补齐后启用。');
+      if(warnings.length) decoded.warnings=warnings;
+      return decoded;
+    };
     const workflowFileName = (name: string) => {
       const stem = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0, 80).replace(/[. ]+$/, '') || 'workflow';
       const reserved = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem);
@@ -491,7 +546,7 @@ export function registerIpcHandlers(params: {
     };
 
     ipcMain.handle(`hub:export-${kind}`, async (_event, graph: T, meta?: WorkflowShareMeta) => {
-      const bundle = encode(graph, meta, shareSecrets());
+      const bundle = encodeShared(graph, meta);
       if (!meta?.saveToFile) return bundle;
       const options = { title: '导出 ' + label, defaultPath: workflowFileName(JSON.parse(bundle.json).name),
         filters: workflowFilters };
@@ -503,8 +558,10 @@ export function registerIpcHandlers(params: {
       return { ...bundle, filePath };
     });
 
-    ipcMain.handle(`hub:import-${kind}`, async (_event, request?: { fromFile?: boolean; raw?: string }) => {
-      if (!request?.fromFile) return decode(request?.raw ?? '');
+    ipcMain.handle(`hub:import-${kind}`, async (_event, request?: { fromFile?: boolean; raw?: string;
+      enableSharedAccess?:boolean; installSharedDependencies?:boolean }) => {
+      if (!request?.fromFile) return decodeShared(request?.raw ?? '',request?.enableSharedAccess === true,
+        request?.installSharedDependencies === true);
       const options = { title: '导入 ' + label, properties: ['openFile'] as ['openFile'], filters: workflowFilters };
       const win = getWindow();
       const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
@@ -516,12 +573,13 @@ export function registerIpcHandlers(params: {
         const buffer = Buffer.alloc(stat.size + 1);
         const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
         if (bytesRead > stat.size) throw new Error('读取期间工作流文件发生变化，请重试。');
-        return decode(buffer.subarray(0, bytesRead).toString('utf8'));
+        return decodeShared(buffer.subarray(0, bytesRead).toString('utf8'),request?.enableSharedAccess === true,
+          request?.installSharedDependencies === true);
       } finally { await file.close(); }
     });
 
-    ipcMain.handle(`hub:push-${kind}-qq`, async (_event, graph: T) => {
-      const { json } = encode(graph, undefined, shareSecrets());
+    ipcMain.handle(`hub:push-${kind}-qq`, async (_event, graph: T, meta?:WorkflowShareMeta) => {
+      const { json } = encodeShared(graph,meta);
       const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'trio-workflow-'));
       const file = path.join(dir, workflowFileName(JSON.parse(json).name));
       try {
@@ -847,12 +905,25 @@ export function registerIpcHandlers(params: {
     },
   );
 
+  ipcMain.handle('hub:import-node-skill-directory', async (_event) => {
+    const win=getWindow();
+    const result=win?await dialog.showOpenDialog(win,{title:'导入 Skill 技能目录',properties:['openDirectory']}):
+      await dialog.showOpenDialog({title:'导入 Skill 技能目录',properties:['openDirectory']});
+    if(result.canceled||!result.filePaths[0]) return undefined;
+    const skill=importSkillPackage(db,await readSkillDirectory(result.filePaths[0]));
+    return skillPackages(db,skill.id)[0];
+  });
+  ipcMain.handle('hub:install-node-skill', (_event,id:string,digest:string) =>
+    installSkill(db,{id,digest}));
   ipcMain.handle('hub:node-catalog', (_event, repoPath: string) => ({
     skills: orchestrator.listNodeSkills(repoPath),
     servers: db.getConfig().mcpServers.map(({ id, name, enabled }) => ({ id, name, enabled })),
   }));
   ipcMain.handle('hub:import-node-skill', (_event, markdown: string) => importNodeSkill(db, markdown));
-  ipcMain.handle('hub:delete-node-skill', (_event, id: string) => db.deleteNodeSkill(id));
+  ipcMain.handle('hub:delete-node-skill', async (_event, id: string) => {
+    await removeSkillPackage(db,id);
+    db.deleteNodeSkill(id);
+  });
 
   ipcMain.handle('hub:list-mcp-tools', async (_event, serverId?: string) => {
     const servers = db.getConfig().mcpServers || [];

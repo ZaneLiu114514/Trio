@@ -39,6 +39,12 @@ Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](
 4. Before merging, select a completed coding, verification or review node to preview and rerun its dependencies downstream. Existing changes stay in place, the call budget carries over and the delivery needs fresh acceptance.
 5. Capture reviewed steps as a project SOP. Authorize reuse on compatible tasks, or opt out for a single run. QQ phone notifications are off by default for new profiles.
 
+## Per-node skills and tools
+
+The v1.6.0 source preview adds **Skill 与 MCP** in the node editor. Select multiple Markdown skills, order them, and grant access to individual MCP servers or tools. For example, give a reviewer your regression checklist and a single documentation lookup tool.
+
+Scoped MCP uses tool-capable APIs in their configured order and skips CLI routes. Cloud calls may incur charges. Skill text goes to the selected node's model, including any fallback provider. Shared nodes and workflows omit local bindings and grants. The v1.5.0 downloads have only the original MCP switch. [Read the workflow guide](./WORKFLOWS.md#给节点绑定-skill-和-mcp).
+
 ## Community workflows
 
 Try [Project list search and pagination](./docs/examples/project-list.trio.json) in a practice repository. This simulation keeps terminal verification and automatic merge disabled. Explore the [catalog](./docs/workflows/README.md) and [machine-readable index](./docs/workflows/index.json).

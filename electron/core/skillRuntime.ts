@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { HubDatabase } from './db.ts';
 import type { SkillTool } from './drivers/nodeTools.ts';
 import { NodeAccessError } from './nodeAccess.ts';
-import { defaultPython, stopCliProcess } from './platform.ts';
+import { defaultPython, stopCliProcess, nodePackageCommand, toolEnvironment } from './platform.ts';
 import { runtimePath, skillPackages } from './skillPackage.ts';
 import type { NodeSkill, NodeSkillRef } from './workflowGraph.ts';
 
@@ -26,20 +26,12 @@ async function materialize(skill: NodeSkill, folder: string) {
   }
 }
 
-function childEnvironment() {
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of ['PATH', 'HOME', 'USERPROFILE', 'SYSTEMROOT', 'WINDIR', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
-    'APPDATA', 'LOCALAPPDATA', 'LANG', 'LC_ALL', 'COMSPEC', 'PROGRAMFILES', 'PROGRAMDATA']) {
-    if (process.env[key]) env[key] = process.env[key];
-  }
-  return { ...env, PYTHONIOENCODING:'utf-8', PYTHONNOUSERSITE:'1', PIP_DISABLE_PIP_VERSION_CHECK:'1' };
-}
-
 function execute(bin: string, args: string[], cwd: string, timeout: number, signal?: AbortSignal, stdin = '',
   extraEnv: NodeJS.ProcessEnv = {}): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, env:{ ...childEnvironment(), ...extraEnv }, windowsHide:true, shell:false });
+    const child = spawn(bin, args, { cwd, env:{ ...toolEnvironment(), PYTHONIOENCODING:'utf-8',
+      PYTHONNOUSERSITE:'1', PIP_DISABLE_PIP_VERSION_CHECK:'1', ...extraEnv }, windowsHide:true, shell:false });
     let stdout = '', stderr = '', reason = '', bytes = 0;
     const stop = (message: string) => {
       if (reason) return;
@@ -65,16 +57,6 @@ function execute(bin: string, args: string[], cwd: string, timeout: number, sign
       else resolve(stdout.trim() || '执行成功，无标准输出。');
     });
   });
-}
-
-function npmCommand() {
-  if (!windows) return { bin: 'npm', args: [] as string[] };
-  for (const folder of (process.env.PATH ?? '').split(path.delimiter)) {
-    if (!path.isAbsolute(folder)) continue;
-    const cli = path.join(folder, 'node_modules/npm/bin/npm-cli.js');
-    if (fs.statSync(cli, { throwIfNoEntry:false })?.isFile()) return { bin: 'node', args:[cli] };
-  }
-  throw new Error('未找到 npm，请先安装 Node.js。');
 }
 
 const venvPython = (root: string) => path.join(root, '.venv', windows ? 'Scripts/python.exe' : 'bin/python');
@@ -144,7 +126,7 @@ export async function installSkill(db: HubDatabase, ref: NodeSkillRef, signal?: 
     }
     for (const manifest of skill.dependencies!.filter(p => p.endsWith('package.json'))) {
       const folder = path.dirname(path.join(root, manifest));
-      const npm = npmCommand();
+      const npm = nodePackageCommand('npm');
       const command = fs.existsSync(path.join(folder, 'package-lock.json')) ? 'ci' : 'install';
       const config=path.join(root,'.trio-npmrc');
       await fs.promises.writeFile(config,'registry=https://registry.npmjs.org/\n', {flag:'w',encoding:'utf8'});

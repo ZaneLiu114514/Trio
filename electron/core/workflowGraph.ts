@@ -491,7 +491,7 @@ function portableBindings(nodes: WorkflowNode[], resources: WorkflowShareResourc
     node.config.mcpBindings?.length || node.config.allowMcpTools).map(node => {
     const refs = node.config.skillRefs ?? [];
     const mcp = node.config.mcpBindings ?? (node.config.allowMcpTools
-      ? resources.servers.filter(server => server.enabled).map(server => ({ serverId: server.id })) : []);
+      ? resources.servers.filter(server => server.enabled && !server.nodeOnly).map(server => ({ serverId: server.id })) : []);
     return { nodeId: node.id, skillRefs: refs.map(({ digest, scripts }) => ({ digest, scripts })),
       mcpBindings: structuredClone(mcp) };
   });

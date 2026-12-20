@@ -9,7 +9,7 @@ type Server = Catalog['servers'][number];
 
 function scopeLabel(config: WorkflowNodeConfig) {
   if (!(config.allowMcpTools ?? config.mcpBindings)) return '关闭';
-  if (!config.mcpBindings) return '全部已启用服务';
+  if (!config.mcpBindings) return '全局已启用服务';
   const all = config.mcpBindings.filter(rule => !rule.tools).length;
   const count = config.mcpBindings.reduce((sum, rule) => sum + (rule.tools?.length ?? 0), 0);
   if (config.mcpBindings.some(rule => rule.tools?.length === 0)) return '待选择工具';
@@ -318,7 +318,7 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
           {servers.map(server => <ServerTools key={server.id} server={server}
             binding={rules.find(rule => rule.serverId === server.id)} update={rule => updateRule(server.id, rule)} />)}
           {!servers.length && <p>先在「设置 → MCP 扩展」添加并启用服务，再回到这里选择。</p>}
-        </> : <p>{mode === 'off' ? '不向模型提供 Trio 管理的 MCP 工具。' : '本节点可使用所有已启用服务，包括以后新增的工具。'}CLI 自带的工具由各自的客户端管理。</p>}
+        </> : <p>{mode === 'off' ? '不向模型提供 Trio 管理的 MCP 工具。' : '本节点可使用所有全局服务，包括以后新增的工具。分享导入的服务需单独指定。'}CLI 自带的工具由各自的客户端管理。</p>}
       </div>
     </details>
   </section>;

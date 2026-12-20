@@ -183,6 +183,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [quickQqResult, setQuickQqResult] = useState<QqSendResult | null>(null);
 
   // MCP Add & Probe state
+  const [repairId, setRepairId] = useState<string>();
+  const [repairEnv, setRepairEnv] = useState('');
+  const [repairError, setRepairError] = useState('');
   const [newMcpName, setNewMcpName] = useState('');
   const [newMcpTransport, setNewMcpTransport] = useState<'stdio' | 'http'>('stdio');
   const [newMcpCommand, setNewMcpCommand] = useState('');
@@ -271,6 +274,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const editSharedServer = (server?: McpServerConfig) => {
+    setRepairId(server?.id);
+    setRepairError('');
+    setRepairEnv('');
+    setNewMcpName(server?.name ?? '');
+    setNewMcpTransport(server?.transport ?? 'stdio');
+    setNewMcpCommand(server?.command ?? '');
+    setNewMcpArgs(server ? JSON.stringify(server.args ?? []) : '');
+    setNewMcpUrl(server?.url ?? '');
+  };
   const addMcpServer = () => {
     const name = newMcpName.trim();
     if (!name) return;
@@ -283,32 +296,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .replace(/_{2,}/g, '_')
       .slice(0, 38)
       .replace(/^-+|-+$/g, '');
-    const id = `${slug || 'mcp'}-${Date.now().toString(36).slice(-4)}`;
-    const parsedArgs = newMcpArgs
-      .trim()
-      .split(/\s+/)
-      .filter(Boolean);
+    const id = repairId ?? `${slug || 'mcp'}-${Date.now().toString(36).slice(-4)}`;
+    let parsedArgs: string[] = [];
+    let env: Record<string, string> | undefined;
+    if (newMcpTransport === 'stdio') {
+      try {
+        parsedArgs = newMcpArgs.trim().startsWith('[') ? JSON.parse(newMcpArgs) : newMcpArgs.trim().split(/\s+/).filter(Boolean);
+        if (!Array.isArray(parsedArgs) || parsedArgs.some(arg => typeof arg !== 'string')) throw new Error();
+        if (repairEnv.trim()) {
+          const values = JSON.parse(repairEnv);
+          if (!values || typeof values !== 'object' || Array.isArray(values) ||
+             Object.entries(values).some(([key, value]) => !/^[A-Za-z_]\w*$/.test(key) || typeof value !== 'string')) throw new Error();
+          env = values;
+        }
+      } catch {
+        setRepairError('参数请填写字符串数组，环境变量请填写键和值都是字符串的 JSON 对象。');
+        return;
+      }
+    } else {
+      try { if (!['http:', 'https:'].includes(new URL(newMcpUrl).protocol)) throw new Error(); }
+      catch { setRepairError('请输入可用的 HTTP 或 HTTPS 地址。'); return; }
+    }
 
     const server: McpServerConfig = {
       id,
       name,
       enabled: true,
       transport: newMcpTransport,
+      ...(repairId ? { nodeOnly: true } : {}),
       ...(newMcpTransport === 'stdio'
         ? {
             command: newMcpCommand.trim(),
-            args: parsedArgs,
+            args: parsedArgs, env,
           }
         : {
             url: newMcpUrl.trim(),
           }),
     };
 
-    setMcpServers((prev) => [...prev, server]);
-    setNewMcpName('');
-    setNewMcpCommand('');
-    setNewMcpArgs('');
-    setNewMcpUrl('');
+    setMcpServers(prev => repairId ? prev.map(item => item.id === repairId ? server : item) : [...prev, server]);
+    editSharedServer();
   };
 
   const toggleMcpServer = (id: string) => {
@@ -318,6 +345,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const removeMcpServer = (id: string) => {
+    if (repairId === id) editSharedServer();
     setMcpServers((prev) => prev.filter((srv) => srv.id !== id));
   };
 
@@ -1319,15 +1347,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] font-mono-code text-zinc-400 uppercase">
                               {srv.transport}
                             </span>
+                            {srv.nodeOnly && <span className="text-[10px] text-zinc-400">仅指定节点</span>}
                             {srv.setupRequired && <span className="text-[10px] text-amber-300">需重新配置</span>}
                           </div>
                           {srv.setupRequired && <div className="text-[10px] text-amber-200">
-                            导入时已移除认证信息或本机路径。请删除后重新添加可信配置。
+                            导入时已移除认证信息或本机路径。
+                            <button type="button" data-mcp-repair onClick={() => editSharedServer(srv)}
+                              className="ml-1 underline">补充配置</button>
                           </div>}
                           <div className="text-[11px] font-mono-code text-zinc-500 truncate">
                             {srv.transport === 'stdio'
-                              ? `${srv.command || ''} ${(srv.args || []).join(' ')}`.trim()
-                              : srv.url || ''}
+                              ? srv.command
+                              : (srv.url ?? '').split(/[?#]/)[0].replace(/\/\/[^/]*@/, '//')}
                           </div>
                         </div>
                       </div>
@@ -1345,7 +1376,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               {/* Inline Add MCP Form */}
               <div className="p-3.5 rounded-xl bg-[#0e0e11] border border-white/[0.07] space-y-2.5">
-                <div className="text-[11.5px] font-medium text-zinc-300">新增 MCP Server</div>
+                <div className="text-[11.5px] font-medium text-zinc-300">{repairId ? '补充本机配置 · 保留节点绑定' : '新增 MCP Server'}</div>
                 <div className="grid grid-cols-1 md:grid-cols-6 gap-2">
                   <input
                     type="text"
@@ -1376,7 +1407,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="text"
                         value={newMcpArgs}
                         onChange={(e) => setNewMcpArgs(e.target.value)}
-                        placeholder="参数（空格分隔，如 -y @modelcontextprotocol/server-filesystem C:\Code）"
+                        placeholder="参数（空格分隔，含空格的路径请用 JSON 字符串数组）"
                         className="md:col-span-4 px-2.5 py-1.5 rounded-lg text-[12px] font-mono-code bg-[#0d0d0f] border border-white/[0.08] text-zinc-200 focus:outline-none focus:border-white/[0.2]"
                       />
                     </>
@@ -1391,10 +1422,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
+                {newMcpTransport === 'stdio' && <input type="password" value={repairEnv} autoComplete="off"
+                  onChange={e => setRepairEnv(e.target.value)} placeholder="可选 · 本机环境变量（JSON 对象，不随工作流分享）"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-[12px] bg-[#0d0d0f] border border-white/[0.08]" />}
+                {repairError && <p role="alert" className="text-xs text-rose-300">{repairError}</p>}
+                {repairId && <button type="button" className="text-xs text-zinc-400" onClick={() => editSharedServer()}>取消补充配置</button>}
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={addMcpServer}
+                    data-mcp-apply onClick={addMcpServer}
                     disabled={
                       !newMcpName.trim() ||
                       (newMcpTransport === 'stdio' ? !newMcpCommand.trim() : !newMcpUrl.trim())
@@ -1402,7 +1438,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-40 text-zinc-100 border border-white/[0.08]"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    添加 MCP Server
+                    {repairId ? '应用配置并启用' : '添加 MCP Server'}
                   </button>
                 </div>
               </div>

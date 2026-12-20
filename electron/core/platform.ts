@@ -5,6 +5,25 @@ import path from 'node:path';
 
 export const defaultPython = process.platform === 'win32' ? 'python' : 'python3';
 
+export function toolEnvironment() {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of ['PATH', 'HOME', 'USERPROFILE', 'SYSTEMROOT', 'WINDIR', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
+    'APPDATA', 'LOCALAPPDATA', 'LANG', 'LC_ALL', 'COMSPEC', 'PROGRAMFILES', 'PROGRAMDATA']) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
+}
+
+export function nodePackageCommand(name: 'npm' | 'npx') {
+  if (process.platform !== 'win32') return { bin: name, args: [] as string[] };
+  for (const folder of (process.env.PATH ?? '').split(path.delimiter)) {
+    if (!path.isAbsolute(folder)) continue;
+    const cli = path.join(folder, 'node_modules/npm/bin/' + name + '-cli.js');
+    if (fs.statSync(cli, { throwIfNoEntry:false })?.isFile()) return { bin: 'node', args:[cli] };
+  }
+  throw new Error('未找到 ' + name + '，请先安装 Node.js。');
+}
+
 export function cliLaunch(command: string) {
   const bin = command.trim();
   if (process.platform !== 'win32') return { bin, shell: false };

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import readline from 'node:readline';
+import { nodePackageCommand, toolEnvironment } from './platform.ts';
 import type { McpServerConfig } from './types.ts';
 
 export interface McpToolInfo {
@@ -77,10 +78,13 @@ class StdioMcpSession {
       throw new Error(`MCP stdio server "${this.config.name}" is missing command`);
     }
 
-    const child = spawn(this.config.command, this.config.args || [], {
+    const command = this.config.command;
+    const launcher = process.platform === 'win32' && /^(?:npm|npx)(?:\.cmd)?$/i.test(command)
+      ? nodePackageCommand(command.toLowerCase().startsWith('npx') ? 'npx' : 'npm') : { bin: command, args: [] };
+    const child = spawn(launcher.bin, [...launcher.args, ...(this.config.args ?? [])], {
       windowsHide: true,
       env: {
-        ...process.env,
+        ...(this.config.nodeOnly ? toolEnvironment() : process.env),
         ...(this.config.env || {}),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -89,6 +93,7 @@ class StdioMcpSession {
     this.child = child;
     this.initialized = false;
 
+    child.stderr.resume();
     const rl = readline.createInterface({ input: child.stdout });
     rl.on('line', (rawLine) => {
       const line = rawLine.trim();
@@ -338,6 +343,7 @@ export class McpClientManager {
       args: server.args || [],
       env: server.env || {},
       url: server.url || '',
+      nodeOnly: !!server.nodeOnly,
     });
   }
 

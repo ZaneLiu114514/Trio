@@ -19,7 +19,7 @@ export function collectShareResources(db: HubDatabase, nodes: WorkflowNode[], ca
       skills.set(skill.digest, skill);
     }
     if (config.mcpBindings) config.mcpBindings.forEach(rule => ids.add(rule.serverId));
-    else if (config.allowMcpTools) configured.filter(server => server.enabled).forEach(server => ids.add(server.id));
+    else if (config.allowMcpTools) configured.filter(server => server.enabled && !server.nodeOnly).forEach(server => ids.add(server.id));
   }
   const servers = configured.filter(server => ids.has(server.id));
   if (servers.length !== ids.size) throw new Error('节点的 MCP 服务已删除或标识重复。');
@@ -55,7 +55,7 @@ export function applySharedResources<T extends WorkflowNode | { nodes: WorkflowN
     let id = existing?.id ?? item.id;
     if (!existing) {
       if ([...current, ...imported].some(s => s.id === id)) id = 'shared-' + randomUUID();
-      imported.push({ ...server, id });
+      imported.push({ ...server, id, nodeOnly: true });
     }
     serverMap.set(item.id, id);
   }

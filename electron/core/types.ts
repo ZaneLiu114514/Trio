@@ -569,6 +569,7 @@ export interface McpServerConfig {
   env?: Record<string, string>;
   url?: string;
   setupRequired?: boolean;
+  nodeOnly?: boolean;
 }
 
 export interface PrBundleResult {

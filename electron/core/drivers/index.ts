@@ -109,7 +109,8 @@ async function dispatchSingleBinding(
   }
   const cfg = opts.db.getConfig();
   const rules = opts.allowMcpTools === false ? undefined : opts.mcpBindings;
-  const servers = opts.allowMcpTools === false ? [] : rules ? selectedMcpServers(cfg.mcpServers, rules) : cfg.mcpServers;
+  const servers = opts.allowMcpTools === false ? [] : rules ? selectedMcpServers(cfg.mcpServers, rules) :
+    cfg.mcpServers.filter(server => !server.nodeOnly);
   const pinned = rules && (opts.nodeMcpDigest ?? mcpDigest(servers));
   const resolveSkills = () => opts.nodeSkills
     ? nodeSkillPrompt(opts.db, opts.nodeSkills.repoPath, opts.nodeSkills.refs) : '';

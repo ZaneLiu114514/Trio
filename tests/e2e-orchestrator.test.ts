@@ -261,12 +261,12 @@ async function testSchemeACommanderWithHotSwap(): Promise<void> {
 
     await waitForRunStatus(orchestrator, db, created.id, ['waiting_plan_approval']);
 
-    // Hot-swap auto_chore model to deepseek-reasoner & reviewer_arch thinking level at runtime!
+    // Hot-swap the automation model and reviewer thinking level at runtime.
     const swapped = orchestrator.updateRunRoleBinding(created.id, 'auto_chore', {
-      modelSpecId: 'deepseek-reasoner',
+      modelSpecId: 'deepseek-v4-pro',
       thinkingLevel: 'high',
     });
-    assert.equal(swapped.roleBindings.auto_chore.modelSpecId, 'deepseek-reasoner');
+    assert.equal(swapped.roleBindings.auto_chore.modelSpecId, 'deepseek-v4-pro');
 
     // Approve plan and let autoMergeOnPass drive all the way to completed_merged
     await orchestrator.approvePlanAndContinue(created.id);
@@ -286,8 +286,8 @@ async function testSchemeACommanderWithHotSwap(): Promise<void> {
     ) as { generatedBy: string };
     assert.equal(
       cfgJson.generatedBy,
-      'deepseek-reasoner',
-      'Hot-swapped deepseek-reasoner model should have executed auto_chore',
+      'deepseek-v4-pro',
+      'Hot-swapped DeepSeek V4 Pro should have executed auto_chore',
     );
 
     const svcContent = fs.readFileSync(path.join(repoPath, 'backend', 'service.ts'), 'utf-8');
@@ -847,7 +847,7 @@ async function testFiveStage1BackendEnhancements(): Promise<void> {
     };
     failoverBindings.auto_chore = {
       ...failoverBindings.auto_chore,
-      fallbackModelSpecId: 'deepseek-reasoner',
+      fallbackModelSpecId: 'deepseek-v4-pro',
       fallbackChannel: 'dry_run_sim',
     };
     failoverBindings.executor_lead = {

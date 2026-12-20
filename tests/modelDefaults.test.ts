@@ -8,6 +8,19 @@ import { buildSingleDirectExecPrompts, buildStage1PlanRevisionPrompts } from '..
 import { CATALOG, routeWorkflow } from '../electron/core/workflowCatalog.ts';
 import { importShareableNode, importShareableWorkflow, makeWorkflowNode, WORKFLOW_TIER_CATALOG } from '../electron/core/workflowGraph.ts';
 
+test('DeepSeek offers only Flash and V4 Pro with matching CLI and API model names', () => {
+  const models = BUILTIN_MODELS.filter(model => model.vendor === 'deepseek');
+  assert.deepEqual(models.map(model => model.id), ['deepseek', 'deepseek-v4-pro']);
+  assert.equal(createDefaultRoleBindings().auto_chore.modelSpecId, 'deepseek');
+  assert.equal(models[1].displayName, 'DeepSeek V4 Pro');
+  assert.equal(models[1].defaultThinking, 'high');
+  for (const model of models) {
+    assert.equal(model.preferredCliDriver, 'dsh_cli');
+    assert.equal(model.cliModelId, model.apiModelId);
+  }
+  assert.equal(models[1].apiModelId, 'deepseek-v4-pro');
+});
+
 test('only GPT-6.3 Astra is offered; CLI, API, default roles and legacy aliases agree', () => {
   const db = new HubDatabase(':memory:');
   try {

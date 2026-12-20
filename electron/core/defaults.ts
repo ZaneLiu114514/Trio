@@ -12,6 +12,8 @@ import type {
 
 export * from './stageConfig.ts';
 
+const DEEPSEEK_PRO_ID = 'deepseek-v4-pro';
+
 export const BUILTIN_MODELS: ModelSpec[] = [
   {
     id: 'carbon',
@@ -68,16 +70,16 @@ export const BUILTIN_MODELS: ModelSpec[] = [
     description: 'DeepSeek V4.1 Flash 高速主力模型：优先通过本地 dsh CLI 或官方 API 承接脚手架、配置、文档与基础测试等简单自动化任务',
   },
   {
-    id: 'deepseek-reasoner',
-    displayName: 'DeepSeek R1 (Reasoner)',
+    id: DEEPSEEK_PRO_ID,
+    displayName: 'DeepSeek V4 Pro',
     vendor: 'deepseek',
-    familyBadge: 'DeepSeek · Deep Reasoner',
-    cliModelId: 'deepseek-reasoner',
-    apiModelId: 'deepseek-reasoner',
+    familyBadge: DEEPSEEK_PRO_ID,
+    cliModelId: DEEPSEEK_PRO_ID,
+    apiModelId: DEEPSEEK_PRO_ID,
     preferredCliDriver: 'dsh_cli',
     preferredApiProtocol: 'openai_compatible',
     defaultThinking: 'high',
-    description: 'DeepSeek 深度推理模型：可用于自动化任务升级、逻辑推演或备选评审节点热切换',
+    description: '适合复杂推理、疑难问题排查和代码评审，也可作为 Flash 的备用模型。',
   },
   {
     id: 'hydrogen',

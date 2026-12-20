@@ -93,9 +93,13 @@ function routeResult(graph: WorkflowGraph, reason: string, cap: number) {
 
 export function modelWorkflow(id: string, risk: unknown, budget: number) {
   const graph = ROUTE_OPTIONS.find(option => option.id === id);
-  if (!graph || !['low', 'normal', 'high'].includes(String(risk)) || typeof risk !== 'string') return;
-  if (risk === 'high' && reviewLevel(graph) < 5) return routeResult(tier3[0], '模型标记为高风险，启用三方全审', budget);
-  if (risk === 'normal' && !reviewLevel(graph)) return;
+  if (!graph || typeof risk !== 'string' || !['low', 'normal', 'high'].includes(risk)) return;
+  if (risk === 'high') {
+    return routeResult(reviewLevel(graph) >= 5 ? graph : tier3[0], '模型标记为高风险，启用三方全审', budget);
+  }
+  if (risk === 'normal' && !reviewLevel(graph)) {
+    return routeResult(tier1[0], '模型标记为常规任务，保留独立复核', budget);
+  }
   const result = routeResult(graph, graph.description || graph.name, budget);
   return result.warning ? undefined : result;
 }

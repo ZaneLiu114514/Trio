@@ -7,9 +7,20 @@ import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import { GitWorktreeManager } from '../electron/core/gitWorktree.ts';
 import { routingEndpoint } from '../electron/core/routingModels.ts';
 import { selectWorkflow } from '../electron/core/workflowRouter.ts';
+import { modelWorkflow } from '../electron/core/workflowCatalog.ts';
 
 const model = (id: string) => BUILTIN_MODELS.find(item => item.id === id)!;
 const intent = { instruction: '对齐表三的指标', pinnedFiles: ['private.txt'], attachments: 2, fileCount: 93 };
+
+test('模型选择的高风险流程在预算不足时仍保留完整复核', () => {
+  for (const id of ['quick_edit', 'trio_full_rigor']) {
+    const route = modelWorkflow(id, 'high', 4)!;
+    assert.equal(route.label, '三方全审');
+    assert.ok(route.warning);
+    assert.equal(route.graph.nodes.find(node => node.kind === 'delivery_output')?.config.requireVerification, true);
+  }
+  assert.equal(modelWorkflow('quick_edit', 'normal', 4)?.label, '独立复核');
+});
 
 test('不同站点的自定义模型必须自带密钥，删除配置后清除路由', () => {
   const db = new HubDatabase(':memory:');

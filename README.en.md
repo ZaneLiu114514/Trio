@@ -17,11 +17,11 @@ Connect your coding tools on a canvas and inspect the changes before merging.</p
 
 Trio is a desktop workspace for AI coding. Describe a feature once, split work across Git worktrees, and review the combined result. If only the UI needs another pass, rerun that node while keeping the API work.
 
-> The v1.5.0 release adds guided practice, per-model CLI and multi-API routing, Neon classification, independent acceptance checks, workflow SOPs, and node replay.
+> [Trio v1.6.0](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.6.0) lets you choose scripts and MCP tools for each node. Share a workflow or a single node with its skill files, dependency manifests and permissions using a code or a JSON package.
 
 ## Download and install
 
-Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](https://github.com/ZaneLiu114514/Trio/releases/latest). Packaged apps include their runtime, so Node.js is not required. Windows builds are unsigned. macOS builds are not Developer ID signed or notarized. Check the release's `SHA256SUMS.txt` before opening a download.
+Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](https://github.com/ZaneLiu114514/Trio/releases/latest). The app includes its runtime. Skill scripts require their own interpreters and dependencies. Windows builds are unsigned. macOS builds are not Developer ID signed or notarized. Check the release's `SHA256SUMS.txt` before opening a download.
 
 ## What you can do
 
@@ -41,7 +41,7 @@ Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](
 
 ## Per-node skills and tools
 
-The v1.6.0 source preview adds **Skill 与 MCP** in the node editor. Import Markdown or a skill directory with references, scripts, and dependency manifests. Install dependencies and try scripts locally before granting the model access to each script. Select individual MCP servers or tools for each node.
+Open **Skill 与 MCP** in the node editor. Import Markdown or a skill directory with references, scripts, and dependency manifests. Install dependencies and try scripts locally before granting the model access to each script. Select individual MCP servers or tools for each node.
 
 Scoped MCP follows the configured route order. APIs use native tool calls. CLI and SDK requests go through Trio's authorized tool relay, which can require additional model calls. Cloud calls may incur charges. Shared codes and packages can carry the referenced skill files and MCP setup. Recipients can inspect files and permissions, import just the structure, or restore access and install dependencies together. Review all files and service addresses before sharing. Supply local credentials and machine-specific paths on the receiving device. Skill scripts run with the current user's privileges. [Read the workflow guide](./WORKFLOWS.md#给节点绑定-skill-和-mcp).
 

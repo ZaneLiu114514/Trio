@@ -17,7 +17,7 @@ Connect your coding tools on a canvas and inspect the changes before merging.</p
 
 Trio is a desktop workspace for AI coding. Describe a feature once, split work across Git worktrees, and review the combined result. If only the UI needs another pass, rerun that node while keeping the API work.
 
-> The v1.4.0 downloads predate guided practice, default Neon classification, independent acceptance checks, workflow SOPs and node replay. Use the [source build](./README.md#从源码运行) for those features.
+> The v1.4.0 downloads predate guided practice, per-model routing, default Neon classification, independent acceptance checks, workflow SOPs and node replay. Use the [source build](./README.md#从源码运行) for those features.
 
 ## Download and install
 
@@ -29,12 +29,12 @@ Choose Windows x64, macOS Apple Silicon, or Linux x64 from the [latest release](
 - Use the workflow canvas to drag nodes, connect stages, change models, and save reusable templates.
 - Split frontend and backend work into isolated Git worktrees.
 - Keep independent review, terminal verification, failure decisions, and manual merge in the same run.
-- Connect API services, local CLIs, or local models to individual nodes.
+- Choose a model on each node. Set its CLI and API priority once in Settings.
 
 ## Quick start
 
 1. Install Git and choose **立即体验** for a guided practice run. Simulated models edit a separate sample repository. Review the local diff and confirm the acceptance condition. No API key is required.
-2. For your own task, connect your coding tools, open a Git repository and describe the change. Automatic routing defaults to Neon with a configured Gemini API. Local classification and an offline fallback are available.
+2. For your own task, connect your coding tools, open a Git repository and describe the change. Automatic routing defaults to Neon through its configured CLI or API routes. Local classification and an offline fallback are available.
 3. Enter private acceptance criteria or a trusted command. For regression fixes you can require failure on the original commit and success on the delivery commit. Inspect the logs and diff before merging.
 4. Before merging, select a completed coding, verification or review node to preview and rerun its dependencies downstream. Existing changes stay in place, the call budget carries over and the delivery needs fresh acceptance.
 5. Capture reviewed steps as a project SOP. Authorize reuse on compatible tasks, or opt out for a single run. QQ phone notifications are off by default for new profiles.
@@ -46,6 +46,8 @@ Try [Project list search and pagination](./docs/examples/project-list.trio.json)
 **We welcome submissions.** Export a sanitized simulation, add it to the catalog and run `npm run test:workflows`. Open a pull request with an example prompt, expected checks and what you actually verified, or propose a workflow in [Issues](https://github.com/ZaneLiu114514/Trio/issues/new).
 
 ## Models and local services
+
+In **设置 → 通道与凭据 → 模型通道优先级**, choose a model, add endpoints, and use the arrows to set priority. For example, Neon can try its CLI, then API 1, then API 2. Each independent API has its own base URL, key, protocol and optional deployment name. Classification, execution, reviews and SOPs use the same order. Each attempt counts toward the budget. Trio stops after the first success and blocks automatic replay after detected writes. Workflow shares omit these settings.
 
 Configure a CLI, SDK, API endpoint, or local model from **设置 → 通道与凭据** and **设置 → 系统与自定义模型 → 本地模型**. The available models, quotas, and costs depend on your setup. A local model only affects the node to which it is bound. Other nodes, tools, commands, and notifications may still use the network.
 

@@ -209,6 +209,7 @@ export interface AiHubApi {
   resolveDeliveryFailure: (runId: string, requestId: string, action: FailureAction, remember: boolean) => Promise<void>;
   pauseRun: (runId: string) => Promise<TaskRun>;
   resumeRun: (runId: string) => Promise<TaskRun>;
+  rerunNode: (runId: string, nodeId: string) => Promise<TaskRun>;
   rerunCheckpoint: (runId: string, stageKey: string) => Promise<TaskRun>;
   resolveArbitration: (
     runId: string,

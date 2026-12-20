@@ -1,7 +1,7 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, canLearnWorkflowSop, supportsWorkflowSop } from './workflowCatalog.ts';
-import { assertRunnableWorkflow, executeWorkflowGraphRun, restartWorkflowExecution } from './graphEngine.ts';
+import { assertRunnableWorkflow, executeWorkflowGraphRun, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
 import { execFile } from 'node:child_process';
@@ -863,6 +863,42 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
+  async rerunWorkflowNode(runId: string, nodeId: string): Promise<TaskRun> {
+    if (this.activeAborts.has(runId) || this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) {
+      throw new Error('任务正在执行或合并，请稍后重试。');
+    }
+    this.editingSandboxes.add(runId);
+    try {
+      const initial = this.mustGetRun(runId);
+      if (initial.executionMode !== 'workflow_graph' || initial.status !== 'ready_to_merge') {
+        throw new Error('仅可重跑尚未合并且已通过验收的工作流。');
+      }
+      const [head, branch, dirty] = await Promise.all([
+        runGit(['rev-parse', 'HEAD'], initial.worktreePath),
+        runGit(['branch', '--show-current'], initial.worktreePath),
+        runGit(['status', '--porcelain', '--untracked-files=all'], initial.worktreePath),
+      ]);
+      if (dirty || branch !== initial.integrationBranch) throw new Error('隔离工作树有未提交改动或已切换分支，请先核对。');
+      const run = this.mustGetRun(runId);
+      if (this.activeAborts.has(runId) || run.status !== initial.status || this.getRunQueue(runId).length) {
+        throw new Error('任务状态已改变，请刷新后重试。');
+      }
+      if (run.sopExecution) {
+        const sop = run.matchedSopId && this.db.getSopPlaybook(run.matchedSopId);
+        if (!sop || sop.version !== run.sopExecution.version || sop.ignoredByUser || !sop.authorizedForDeepseek)
+          throw new Error('原 SOP 已变更或撤销，请启动新任务。');
+      }
+      prepareNodeReplay(run, nodeId, head);
+      this.broadcastRun(run);
+      this.emitTelemetry(run, undefined, 'phase', run.statusMessage,
+        '沿用交付提交 ' + head.slice(0, 8) + '，从「' + run.workflowGraph!.nodes.find(node => node.id === nodeId)!.title + '」增量执行。');
+      void this.drivePipeline(runId);
+      return run;
+    } finally {
+      this.editingSandboxes.delete(runId);
+    }
+  }
+
   /**
    * Resets worktree to a saved stage checkpoint SHA and re-runs from there (ideal after swapping models!).
    */
@@ -1644,7 +1680,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         await executeWorkflowGraphRun(run, {
           git: this.gitMgr, signal,
           onDelivery: snapshot => {
-            if (snapshot.practice) return;
+            if (snapshot.practice || snapshot.workflowRuntime?.replay) return;
             if (snapshot.sopExecution && !snapshot.sopExecution.recorded && snapshot.matchedSopId) {
               const used = this.db.getSopPlaybook(snapshot.matchedSopId);
               if (used && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'

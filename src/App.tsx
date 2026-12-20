@@ -746,6 +746,7 @@ export const App: React.FC = () => {
                   onChange={(graph) => { setRouting('manual'); setDraftGraph(graph); }} onActivate={activateGraph} onSave={saveGraph} onPickRepo={() => void handlePickRepo()}
                   onImport={importWorkflow} onOpenImport={workflowSwitch.onImport} onOpenShare={workflowSwitch.onShare}
                   onCaptureSop={() => activeRun && void handlePromoteRunToSop(activeRun)}
+                  onRerunNode={async nodeId => { if (activeRun) await window.aiHub.rerunNode(activeRun.id, nodeId); }}
                   onInstruction={setDraftInstruction} onLaunch={() => void handleLaunch()} onView={setView}
                   onApprove={(replan) => activeRun && void window.aiHub.approvePlan(activeRun.id, { replan })}
                   onArbitrate={(retry) => activeRun && void window.aiHub.resolveArbitration(activeRun.id,

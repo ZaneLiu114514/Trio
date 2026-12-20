@@ -10,6 +10,7 @@ import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import type { RunStatus } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
 import { SCENARIOS } from '../electron/core/workflowCatalog.ts';
+import { WORKFLOW_TIER_CATALOG } from '../electron/core/workflowGraph.ts';
 
 function setup(context: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-experience-'));
@@ -56,6 +57,14 @@ test('新手练习只接触练习仓库，展示真实差异与独立命令，�
   assert.throws(() => app.previewWorkflowSop(run.id), /仅可提炼/);
   assert.equal(db.getConfig().lastRepoPath, before.lastRepoPath);
   assert.equal((globalThis.fetch as unknown as { mock: { callCount(): number } }).mock.callCount(), 0);
+  await app.rerunWorkflowNode(done.id, 'coder');
+  const retried = await wait(done.id, 'waiting_human_arbitration');
+  assert.equal(retried.deliveryEvidence?.decision, 'pending');
+  assert.equal(retried.nodeStates?.planner.attempt, 1);
+  assert.equal(retried.nodeStates?.coder.attempt, 2);
+  assert.equal(retried.nodeStates?.verify.attempt, 2);
+  assert.equal(retried.nodeStates?.arch.attempt, 2);
+  assert.ok((retried.agentCallCount ?? 0) > (done.agentCallCount ?? 0));
 });
 
 test('原版同样通过的检查不能证明缺陷已修复', async context => {
@@ -70,4 +79,47 @@ test('原版同样通过的检查不能证明缺陷已修复', async context => 
   assert.equal(run.deliveryEvidence?.commandStatus, 'blocked');
   assert.equal(run.deliveryEvidence?.decision, 'pending');
   assert.match(run.deliveryEvidence!.output!, /未在原版复现/);
+});
+
+test('重跑编码保留并行分支，重跑复核不重复编码，拒绝失效的节点缓存', async context => {
+  const { app, db, wait, root, gitMgr } = setup(context);
+  const workflowGraph = structuredClone(WORKFLOW_TIER_CATALOG.tier2.fable[2]);
+  workflowGraph.nodes.find(node => node.id === 'plan-gate')!.config.requireHumanApproval = false;
+  const { id } = await app.createAndStartRun({ instruction: '并行完成后端与前端', workflowGraph,
+    repoPath: path.join(root, 'parallel'), topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, enableAutoSopRouting: false } });
+  const first = await wait(id, 'ready_to_merge');
+  assert.ok(first.workflowRuntime?.cache?.targets.opus);
+  const restored = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
+  await assert.rejects(restored.rerunWorkflowNode(id, 'planner'), /请选择/);
+  await restored.rerunWorkflowNode(id, 'opus');
+  const second = await wait(id, 'ready_to_merge');
+  assert.equal(second.workflowRuntime?.replay?.sequence, 1);
+  for (const retained of ['planner', 'commander', 'astra']) {
+    assert.ok(second.workflowRuntime?.replay?.reused.includes(retained));
+    assert.equal(second.nodeStates?.[retained].calls, first.nodeStates?.[retained].calls);
+  }
+  for (const repeated of ['opus', 'verify', 'arch', 'eng', 'code-gate', 'delivery'])
+    assert.ok(second.nodeStates![repeated].attempt! > first.nodeStates![repeated].attempt!, repeated);
+  assert.deepEqual(second.finalChangedFiles?.sort(), ['backend/service.ts', 'frontend/client.ts']);
+  assert.equal(second.checkpoints.length, first.checkpoints.length);
+  await restored.rerunWorkflowNode(id, 'arch');
+  const third = await wait(id, 'ready_to_merge');
+  assert.equal(third.workflowRuntime?.replay?.sequence, 2);
+  assert.equal(third.nodeStates!.arch.calls, second.nodeStates!.arch.calls! + 1);
+  assert.equal(third.nodeStates!.opus.calls, second.nodeStates!.opus.calls);
+  assert.equal(third.nodeStates!.eng.calls, second.nodeStates!.eng.calls);
+  assert.equal(third.nodeStates!.verify.attempt, second.nodeStates!.verify.attempt);
+  assert.equal(third.rounds.at(-1)?.crossReviews.length, second.rounds.at(-1)?.crossReviews.length);
+  const changed = structuredClone(third);
+  changed.workflowGraph!.nodes[0].config.customPrompt = '变动';
+  db.upsertRun(changed);
+  await assert.rejects(app.rerunWorkflowNode(id, 'opus'), /失效/);
+  db.upsertRun(third);
+  fs.writeFileSync(path.join(third.worktreePath, 'manual.txt'), 'manual');
+  await assert.rejects(app.rerunWorkflowNode(id, 'opus'), /未提交/);
+  await gitMgr.commitAll(third.worktreePath, 'test: 模拟手动修改');
+  await assert.rejects(app.rerunWorkflowNode(id, 'opus'), /失效/);
+  db.upsertRun({ ...third, status: 'completed_merged' });
+  await assert.rejects(app.rerunWorkflowNode(id, 'opus'), /尚未合并/);
 });

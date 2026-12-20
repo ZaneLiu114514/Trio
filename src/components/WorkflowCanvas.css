@@ -142,7 +142,7 @@
 .wf-launch input { flex: 1; height: 32px; width: max(120px, min(30vw, 400px)); }
 .wf-launch button { min-height: 32px; }
 .wf-notice { bottom: 66px; right: 12px; max-width: min(520px, calc(100% - 24px)); display: flex; gap: 8px; align-items: start; color: #f1deb3; padding: 9px 10px; }
-.wf-details { right: 12px; top: 65px; padding: 12px; width: min(320px, calc(100% - 24px)); }
+.wf-details { right: 12px; top: 65px; padding: 12px; max-height: calc(100% - 85px); overflow-y: auto; width: min(320px, calc(100% - 24px)); }
 .wf-details header, .wf-modal header { display: flex; justify-content: space-between; gap: 8px; }
 .wf-details p { margin: 6px 0; color: #aca8c0; }
 .wf-details pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; user-select: text; }

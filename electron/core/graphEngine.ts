@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { canAutoMerge, collectDeliveryEvidence, runAcceptanceCheck } from './deliveryEvidence.ts';
 import type { RoleTurnOptions } from './drivers/index.ts';
@@ -34,6 +35,8 @@ interface Output {
 }
 
 export interface WorkflowRuntime {
+  cache?: { sha: string; key: string; outputs: Record<string, string>; targets: Record<string, string[]> };
+  replay?: { nodeId: string; baseSha: string; reused: string[]; invalidated: string[]; sequence: number };
   outputs: Record<string, Output>;
   attempts: Record<string, number>;
   commanderSteps: Record<string, number>;
@@ -162,6 +165,8 @@ function projectReview(report: SingleReviewerReport | undefined,
 
 function resetRound(runtime: WorkflowRuntime, ids: Iterable<string>, roundIndex: number) {
   for (const id of ids) delete runtime.outputs[id];
+  runtime.cache = undefined;
+  runtime.replay = undefined;
   runtime.attempts = {};
   runtime.commanderSteps = {};
   runtime.failedScopes = {};
@@ -186,6 +191,101 @@ function workflowPhases(graph: WorkflowGraph) {
   const preNodes = graph.nodes.filter((node) => used.has(node.id) &&
     (planIds.has(node.id) || executionKind(node) === 'task_input' || executionKind(node) === 'tool_agent'));
   return { ...graphLinks, deliveries, used, planIds, roundNodes, roundIds, preNodes };
+}
+
+function digest(value: unknown) {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
+  const runtime = run.workflowRuntime;
+  const graph = run.workflowGraph;
+  if (!runtime || !graph || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
+    || runtime.waiting || runtime.finalForced?.length || run.deliveryEvidence?.decision === 'waived'
+    || !run.rounds.length || runtime.roundIndex !== run.rounds.length - 1 || run.currentRoundIndex !== run.rounds.length
+    || run.rounds.some(record => record.status !== 'passed' || record.verificationStatus === 'waived'
+      || record.crossReviews.at(-1)?.gatePassed === false)) return;
+  const { walk, roundNodes, deliveries, used } = workflowPhases(graph);
+  const outputs: Record<string, string> = Object.create(null);
+  const targets: Record<string, string[]> = Object.create(null);
+  for (const id of used) {
+    if (!runtime.outputs[id] || run.nodeStates?.[id]?.status === 'waived') return;
+    outputs[id] = digest(runtime.outputs[id]);
+  }
+  for (const node of roundNodes) {
+    const kind = executionKind(node);
+    if (node.bypassed || !['coder', 'reviewer', 'shell_verify'].includes(kind)
+      || run.nodeStates?.[node.id]?.status !== 'passed') continue;
+    const affected = walk([node.id], true);
+    if (kind !== 'reviewer') {
+      for (const other of roundNodes) {
+        if (['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(other))) {
+          for (const id of walk([other.id], true)) affected.add(id);
+        }
+      }
+    }
+    for (const delivery of deliveries) affected.add(delivery.id);
+    if (graph.nodes.some(other => used.has(other.id) && !affected.has(other.id)
+      && other.config.postVerifyCommands?.length && kind !== 'reviewer')) continue;
+    targets[node.id] = [...affected].filter(id => used.has(id));
+  }
+  const key = digest([1, run.id, run.repoPath, run.baselineSha, sha, run.instruction, run.userPlanFeedback,
+    run.followUps, run.attachments, run.pinnedFiles, run.acceptance, run.acceptanceBaseline, run.roleBindings,
+    run.switches, run.sopExecution, run.matchedSopId, graph, run.plan, runtime.roundIndex]);
+  return { sha, key, outputs, targets };
+}
+
+export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string) {
+  const runtime = run.workflowRuntime;
+  const cache = runtime?.cache;
+  const current = nodeCache(run, sha);
+  if (!runtime || !cache || !current || cache.key !== current.key || cache.sha !== sha ||
+    run.deliveryEvidence?.sha !== sha || digest(cache.outputs) !== digest(current.outputs)) {
+    throw new Error('节点缓存已失效，任务、模型、工作流或交付版本已变化。请启动新任务。');
+  }
+  const invalidated = current.targets[nodeId];
+  if (!invalidated) throw new Error('请选择本轮已通过且可独立重跑的编码、校验或代码复核节点。');
+  const reused = Object.keys(current.outputs).filter(id => !invalidated.includes(id));
+  const sequence = (runtime.replay?.sequence ?? 0) + 1;
+  runtime.cache = undefined;
+  runtime.replay = { nodeId, baseSha: sha, reused, invalidated, sequence };
+  runtime.finalForced = [];
+  runtime.failedScopes = {};
+  runtime.guidance = undefined;
+  runtime.decision = undefined;
+  for (const id of invalidated) {
+    delete runtime.outputs[id];
+    delete runtime.commanderSteps[id];
+    delete runtime.attempts[id];
+    const previous = run.nodeStates?.[id];
+    if (previous) run.nodeStates![id] = { status: 'pending', attempt: previous.attempt, calls: previous.calls, totalTokens: previous.totalTokens };
+  }
+  run.currentRoundIndex = runtime.roundIndex;
+  const record = run.rounds[runtime.roundIndex];
+  record.status = 'pending';
+  record.crossReviews = record.crossReviews.filter(review => review.workflowGateId && !invalidated.includes(review.workflowGateId));
+  record.verificationStatus = undefined;
+  record.verificationSummary = undefined;
+  record.verificationSources = undefined;
+  record.latestCommitSha = undefined;
+  record.changedFiles = undefined;
+  record.diffPreview = undefined;
+  if (run.workflowGraph!.nodes.some(node => invalidated.includes(node.id) && executionKind(node) === 'coder')) {
+    record.directExecSummary = reused.map(id => run.workflowGraph!.nodes.find(node => node.id === id))
+      .filter(node => node && executionKind(node) === 'coder')
+      .map(node => node!.title + ': ' + (run.nodeStates?.[node!.id]?.summary ?? '')).join('\n');
+  }
+  run.checkpoints = run.checkpoints.filter(checkpoint => checkpoint.stageKey !== `round_${record.roundIndex}_done`);
+  run.activeNodeIds = [];
+  run.finalAudit = undefined;
+  run.finalDiffPatch = undefined;
+  run.finalChangedFiles = undefined;
+  run.deliveryEvidence = undefined;
+  run.sopSuggestion = undefined;
+  run.sopCandidateId = undefined;
+  run.errorMessage = undefined;
+  run.status = 'queued';
+  run.statusMessage = `局部重跑 · 复用 ${reused.length} 个节点，重新执行 ${invalidated.length} 个节点`;
 }
 
 export function restartWorkflowExecution(run: TaskRun, replan: boolean): void {
@@ -226,8 +326,11 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     run.activeNodeIds = Object.keys(run.nodeStates!).filter((id) => run.nodeStates![id].status === 'running');
     svc.publish(run);
   };
-  const start = (node: WorkflowNode) => state(node, { status: 'running', startedAt: now(), durationMs: undefined,
+  const start = (node: WorkflowNode) => {
+    if (runtime.replay) runtime.replay.reused = runtime.replay.reused.filter(id => id !== node.id);
+    state(node, { status: 'running', startedAt: now(), durationMs: undefined,
     attempt: (run.nodeStates![node.id]?.attempt ?? 0) + 1, summary: '' });
+  };
   const finish = (node: WorkflowNode, status: WorkflowNodeRunState['status'], summary: string) => {
     const startedAt = run.nodeStates![node.id]?.startedAt;
     state(node, { status, durationMs: startedAt ? Date.now() - Date.parse(startedAt) : undefined, summary });
@@ -1141,8 +1244,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     run.activeStageSlot = undefined;
     run.activeNodeIds = [];
     svc.onDelivery(run);
+    runtime.cache = nodeCache(run, deliverySha);
     svc.publish(run);
-    if (fileCount && canAutoMerge(run)
+    if (fileCount && !runtime.replay && canAutoMerge(run)
       && deliveries.every((node) => !node.bypassed && node.config.autoMergeOnPass)) {
       await svc.merge();
       run = svc.read();

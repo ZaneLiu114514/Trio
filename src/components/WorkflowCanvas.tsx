@@ -47,6 +47,7 @@ interface Props {
   onOpenImport: () => void;
   onOpenShare: () => void;
   onCaptureSop: () => void;
+  onRerunNode: (nodeId: string) => Promise<unknown>;
   onSave: (graph: WorkflowGraph) => Promise<void>;
   onPickRepo: () => void;
   onInstruction: (value: string) => void;
@@ -125,6 +126,7 @@ export function WorkflowCanvas(props: Props) {
   const [designOpen, setDesignOpen] = useState(false);
   const [drop, setDrop] = useState(false);
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [rerunning, setRerunning] = useState(false);
   const [nodeModal, setNodeModal] = useState<'import-node' | WorkflowNode>();
   const [saving, setSaving] = useState(false);
   const [size, setSize] = useState({ width: 1, height: 1 });
@@ -365,6 +367,8 @@ export function WorkflowCanvas(props: Props) {
   };
   const selectedNode = selection?.type === 'node' ? nodes.get(selection.id) : undefined;
   const nodeState = selectedNode && run?.nodeStates?.[selectedNode.id];
+  const cache = run?.status === 'ready_to_merge' ? run.workflowRuntime?.cache : undefined;
+  const replayTargets = selectedNode && cache?.targets[selectedNode.id];
   const menuNode = !readonly && nodeMenuId ? nodes.get(nodeMenuId) : undefined;
   const editorNode = !readonly && editorNodeId ? nodes.get(editorNodeId) : undefined;
   const nodeMenuStyle = (node: WorkflowNode): CSSProperties => {
@@ -471,6 +475,7 @@ export function WorkflowCanvas(props: Props) {
           const selected = selectedNode?.id === node.id;
           const sop = run?.sopExecution?.nodeId === node.id && !run.followUps?.length ? run.sopExecution : undefined;
           const summary = sop ? `${sop.modelName} · SOP v${sop.version}` : nodeConfigurationSummary(node, models);
+          const reused = run?.workflowRuntime?.replay?.reused.includes(node.id);
           return (
             <article className={`wf-node ${selected ? 'is-selected' : ''} ${active ? 'is-running' : ''} ${node.bypassed ? 'is-bypassed' : ''}`}
               key={node.id} data-workflow-node={node.kind} style={{ left: node.x, top: node.y, width: WIDTH, '--tone': tone(node) } as CSSProperties}
@@ -486,7 +491,7 @@ export function WorkflowCanvas(props: Props) {
               }}>
               <header className="wf-node-header">
                 {active ? <LoaderCircle className="wf-spin" size={15} /> : <span className="wf-node-mark"><GitFork size={13} /></span>}
-                <span className="wf-node-title" title={node.title}>{sop ? 'SOP 执行' : node.title}</span>
+                <span className="wf-node-title" title={node.title}>{reused && '已复用 · '}{sop ? 'SOP 执行' : node.title}</span>
                 {node.bypassed && <Zap size={13} className="text-amber-300" aria-label="已旁路" />}
               </header>
               <div className="wf-node-ports">
@@ -616,6 +621,19 @@ export function WorkflowCanvas(props: Props) {
       {selectedNode && run && <aside className="wf-details">
         <header><strong>{selectedNode.title}</strong><button title="关闭节点详情" onClick={() => setSelection(undefined)}><X size={15} /></button></header>
         <p>{statusText(selectedNode, nodeState) || '会话阶段快照'}</p>
+        {run.workflowRuntime?.replay?.reused.includes(selectedNode.id) && <p>本次复用已保存的节点结果，未重新调用。</p>}
+        {cache && replayTargets && <div className="mb-3 space-y-2" data-replay-preview>
+          <p>在 {cache.sha.slice(0, 8)} 上增量执行，保留已有改动。复用 {Object.keys(cache.outputs).length - replayTargets.length} 个节点，重新验收后手动合并。</p>
+          <details><summary className="cursor-pointer">将重跑 {replayTargets.length} 个节点</summary>
+            <p>{graph.nodes.filter(item => replayTargets.includes(item.id)).map(item => item.title).join('、')}</p>
+          </details>
+          <button type="button" className="wf-primary" data-rerun-node disabled={rerunning} onClick={async () => {
+            setRerunning(true);
+            try { await props.onRerunNode(selectedNode.id); }
+            catch (error) { setNotice({ text: String(error), error: true }); }
+            finally { setRerunning(false); }
+          }}>{rerunning ? '检查缓存中…' : '从此节点重跑'}</button>
+        </div>}
         {nodeState && <>
           {!!nodeState.calls && <p>调用 {nodeState.calls} 次{nodeState.totalTokens ? ` · ${nodeState.totalTokens} tokens` : ''}</p>}
           <pre>{nodeState.summary || '暂无输出'}</pre></>}

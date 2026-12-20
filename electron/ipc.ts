@@ -656,6 +656,8 @@ export function registerIpcHandlers(params: {
     return orchestrator.resumeRun(runId);
   });
 
+  ipcMain.handle('hub:rerun-node', (_event, runId: string, nodeId: string) => orchestrator.rerunWorkflowNode(runId, nodeId));
+
   ipcMain.handle('hub:rerun-checkpoint', async (_event, runId: string, stageKey: string) => {
     return orchestrator.rerunFromCheckpoint(runId, stageKey);
   });

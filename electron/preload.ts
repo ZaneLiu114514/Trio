@@ -115,6 +115,7 @@ const api = {
   pauseRun: (runId: string): Promise<TaskRun> => ipcRenderer.invoke('hub:pause-run', runId),
   resumeRun: (runId: string): Promise<TaskRun> => ipcRenderer.invoke('hub:resume-run', runId),
 
+  rerunNode: (runId: string, nodeId: string): Promise<TaskRun> => ipcRenderer.invoke('hub:rerun-node', runId, nodeId),
   rerunCheckpoint: (runId: string, stageKey: string): Promise<TaskRun> =>
     ipcRenderer.invoke('hub:rerun-checkpoint', runId, stageKey),
 

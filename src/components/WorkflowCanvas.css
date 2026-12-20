@@ -248,7 +248,10 @@
 .wf-access-name:has(input:disabled) { opacity: .55; }
 .wf-access-item { border-top: 1px solid #ffffff14; padding: 6px 0; }
 .wf-access-item summary { font-size: 11px; color: #b9b2db; }
-.wf-access-item pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 155px; overflow: auto; font-size: 11px; padding: 6px; }
+.wf-access pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 155px; overflow: auto; font-size: 11px; padding: 6px; }
+.wf-access-picked details { flex: 1; min-width: 0; color: #e2dafd; }
+.wf-access-picked details[open] { flex-basis: 100%; }
+.wf-access-list:empty { display: none; }
 .wf-access-item select { max-width: 45%; }
 .wf-access-list { max-height: 224px; overflow: auto; overscroll-behavior: contain; }
 .wf-access-picked { border-left: 2px solid #a995ed; background: #af95ff0f; padding: 4px 5px; gap: 2px; }

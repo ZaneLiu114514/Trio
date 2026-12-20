@@ -648,7 +648,7 @@ export function WorkflowCanvas(props: Props) {
         onEdit={() => editNode(menuNode.id)} onClose={() => setNodeMenuId(undefined)} />}
       {editorNode && <aside className="wf-editor-drawer" aria-label="节点参数编辑">
         <header>
-          <div className="min-w-0"><strong>单节点深度自定义工作台</strong><p className="truncate">{editorNode.title || WORKFLOW_NODES[editorNode.kind].label}</p></div>
+          <div className="min-w-0"><strong>节点参数</strong><p className="truncate">{editorNode.title || WORKFLOW_NODES[editorNode.kind].label}</p></div>
           <button type="button" title="关闭节点参数" data-close-node-editor onClick={() => setEditorNodeId(undefined)}><X size={17} /></button>
         </header>
         <div className="wf-editor-scroll">

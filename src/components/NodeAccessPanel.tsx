@@ -12,7 +12,8 @@ function scopeLabel(config: WorkflowNodeConfig) {
   if (!config.mcpBindings) return '全部已启用服务';
   const all = config.mcpBindings.filter(rule => !rule.tools).length;
   const count = config.mcpBindings.reduce((sum, rule) => sum + (rule.tools?.length ?? 0), 0);
-  return [all && (all + ' 个整组服务'), count && (count + ' 个工具')].filter(Boolean).join(' + ') || '待选择';
+  if (config.mcpBindings.some(rule => rule.tools?.length === 0)) return '待选择工具';
+  return [all && (all + ' 个服务全部工具'), count && (count + ' 个工具')].filter(Boolean).join(' + ') || '待选择';
 }
 
 export function nodeAccessLabel(c: WorkflowNodeConfig) {
@@ -70,7 +71,7 @@ function ServerTools({ server, binding, update }: {
         {tools && !tools.length && <p>此服务没有返回工具。</p>}
         {options.length > 6 && <input type="search" value={query} aria-label="查找工具" placeholder="查找工具"
           onChange={e => setQuery(e.target.value)} />}
-        <div className="wf-access-list">{options.filter(name => name.toLowerCase().includes(query.toLowerCase())).map(name => {
+        <div className="wf-access-list">{options.filter(name => options.length <= 6 || name.toLowerCase().includes(query.toLowerCase())).map(name => {
           const tool = tools?.find(item => item.toolName === name);
           return <label key={name} className="wf-access-name" title={tool?.description}>
             <input type="checkbox" checked={selected.includes(name)} data-node-mcp-tool={name}
@@ -99,6 +100,7 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
   const entries = catalog?.skills ?? [];
   const servers = catalog?.servers ?? [];
   const byRef = (ref: NodeSkillRef) => entries.find(item => item.id === ref.id && item.digest === ref.digest);
+  const available = entries.filter(item => !refs.some(ref => ref.id === item.id && ref.digest === item.digest));
   const stale = catalog && refs.some(ref => !byRef(ref));
   const missing = catalog ? rules.filter(rule => !servers.some(s => s.id === rule.serverId)) : [];
   const updateRefs = (skillRefs: NodeSkillRef[]) => latest.current.change({ skillRefs, rebindSkills: undefined });
@@ -141,7 +143,7 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
     finally { setBusy(false); }
   }
   async function removeSkill(skill: NodeSkill) {
-    if (!window.confirm('从本机删除「' + skill.name + '」？其他绑定它的节点也会失效。只想解除绑定时，请取消勾选。')) return;
+    if (!window.confirm('从本机删除「' + skill.name + '」？其他绑定它的节点也会失效。')) return;
     setBusy(true);
     try {
       await window.aiHub.deleteNodeSkill(skill.id);
@@ -161,21 +163,22 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
       <summary><BookOpen size={14} />节点技能<span className={stale ? 'wf-access-warn' : 'wf-access-count'}>
         {stale ? '存在失效绑定' : refs.length ? '已选 ' + refs.length : '未绑定'}</span><ChevronDown size={14} /></summary>
       <div className="wf-access-content">
-        <p>按顺序把正文发给本节点的模型。请先审阅内容，不要放入密钥。演练不会发送。</p>
+        <p>按顺序发送给本节点的模型。请先审阅正文，移除敏感信息。演练时不发送。</p>
         {refs.map((ref, i) => <div key={ref.id} className="wf-access-line wf-access-picked">
-          <span className={catalog && !byRef(ref) ? 'wf-access-warn' : ''}>{i + 1}. {byRef(ref)?.name ?? (catalog ? '已失效，请重新选择' : '读取中…')}</span>
+          {byRef(ref) ? <details><summary title="查看技能正文">{i + 1}. {byRef(ref)?.name}</summary>
+            <pre>{byRef(ref)?.markdown}</pre></details>
+            : <span className="wf-access-warn">{catalog ? '已失效，请重新选择' : '读取中…'}</span>}
           <button type="button" title="上移" disabled={!i} onClick={() => swap(i, -1)}><ArrowUp size={13} /></button>
           <button type="button" title="下移" disabled={i === refs.length - 1} onClick={() => swap(i, 1)}><ArrowDown size={13} /></button>
           <button type="button" title="解除绑定" onClick={() => updateRefs(refs.filter(item => item.id !== ref.id))}><X size={14} /></button>
         </div>)}
-        {entries.length > 4 && <input type="search" placeholder="搜索技能与 SOP" aria-label="搜索技能与 SOP" value={query}
+        {available.length > 4 && <input type="search" placeholder="搜索技能与 SOP" aria-label="搜索技能与 SOP" value={query}
           onChange={e => setQuery(e.target.value)} />}
-        <div className="wf-access-list">{entries.filter(item => item.name.toLowerCase().includes(query.toLowerCase())).map(skill => {
-          const selected = refs.some(ref => byRef(ref)?.id === skill.id);
+        <div className="wf-access-list">{available.filter(item => available.length <= 4 || item.name.toLowerCase().includes(query.toLowerCase())).map(skill => {
           return <div key={skill.id} className="wf-access-item">
             <div className="wf-access-line">
-              <label className="wf-access-name"><input type="checkbox" data-node-skill={skill.id} checked={selected}
-                disabled={!selected && refs.length >= 16} onChange={e => toggle(skill, e.target.checked)} />
+              <label className="wf-access-name"><input type="checkbox" data-node-skill={skill.id} checked={false}
+                disabled={refs.length >= 16} onChange={() => toggle(skill, true)} />
                 <span>{skill.name}</span></label>
               {skill.source === 'sop' ? <span className="wf-access-count">SOP</span>
                 : <button type="button" title="从本机删除" disabled={busy} onClick={() => void removeSkill(skill)}><Trash2 size={13} /></button>}

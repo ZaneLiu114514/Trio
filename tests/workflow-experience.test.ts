@@ -140,3 +140,21 @@ test('重跑编码保留并行分支，重跑复核不重复编码，拒绝失�
   db.upsertRun({ ...third, status: 'completed_merged' });
   await assert.rejects(app.rerunWorkflowNode(id, 'opus'), /尚未合并/);
 });
+
+test('并行节点可同时申请与清理工作树，单次失败不会阻塞后续创建', async t => {
+  const { gitMgr, root } = setup(t);
+  const repo = path.join(root, 'repo');
+  fs.mkdirSync(repo);
+  await runGit(['init', '-q'], repo);
+  await runGit(['-c','user.name=Trio Test','-c','user.email=trio@example.invalid','commit','--allow-empty','-m','test(git): 创建并发任务基线'], repo);
+  const sha = await runGit(['rev-parse','HEAD'], repo);
+  const tasks = Array.from({length: 4}, (_, i) => gitMgr.createChildWorktree(repo,'parallel','graph-'+i,sha));
+  const invalid = assert.rejects(runGit(['worktree','remove','does-not-exist'], repo));
+  const last = gitMgr.createChildWorktree(repo,'parallel','graph-last',sha);
+  const [children, final] = await Promise.all([Promise.all(tasks),last,invalid]);
+  await Promise.all([...children, final].map(async child => {
+    assert.equal(await runGit(['rev-parse','HEAD'], child.worktreePath),sha);
+    await gitMgr.removeChildWorktree(repo, child.worktreePath, child.branchName);
+  }));
+  assert.equal((await runGit(['worktree','list','--porcelain'],repo)).split('\n').filter(line=>line.startsWith('worktree ')).length,1);
+});

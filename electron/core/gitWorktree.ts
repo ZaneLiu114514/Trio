@@ -12,7 +12,27 @@ export interface GitCommandResult {
   code: number;
 }
 
+// Git for Windows can observe a sibling's half-created commondir during concurrent worktree add.
+const worktreeWrites = new Map<string, Promise<void>>();
+
 export async function runGit(args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
+  if (args[0] !== 'worktree' || !['add', 'prune', 'remove'].includes(args[1])) return executeGit(args, cwd, env);
+  const repo = path.resolve(cwd);
+  const key = process.platform === 'win32' ? repo.toLowerCase() : repo;
+  const previous = worktreeWrites.get(key);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  worktreeWrites.set(key, pending);
+  try {
+    await previous;
+    return await executeGit(args, cwd, env);
+  } finally {
+    release();
+    if (worktreeWrites.get(key) === pending) worktreeWrites.delete(key);
+  }
+}
+
+async function executeGit(args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
       cwd,

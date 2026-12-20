@@ -5,7 +5,7 @@ import type { ModelSpec } from '../types/ipc';
 import { CHANNEL_LABELS } from '../constants/ui';
 
 const channels = [
-  ['', '默认'], ['cli_sdk', CHANNEL_LABELS.cli_sdk], ['api_harness', CHANNEL_LABELS.api_harness], ['dry_run_sim', CHANNEL_LABELS.dry_run_sim],
+  ['', '继承会话'], ['model', CHANNEL_LABELS.model], ['dry_run_sim', CHANNEL_LABELS.dry_run_sim],
 ] as const;
 const thinkingLevels = ['medium', 'high', 'xhigh', 'max'];
 
@@ -27,7 +27,7 @@ export function nodeConfigurationSummary(node: WorkflowNode, models: ModelSpec[]
     if (modelId?.startsWith('local:')) return [models.find(item => item.id === modelId)?.displayName ?? '待绑定本地模型',
       c[fields.channel] === 'dry_run_sim' ? '演练' : '本机推理'].join(' · ');
     const model = models.find((entry) => entry.id === modelId)?.displayName ?? modelId ?? '默认模型';
-    const channel = channels.find(([value]) => value === (c[fields.channel] ?? ''))?.[1] ?? '默认';
+    const channel = c[fields.channel] ? CHANNEL_LABELS[c[fields.channel]!] : '继承会话';
     return [c.customModelOverride || model, channel, c[fields.thinking] || '默认思考档位'].join(' · ');
   }
   if (node.kind === 'plan_consensus_gate') {
@@ -82,18 +82,17 @@ export function WorkflowNodeSwitch({ node, models, style, onChange, onToggleBypa
         <div className="wf-switch-models">
           {models.map((model) => (
             <button type="button" key={model.id} data-node-model={model.id} aria-pressed={node.config[fields.model] === model.id}
-              className="wf-menu-row" onClick={() => onChange({ [fields.model]: model.id, customModelOverride: undefined,
-                ...(model.vendor === 'local' || local ? { [fields.channel]: model.vendor === 'local' ? 'api_harness' : undefined } : {}) })}>
+              className="wf-menu-row" onClick={() => onChange({ [fields.model]: model.id, customModelOverride: undefined })}>
               <span className="truncate">{model.displayName}</span>
               {node.config[fields.model] === model.id && <Check size={14} />}
             </button>
           ))}
         </div>
-        <div className="wf-switch-label">执行通道</div>
+        <div className="wf-switch-label">执行方式</div>
         <div className="wf-switch-grid">
-          {channels.filter(([id]) => !local || id === 'api_harness' || id === 'dry_run_sim').map(([id, label]) => <button key={id} type="button"
-            aria-pressed={(node.config[fields.channel] ?? '') === id}
-            onClick={() => onChange({ [fields.channel]: id || undefined })}>{local && id === 'api_harness' ? '本机' : label}</button>)}
+          {channels.map(([id, label]) => <button key={id} type="button"
+            aria-pressed={(node.config[fields.channel] === 'dry_run_sim' ? 'dry_run_sim' : node.config[fields.channel] ? 'model' : '') === id}
+            onClick={() => onChange({ [fields.channel]: id || undefined })}>{local && id === 'model' ? '本机' : label}</button>)}
         </div>
         {!local && <><div className="wf-switch-label">思考档位</div>
         <div className="wf-switch-grid">

@@ -16,7 +16,7 @@ import { WorkflowShareModal } from './components/WorkflowShareModal';
 import { WorkflowLibrary } from './components/WorkflowLibrary';
 import { SopCaptureModal } from './components/SopCaptureModal';
 import { CATALOG, routeWorkflow, supportsWorkflowSop, type RoutingMode } from '../electron/core/workflowCatalog.ts';
-import { routingEndpoint } from '../electron/core/routingModels.ts';
+import { availableRouters } from '../electron/core/routingModels.ts';
 import type { WorkflowSwitchProps } from './components/WorkflowSwitchMenu';
 import { buildGraphFromLegacyConfig, BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_NODES, type WorkflowGraph } from '../electron/core/workflowGraph.ts';
 import type { InspectorTab } from './constants/ui';
@@ -219,18 +219,19 @@ export const App: React.FC = () => {
     attachments: draftAttachments.length, fileCount, budget: config?.defaultSwitches.maxAgentCallsPerRun }),
     [draftInstruction, acceptance.criteria, acceptance.privateCriteria, draftPinnedFiles, draftAttachments.length, fileCount, config?.defaultSwitches.maxAgentCallsPerRun]);
   const router = config?.routingModelId && !Object.values(config.defaultRoleBindings).some(binding => binding.channel === 'dry_run_sim')
-    && (config.defaultSwitches.maxAgentCallsPerRun ?? 36) > 3 ? allModels.find(model => model.id === config.routingModelId && routingEndpoint(model, config.credentials)) : undefined;
+    && (config.defaultSwitches.maxAgentCallsPerRun ?? 36) > 3 ? availableRouters(allModels, config.credentials, config.modelRoutes).find(model => model.id === config.routingModelId) : undefined;
   const selectedGraph = routing === 'auto' ? route.graph : draftGraph;
   const displayGraph = useMemo(() => activeRun
     ? activeRun.workflowGraph ?? buildGraphFromLegacyConfig(activeRun.stageConfig, activeRun.topology, activeRun.roleBindings, activeRun.switches)
     : selectedGraph, [activeRun, selectedGraph]);
 
   const currentBatchChannel = useMemo<ChannelMode | 'mixed'>(() => {
-    const inherited = new Set(Object.values(config?.defaultRoleBindings ?? {}).map((binding) => binding.channel));
-    const fallback: ChannelMode | 'mixed' = inherited.size > 1 ? 'mixed' : [...inherited][0] ?? 'cli_sdk';
+    const mode = (channel: ChannelMode) => channel === 'dry_run_sim' ? 'dry_run_sim' : 'model';
+    const inherited = new Set(Object.values(config?.defaultRoleBindings ?? {}).map(binding => mode(binding.channel)));
+    const fallback: ChannelMode | 'mixed' = inherited.size > 1 ? 'mixed' : [...inherited][0] ?? 'model';
     const channels = new Set<ChannelMode | 'mixed'>(selectedGraph.nodes.flatMap((node) => {
-      if (node.kind === 'delivery_output') return [node.config.finalAuditorChannel ?? fallback];
-      if (Object.hasOwn(WORKFLOW_NODES[node.kind].config, 'modelSpecId')) return [node.config.channel ?? fallback];
+      if (node.kind === 'delivery_output') return [node.config.finalAuditorChannel ? mode(node.config.finalAuditorChannel) : fallback];
+      if (Object.hasOwn(WORKFLOW_NODES[node.kind].config, 'modelSpecId')) return [node.config.channel ? mode(node.config.channel) : fallback];
       return [];
     }));
     return channels.size > 1 ? 'mixed' : [...channels][0] ?? fallback;
@@ -281,8 +282,7 @@ export const App: React.FC = () => {
   const handleBatchChannelChange = (channel: ChannelMode) => {
     if (!config) return;
     const nextGraph = { ...draftGraph, nodes: draftGraph.nodes.map((node) => {
-      const local = (node.kind === 'delivery_output' ? node.config.finalAuditorModelSpecId : node.config.modelSpecId)?.startsWith('local:');
-      const nextChannel: ChannelMode = local && channel !== 'dry_run_sim' ? 'api_harness' : channel;
+      const nextChannel: ChannelMode = channel === 'dry_run_sim' ? channel : 'model';
       if (node.kind === 'delivery_output') return { ...node, config: { ...node.config, finalAuditorChannel: nextChannel } };
       if (!Object.hasOwn(WORKFLOW_NODES[node.kind].config, 'modelSpecId')) return node;
       return { ...node, config: { ...node.config, channel: nextChannel } };

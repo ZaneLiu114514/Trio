@@ -636,6 +636,7 @@ export function WorkflowCanvas(props: Props) {
         </div>}
         {nodeState && <>
           {!!nodeState.calls && <p>调用 {nodeState.calls} 次{nodeState.totalTokens ? ` · ${nodeState.totalTokens} tokens` : ''}</p>}
+          {!!nodeState.routeAttempts?.length && <p>最近使用 · {nodeState.routeAttempts.join(' → ')}</p>}
           <pre>{nodeState.summary || '暂无输出'}</pre></>}
       </aside>}
       {menuNode && <WorkflowNodeSwitch node={menuNode} models={models} style={nodeMenuStyle(menuNode)}

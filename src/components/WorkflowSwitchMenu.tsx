@@ -23,7 +23,7 @@ export interface WorkflowSwitchProps {
 }
 
 const channelChoices = [
-  ['cli_sdk', '本地 CLI / SDK'], ['api_harness', 'API 直连'], ['dry_run_sim', '零配额演练'],
+  ['model', '按模型设置'], ['dry_run_sim', '零配额演练'],
 ] as const;
 
 export function WorkflowSwitchMenu({ graph, library, channel, onSelect, onSetChannel, onShowView, onCreate,
@@ -131,9 +131,9 @@ export function WorkflowSwitchMenu({ graph, library, channel, onSelect, onSetCha
             </button>)}
 
         </div>
-        <div className="mt-2 border-t border-white/10 px-1 pt-2" aria-label="批量切换执行通道">
-          <div className="px-1 pb-1 text-[11px] font-medium text-zinc-400">批量切换执行通道</div>
-          <div className="grid grid-cols-3 gap-1">
+        <div className="mt-2 border-t border-white/10 px-1 pt-2" aria-label="执行方式">
+          <div className="px-1 pb-1 text-[11px] font-medium text-zinc-400">执行方式</div>
+          <div className="grid grid-cols-2 gap-1">
             {channelChoices.map(([value, name]) => <button key={value} type="button" aria-pressed={channel === value}
               className={`rounded-md px-1 py-1.5 text-[10.5px] hover:bg-white/10 ${channel === value ? 'bg-violet-400/20 text-violet-100' : 'bg-white/5'}`}
               onClick={() => onSetChannel(value)}>{name}</button>)}

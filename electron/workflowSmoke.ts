@@ -99,6 +99,19 @@ export function workflowSmokeScript(): string {
         !!settings().querySelector('[title="使用官方 CLI 登录 Google 账号"]') === (mode !== 'sdk'), 'wrong Antigravity fields: ' + mode);
     }
     writeText(settings().querySelector('input[placeholder="sk-..."]'), 'smoke-classifier-fixture');
+    const routingPanel = settings().querySelector('[aria-label="模型通道优先级"]');
+    check(routingPanel.querySelector('select').value === 'neon', 'route editor should open on Neon');
+    clickText('添加 API', routingPanel);
+    await wait(() => routingPanel.querySelector('[data-route-kind="api"]'), 'custom route missing');
+    clickText('保存并刷新环境', settings());
+    await wait(() => settings()?.querySelector('[role="alert"]')?.textContent.includes('密钥'), 'empty API allowed');
+    const routeRow = routingPanel.querySelector('[data-route-kind="api"]');
+    writeText(routeRow.querySelector('input[type="url"]'), 'https://test.invalid/v1');
+    writeText(routeRow.querySelector('input[type="password"]'), 'offline-route-fixture');
+    click('[aria-label="上移API #1"]', routingPanel);
+    await wait(() => routingPanel.querySelectorAll('li')[1].dataset.routeKind === 'api', 'route reorder failed');
+    click('[aria-label="移除默认 API"]', routingPanel);
+    await wait(() => routingPanel.querySelectorAll('li').length === 2, 'route removal failed');
     click('[data-settings-tab="qq_push"]', settings());
     await wait(() => settings()?.innerText.includes('启用任务通知与'), 'Notification settings did not render');
     click('[data-settings-tab="mcp"]', settings());
@@ -115,7 +128,7 @@ export function workflowSmokeScript(): string {
     await wait(() => updates.innerText.includes('检查未完成'), 'offline check failure missing');
     const guardrails = await wait(() => settings()?.querySelector('[aria-label="全局运行安全护栏"]'), 'system guardrails did not render');
     const failover = [...guardrails.querySelectorAll('label')]
-      .find((label) => label.textContent.includes('自动判断时允许切换至备选通道'))?.querySelector('input');
+      .find((label) => label.textContent.includes('自动判断时允许切换至备选模型'))?.querySelector('input');
     check(failover?.checked, 'default failover checkbox missing');
     failover.click();
     await wait(async () => (await config()).defaultSwitches.enableAutoFailover === false, 'guardrail was not saved');
@@ -137,6 +150,7 @@ export function workflowSmokeScript(): string {
     const localId = (await config()).customModels.find(model => model.vendor === 'local')?.id;
     check(localId?.startsWith('local:'), 'local model was not saved');
     check((await config()).routingModelId === 'astra', 'cloud router was not saved');
+    check((await config()).modelRoutes.neon.map(item => item.kind).join(',') === 'cli,api', 'Neon order was not saved');
 
     const taskField = () => document.querySelector('textarea[aria-label="任务指令"]');
     writeText(taskField(), '修改按钮颜色');
@@ -226,15 +240,18 @@ export function workflowSmokeScript(): string {
     await wait(switchMenu, 'node click did not open the switch menu');
     check(!editor(), 'node click opened the parameter drawer');
     click('[data-node-model="' + localId + '"]', switchMenu());
-    await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('本机推理'), 'local node binding missing');
+    await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('smoke-local'), 'local node binding missing');
     check(!switchMenu().innerText.includes('CLI/SDK'), 'local model exposed CLI channel');
     const otherModel = switchMenu().querySelector('[data-node-model][aria-pressed="false"]');
     check(otherModel, 'quick model list did not render');
     const modelName = otherModel.textContent.trim();
     otherModel.click();
     await wait(() => planner().querySelector('.wf-node-summary').textContent.includes(modelName), 'quick model switch did not update the node');
-    clickText('API', switchMenu());
-    await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('API'), 'quick channel switch did not update the node');
+    check(!switchMenu().innerText.includes('CLI/SDK') && !switchMenu().innerText.includes('API 直连'), 'node exposed transport selection');
+    clickText('按模型', switchMenu());
+    await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('按模型'), 'model mode missing');
+    clickText('演练', switchMenu());
+    await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('演练'), 'simulation mode missing');
     clickText('max', switchMenu());
     await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('max'), 'quick thinking switch did not update the node');
     click('[data-open-node-editor]', switchMenu());

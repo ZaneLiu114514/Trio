@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { LocalModelSettings } from './LocalModelSettings';
 import { ChannelTestPanel } from './ChannelTestPanel';
 import { canonicalModelId } from '../../electron/core/modelAliases.ts';
-import { availableRouters, routingEndpoint } from '../../electron/core/routingModels.ts';
+import { availableRouters, resolveRoutes, validModelRoutes } from '../../electron/core/routingModels.ts';
+import type { ModelRoutes } from '../../electron/core/types.ts';
+import { ModelRouteSettings } from './ModelRouteSettings';
 import { UpdatePanel } from './UpdatePanel';
 import type { UpdateState } from '../../electron/core/updater.ts';
 import {
@@ -144,7 +146,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
   const [customModels, setCustomModels] = useState<ModelSpec[]>([...config.customModels]);
   const [routingModelId, setRoutingModelId] = useState(config.routingModelId ?? 'neon');
-  const routers = availableRouters([...builtinModels, ...customModels], creds);
+  const [modelRoutes, setModelRoutes] = useState<ModelRoutes>(config.modelRoutes ?? {});
+  const [saveError, setSaveError] = useState('');
+  const models = [...builtinModels, ...customModels];
+  const routers = availableRouters(models, creds, modelRoutes);
   const router = routers.find(model => model.id === routingModelId);
   const cloud = routers.filter(model => model.vendor !== 'local');
   const [wakeShortcut, setWakeShortcut] = useState(config.globalWakeShortcut ?? 'Alt+Shift+Space');
@@ -377,6 +382,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const removeCustomModel = (id: string) => {
     if (routingModelId === id) setRoutingModelId('');
     setCustomModels((prev) => prev.filter((m) => m.id !== id));
+    setModelRoutes(prev => { const next = { ...prev }; delete next[id]; return next; });
   };
 
   const persistRemoteSettings = async (settings: NotificationSettings) => {
@@ -512,11 +518,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleSave = async () => {
+    setSaveError('');
+    try { validModelRoutes(models, modelRoutes); }
+    catch (error) {
+      setActiveTab('channels');
+      setSaveError(error instanceof Error ? error.message : '请检查模型的通道配置。');
+      return;
+    }
     setSaving(true);
     try {
       await onSave({
         credentials: creds,
-        customModels,
+        customModels, modelRoutes,
         routingModelId: routingModelId === 'neon' ? 'neon' : router?.id ?? '',
         minimizeToTray,
         globalWakeShortcut: wakeShortcut.trim(),
@@ -524,6 +537,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         mcpServers,
       });
       onClose();
+    } catch {
+      setSaveError('设置未保存，请检查配置后重试。');
     } finally {
       setSaving(false);
     }
@@ -582,6 +597,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
           {activeTab === 'channels' && (
             <>
+              <ModelRouteSettings models={models} credentials={creds} routes={modelRoutes}
+                onChange={next => { setModelRoutes(next); setSaveError(''); }} />
               <ChannelTestPanel credentials={creds} models={builtinModels} />
               <div className="space-y-3">
                 <div className="flex items-center gap-1.5 text-[12px] font-semibold text-zinc-200">
@@ -1477,7 +1494,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </label>
                 <label className="flex items-center justify-between gap-3 text-[12px]">
-                  自动判断时允许切换至备选通道
+                  自动判断时允许切换至备选模型（当前模型的通道全部失败后）
                   <input type="checkbox" checked={config.defaultSwitches.enableAutoFailover !== false}
                     onChange={(event) => onToggleSwitch('enableAutoFailover', event.target.checked)}
                     className="accent-violet-300" />
@@ -1590,8 +1607,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     onChange={event => setRoutingModelId(event.target.value)}>
                     <option value="neon">Gemini Neon（默认）</option>
                     <option value="">关闭模型分类，仅用离线规则</option>
-                    <optgroup label="云端 API">
-                      {!cloud.length && <option disabled>先在「通道与凭据」中配置 API Key</option>}
+                    <optgroup label="云端模型">
+                      {!cloud.length && <option disabled>请先在「通道与凭据」配置模型</option>}
                       {cloud.filter(model => model.id !== 'neon').map(model => <option key={model.id} value={model.id}>云端 · {model.displayName}</option>)}
                     </optgroup>
                     <optgroup label="本机服务">
@@ -1600,10 +1617,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </optgroup>
                   </select>
                   {router && router.vendor !== 'local' && <span role="status" className="block text-amber-200">
-                    任务描述和文字验收条件经凭据遮蔽后将发送到 {new URL(routingEndpoint(router, creds)!.base).host}，可能产生 API 费用。请勿输入敏感内容。
+                    {resolveRoutes(router, creds, modelRoutes).filter(item => item.kind !== 'cli' || router.preferredCliDriver !== 'custom_cli')
+                      .map(item => item.kind === 'api' ? new URL(item.base).host : item.label).join(' → ')}
+                    <br/>脱敏需求及公开验收条件将按此顺序发送，可能产生 API 费用。请勿输入敏感内容。
                   </span>}
-                  {routingModelId && !router && <span className="block text-amber-200">{routingModelId === 'neon' ? '请先配置 Gemini API，未配置时仅用离线规则。' : '当前模型不可用，保存后将改用离线规则。'}</span>}
-                  <span className="block text-zinc-400">自动模式发送时最多分类一次，计入预算。附带文件和图片数量，不读取文件、图片或验收命令。演练、手动固定或预算不足时跳过。超时或建议不可靠时回退到规则。跨站自定义地址需独立密钥。</span>
+                  {routingModelId && !router && <span className="block text-amber-200">当前模型没有可用的分类通道，将使用离线规则。</span>}
+                  <span className="block text-zinc-400">发送时按模型顺序尝试，每次计入预算。只附带文件和图片数量。演练、手动固定或预算不足时跳过。所有可用通道都失败时才用离线规则。分类不执行自定义命令模板。</span>
                 </label>
                 {customModels.length > 0 && (
                   <div className="space-y-1.5">
@@ -1724,6 +1743,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-white/[0.07] flex items-center justify-end gap-2 shrink-0">
+          {saveError && <span role="alert" className="mr-auto text-xs text-red-300">{saveError}</span>}
           <button
             type="button"
             onClick={onClose}

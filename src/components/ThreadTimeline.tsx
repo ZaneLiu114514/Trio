@@ -278,7 +278,8 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
           </div>}
           {run.routingDecision && <p className="text-[11px] text-zinc-400" data-routing-decision>
             {({ rules: '本地规则', model: run.routingDecision.cloud ? '云端分类' : '本机分类', fallback: '回退到规则' })[run.routingDecision.source]}
-            {run.routingDecision.modelName && ` · ${run.routingDecision.modelName}`} · {run.routingDecision.reason}
+            {run.routingDecision.modelName && ` · ${run.routingDecision.modelName}`}
+            {!!run.routingDecision.attempts?.length && ' · ' + run.routingDecision.attempts.join(' → ')} · {run.routingDecision.reason}
             {' · 预计至少 '}{run.routingDecision.minimum} 次调用 {run.routingDecision.warning}
           </p>}
           {run.acceptance?.criteria && <div className="text-xs text-zinc-300 whitespace-pre-wrap break-words">

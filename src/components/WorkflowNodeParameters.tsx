@@ -52,18 +52,17 @@ export function NodeParameters({ node, models, change, rename }: { node: Workflo
       {modelConfig && (!final || c.enableFinalAudit) && <>
         <label className="wf-field">模型<select value={modelId ?? ''} onChange={(e) => {
           const id = e.target.value;
-          change({ [final ? 'finalAuditorModelSpecId' : 'modelSpecId']: id, customModelOverride: undefined,
-            ...(id.startsWith('local:') || local ? { [final ? 'finalAuditorChannel' : 'channel']: id.startsWith('local:') ? 'api_harness' : undefined } : {}) });
+          change({ [final ? 'finalAuditorModelSpecId' : 'modelSpecId']: id, customModelOverride: undefined });
         }}>
           {!models.some((m) => m.id === modelId) && <option value={modelId ?? ''}>{local ? '待绑定本地模型' : modelId || '继承会话'}</option>}
           {models.map((m) => <option key={m.id} value={m.id}>{m.displayName}</option>)}
         </select></label>
-        <label className="wf-field">通道<select value={channel ?? ''} onChange={(e) => {
+        <label className="wf-field">执行方式<select value={channel === 'dry_run_sim' ? channel : channel ? 'model' : ''} onChange={(e) => {
           const channel = (e.target.value || undefined) as WorkflowNodeConfig['channel'];
           change(final ? { finalAuditorChannel: channel } : { channel });
         }}>
-          {!local && <><option value="">继承会话</option><option value="cli_sdk">CLI / SDK</option></>}
-          <option value="api_harness">{local ? '本机推理' : 'API Harness'}</option><option value="dry_run_sim">演练</option>
+          <option value="">继承会话</option><option value="model">{local ? '本机推理' : '按模型设置'}</option>
+          <option value="dry_run_sim">演练</option>
         </select></label>
         {!local && <label className="wf-field">思考等级<select value={thinking ?? ''} onChange={(e) =>
           change(final ? { finalAuditorThinking: e.target.value } : { thinkingLevel: e.target.value })}>
@@ -71,8 +70,8 @@ export function NodeParameters({ node, models, change, rename }: { node: Workflo
           {thinking && !THINKING_LEVEL_PRESETS.some((level) => level === thinking) && <option>{thinking}</option>}
           {THINKING_LEVEL_PRESETS.map((level) => <option key={level}>{level}</option>)}
         </select></label>}
-        <label className="wf-field">模型 Slug<input placeholder="继承模型标识" value={c.customModelOverride ?? ''}
-          onChange={(e) => change({ customModelOverride: e.target.value })} /></label>
+        {c.customModelOverride && <p>旧版模型名覆盖 · {c.customModelOverride}
+          <button type="button" onClick={() => change({ customModelOverride: undefined })}>使用模型默认值</button></p>}
       </>}
       {kind === 'reviewer' && <label className="wf-field">审计重点<select value={c.auditFocus}
         onChange={(e) => change({ auditFocus: e.target.value as WorkflowNodeConfig['auditFocus'] })}>

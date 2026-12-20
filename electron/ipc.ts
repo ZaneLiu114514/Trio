@@ -467,6 +467,8 @@ export function registerIpcHandlers(params: {
       ...Object.values(config.credentials), config.lastRepoPath, config.notificationSettings.onebotAccessToken,
       config.notificationSettings.webhookUrl,
       ...config.customModels.flatMap((model) => [model.customApiKey, model.customBaseUrl]),
+      ...Object.values(config.modelRoutes ?? {}).flatMap(routes =>
+        routes?.flatMap(entry => entry.kind === 'api' ? [entry.apiKey, entry.baseUrl] : []) ?? []),
     ].filter((value): value is string => typeof value === 'string' && value.length >= 4)
       .sort((a, b) => b.length - a.length);
   }

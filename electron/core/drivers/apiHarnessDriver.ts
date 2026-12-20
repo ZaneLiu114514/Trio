@@ -1,3 +1,4 @@
+import { classifyFailure } from '../deliveryFailure.ts';
 import { tokenCount, UsageTracker } from './usage.ts';
 import { mcpManager, type McpToolInfo } from '../mcpManager.ts';
 import type { ApiProtocol, ModelSpec } from '../types.ts';
@@ -12,7 +13,11 @@ import {
 const MAX_TOOL_TURNS = 24;
 
 async function requestModel(ctx: DriverInvokeContext, endpoint: string, options: RequestInit) {
-  if (!ctx.connectivityTest) return fetch(endpoint, options);
+  if (!ctx.connectivityTest) {
+    const timeout = AbortSignal.timeout(180_000);
+    return fetch(endpoint, { ...options, redirect: 'error',
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
+  }
   const response = await fetch(endpoint, { ...options, redirect: 'manual' });
   if (!response.ok) {
     await response.body?.cancel();
@@ -108,7 +113,7 @@ async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: Us
   let truncated = false;
   const calls = new Map<number, NonNullable<OpenAiMessage['tool_calls']>[number]>();
   for await (const data of readProviderResponse<OpenAiResponse>(resp)) {
-    if (data.error) throw new Error(data.error.message || 'OpenAI stream error.');
+    if (data.error) throw new Error(classifyFailure(data.error.message).reason);
     reported = data.usage ?? reported;
     const choice = data.choices?.[0];
     truncated ||= choice?.finish_reason === 'length';
@@ -148,7 +153,7 @@ async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: Us
   let truncated = false;
   const parts: GeminiPart[] = [];
   for await (const data of readProviderResponse<GeminiResponse>(resp)) {
-    if (data.error) throw new Error(data.error.message || 'Gemini stream error.');
+    if (data.error) throw new Error(classifyFailure(data.error.message).reason);
     reported = data.usageMetadata ?? reported;
     truncated ||= data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
     for (const part of data.candidates?.[0]?.content?.parts ?? []) {
@@ -281,7 +286,7 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
   };
   for await (const data of readProviderResponse<AnthropicResponse>(resp)) {
     if (data.error) {
-      throw new Error(['Anthropic API', data.error.type, data.error.message].filter(Boolean).join(': '));
+      throw new Error(classifyFailure([data.error.type, data.error.message].join(' ')).reason);
     }
     const metrics = data.message?.usage ?? data.usage;
     truncated ||= (data.delta?.stop_reason ?? data.stop_reason) === 'max_tokens';
@@ -367,7 +372,8 @@ async function runAnthropicNativeLoop(
       resp = await request(thinking);
     }
     if (!resp.ok) {
-      throw new Error('Anthropic Messages API HTTP ' + resp.status + ': ' + (await resp.text()).slice(0, 800));
+      await resp.body?.cancel();
+      throw new Error('Anthropic Messages API HTTP ' + resp.status);
     }
     const { content, reported, truncated } = await collectAnthropic(resp, ctx, usage);
     const finalText = content.filter((block) => block.type === 'text').map((block) => block.text ?? '').join('').trim();
@@ -517,8 +523,8 @@ async function runOpenAiCompatibleLoop(
       resp = await request();
     }
     if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error('OpenAI Compatible API HTTP ' + resp.status + ': ' + errText.slice(0, 800));
+      await resp.body?.cancel();
+      throw new Error('OpenAI Compatible API HTTP ' + resp.status);
     }
 
     const { msg, reported, truncated } = await collectOpenAi(resp, ctx, usage);
@@ -578,7 +584,7 @@ async function runGeminiNativeLoop(
     ctx.credentials.geminiBaseUrl ||
     'https://generativelanguage.googleapis.com/v1beta'
   ).replace(/\/+$/, '');
-  const modelEndpoint = baseUrl + '/models/' + encodeURIComponent(ctx.modelId);
+  const modelEndpoint = baseUrl + '/models/' + encodeURIComponent(ctx.modelId.replace(/^models\//, ''));
 
   const mcpDecls = await loadMcpToolDeclarations(ctx);
   const toolDecls = [...getToolDeclarations(policy), ...mcpDecls];
@@ -648,8 +654,9 @@ async function runGeminiNativeLoop(
 
     const usage = tracker ??= new UsageTracker();
     const request = (stream: boolean) => requestModel(ctx,
-      modelEndpoint + (stream ? ':streamGenerateContent?alt=sse&' : ':generateContent?') + 'key=' + encodeURIComponent(apiKey),
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctx.signal },
+      modelEndpoint + (stream ? ':streamGenerateContent?alt=sse' : ':generateContent'),
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify(body), signal: ctx.signal },
     );
     let resp = await request(true);
     if (resp.status === 400) {
@@ -662,8 +669,8 @@ async function runGeminiNativeLoop(
       resp = await request(false);
     }
     if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error('Gemini API HTTP ' + resp.status + ': ' + errText.slice(0, 800));
+      await resp.body?.cancel();
+      throw new Error('Gemini API HTTP ' + resp.status);
     }
 
     const { parts, reported, truncated } = await collectGemini(resp, ctx, usage);

@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { HubDatabase } from '../electron/core/db.ts';
+import { createDefaultRoleBindings, DEFAULT_CREDENTIALS } from '../electron/core/defaults.ts';
+import { invokeRoleAgent, type RoleTurnOptions } from '../electron/core/drivers/index.ts';
+import { makeLocalModel } from '../electron/core/localModels.ts';
+import { resolveRoutes } from '../electron/core/routingModels.ts';
+import type { ModelRoute } from '../electron/core/types.ts';
+import { selectWorkflow } from '../electron/core/workflowRouter.ts';
+
+const verdict = JSON.stringify({ id: 'reproduce', risk: 'normal', confidence: 0.96 });
+
+async function fixture(context: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'trio-route-test-'));
+  const log = join(dir, 'calls');
+  const bridge = join(dir, 'fake.cjs');
+  const dbFile = join(dir, 'trio.db');
+  const db = new HubDatabase(dbFile);
+  const fake = (success = false, write = false) => writeFileSync(bridge, [
+    'const fs = require("node:fs");',
+    'const input = JSON.parse(fs.readFileSync(0, "utf8"));',
+    'fs.appendFileSync(' + JSON.stringify(log) + ', JSON.stringify(input) + "\\n");',
+    write ? 'fs.writeFileSync("changed.txt","done");' : '',
+    'console.log(JSON.stringify(' + JSON.stringify(success
+      ? { type: 'done', final_text: verdict } : { type: 'error', message: 'HTTP 429' }) + '));',
+  ].join('\n'));
+  fake();
+  const calls: { url: string; auth?: string; body: any; gemini?: string }[] = [];
+  const server = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += String(chunk);
+    const url = req.url!;
+    calls.push({ url, auth: req.headers.authorization, body: JSON.parse(data), gemini: String(req.headers['x-goog-api-key'] ?? '') });
+    if (url.startsWith('/busy/')) return res.writeHead(429).end('private-error-text');
+    if (url.startsWith('/redirect/')) return res.writeHead(307, { Location: '/wrong' }).end();
+    if (url.startsWith('/fail/')) return res.writeHead(503).end('private-error-text');
+    const reply = url.startsWith('/invalid/') ? 'invalid' : verdict;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(url.includes(':') ? { candidates: [{ content: { parts: [{ text: reply }] } }] }
+      : { choices: [{ message: { content: reply } }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  context.after(() => {
+    server.closeAllConnections();
+    server.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = 'http://127.0.0.1:' + address.port;
+  const api = (name: string, native = false): ModelRoute => ({ kind: 'api',
+    baseUrl: base + '/' + name, apiKey: 'fixture-' + name, modelId: name + '-deployment',
+    protocol: native ? 'gemini_native' : 'openai_compatible' });
+  const credentials = { ...DEFAULT_CREDENTIALS, antigravityMode: 'sdk' as const, pythonPath: process.execPath,
+    geminiApiKey: 'never-share', geminiBaseUrl: base + '/wrong' };
+  const save = (...neon: ModelRoute[]) => db.saveConfig({ credentials, modelRoutes: { neon } });
+  const config = save({ kind: 'cli' }, api('busy'), api('second', true));
+  const opts: RoleTurnOptions = { db, cwd: dir, agyBridgeScriptPath: bridge, slotId: 'executor_lead',
+    binding: createDefaultRoleBindings().executor_lead, purposeTag: 'test', userPrompt: 'fixture', systemPrompt: 'test',
+    writable: false, allowShellCommands: false, allowMcpTools: false };
+  const classify = (budget = 20) => selectWorkflow({ instruction: 'private', pinnedFiles: ['private/file'], budget },
+    'masked', db.resolveModelSpec('neon'), false, credentials, { bridgePath: bridge, routes: db.getConfig().modelRoutes });
+  return { calls, opts, classify, api, save, log, fake, config, dbFile, db, dir };
+}
+
+test('Neon classification and execution share CLI → 429 → native API with separate credentials', async context => {
+  const { calls, opts, classify, log, dbFile, config, db } = await fixture(context);
+  const reopened = new HubDatabase(dbFile);
+  try { assert.deepEqual(reopened.getConfig().modelRoutes, JSON.parse(JSON.stringify(config.modelRoutes))); }
+  finally { reopened.close(); }
+  const selection = await classify();
+  assert.equal(selection.calls, 3);
+  assert.equal(selection.decision.source, 'model');
+  assert.equal(selection.graph.id, 'reproduce');
+  const payload = JSON.parse(readFileSync(log, 'utf8'));
+  assert.equal(payload.writable, false);
+  assert.ok(!existsSync(payload.cwd));
+  assert.equal(JSON.parse(payload.prompt).task, 'masked');
+  assert.doesNotMatch(payload.prompt, /private/);
+  const switches: string[][] = [];
+  let spent = 0;
+  const result = await invokeRoleAgent({ ...opts, binding: { ...opts.binding, channel: 'api_harness' },
+    onBeforeInvoke: () => { spent++; }, onFailover: (...info) => switches.push(info),
+    onDeliveryFailure: async () => assert.fail('must not prompt before exhausting the chain') });
+  assert.equal(result.finalText, verdict);
+  assert.equal(spent, 3);
+  assert.equal(switches.length, 2);
+  assert.deepEqual(selection.decision.attempts, ['CLI / SDK', 'API #1', 'API #2']);
+  assert.deepEqual(result.attempts, selection.decision.attempts);
+  assert.equal(calls.length, 4);
+  for (const i of [0, 2]) {
+    assert.equal(calls[i].auth, 'Bearer fixture-busy');
+    assert.equal(calls[i].body.model, 'busy-deployment');
+    assert.equal(calls[i].url, '/busy/chat/completions');
+    assert.match(calls[i + 1].url, /^\/second\/models\/second-deployment:/);
+    assert.equal(calls[i + 1].gemini, 'fixture-second');
+    assert.equal(calls[i + 1].auth, undefined);
+  }
+  assert.doesNotMatch(JSON.stringify([selection, result, switches]), /fixture-|never-share|private-error|127\.0\.0/);
+  assert.doesNotMatch(JSON.stringify(db.getConfig().defaultRoleBindings), /fixture-/);
+});
+
+test('first success stops, explicitly reordered API wins, invalid classifier output and redirects fall through', async context => {
+  const { fake, classify, calls, opts, api, save } = await fixture(context);
+  fake(true);
+  assert.equal((await classify()).calls, 1);
+  assert.equal((await invokeRoleAgent(opts)).finalText, verdict);
+  assert.equal(calls.length, 0);
+  save(api('good'), { kind: 'cli' });
+  assert.equal((await classify()).calls, 1);
+  assert.deepEqual((await invokeRoleAgent(opts)).attempts, ['API #1']);
+  save(api('redirect'), api('invalid'), api('good'));
+  assert.equal((await classify()).calls, 3);
+  save(api('redirect'), api('good'));
+  assert.equal((await invokeRoleAgent(opts)).attempts?.length, 2);
+  assert.ok(calls.every(item => !item.url.startsWith('/wrong')));
+});
+
+test('budget, abort, simulation and previous writes stop retries', async context => {
+  const { classify, calls, opts, fake, dir } = await fixture(context);
+  assert.equal((await classify(4)).calls, 1);
+  let count = 0;
+  await assert.rejects(invokeRoleAgent({ ...opts, onBeforeInvoke: () => { if (++count > 1) throw Error('budget'); } }), /budget/);
+  await assert.rejects(invokeRoleAgent({ ...opts, signal: AbortSignal.abort() }), /abort/i);
+  await invokeRoleAgent({ ...opts, binding: { ...opts.binding, channel: 'dry_run_sim' }, purposeTag: 'single_direct_exec' });
+  fake(false, true);
+  await assert.rejects(invokeRoleAgent({ ...opts, writable: true, onDeliveryFailure: async failure => {
+    assert.equal(failure.irreversible, true);
+    return 'pause';
+  } }), /429/);
+  assert.ok(existsSync(join(dir, 'changed.txt')));
+  assert.equal(calls.length, 0);
+});
+
+test('exhaustion asks once, irreversible operations never switch, error text stays private', async context => {
+  const { calls, save, api, opts } = await fixture(context);
+  save(api('busy'), api('fail'));
+  let prompts = 0;
+  await assert.rejects(invokeRoleAgent({ ...opts, onDeliveryFailure: async failure => {
+    prompts++;
+    assert.equal(calls.length, 2);
+    assert.doesNotMatch(JSON.stringify(failure), /private-error|fixture-/);
+    return 'pause';
+  } }), /^Error: OpenAI Compatible API HTTP 503$/);
+  assert.equal(prompts, 1);
+  await assert.rejects(invokeRoleAgent({ ...opts, purposeTag: 'sop_execute_destructive' }), /429/);
+  assert.equal(calls.length, 3);
+});
+
+test('invalid addresses and missing independent keys are rejected, local models never inherit cloud routes', async context => {
+  const { save, api, config } = await fixture(context);
+  const target = api('good');
+  if (target.kind !== 'api') assert.fail();
+  for (const baseUrl of ['http://remote.invalid', 'https://user@example.org', 'https://example.org/?key=x', '']) {
+    assert.throws(() => save({ ...target, baseUrl }), /无效/);
+  }
+  assert.throws(() => save({ ...target, apiKey: ' ' }), /无效/);
+  assert.throws(() => save(), /至少/);
+  const model = makeLocalModel('http://127.0.0.1:1234/v1', 'local');
+  const resolved = resolveRoutes(model, config.credentials, { [model.id]: [target, { kind: 'cli' }] });
+  assert.equal(resolved.length, 1);
+  assert.equal(resolved[0].label, '本机');
+  assert.ok(resolved[0].kind === 'api' && resolved[0].key === undefined);
+});

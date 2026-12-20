@@ -19,8 +19,9 @@ export function isVisibleTimelineEvent(event: Pick<TelemetryEvent, 'kind' | 'tit
 }
 
 export const CHANNEL_LABELS: Record<ChannelMode, string> = {
-  cli_sdk: 'CLI/SDK',
-  api_harness: 'API',
+  model: '按模型',
+  cli_sdk: '按模型',
+  api_harness: '按模型',
   dry_run_sim: '演练',
 };
 

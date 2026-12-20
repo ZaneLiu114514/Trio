@@ -2306,7 +2306,7 @@ async function testPlanAuditHumanArbitration(): Promise<void> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   try {
-    db.saveConfig({ credentials: {
+    db.saveConfig({ modelRoutes: { astra: [{ kind: 'provider' }] }, credentials: {
       ...DEFAULT_CREDENTIALS,
       openaiApiKey: 'local-fixture',
       openaiBaseUrl: 'http://127.0.0.1:' + (server.address() as AddressInfo).port,

@@ -24,7 +24,8 @@ function temporary(context: TestContext) {
 function request(context: TestContext, responses: Response[]): RoleTurnOptions {
   const db = new HubDatabase(':memory:');
   context.after(() => db.close());
-  db.saveConfig({ credentials: { ...db.getConfig().credentials, openaiApiKey: 'fixture',
+  db.saveConfig({ modelRoutes: { fable: [{ kind: 'provider' }], astra: [{ kind: 'provider' }], neon: [{ kind: 'provider' }] },
+    credentials: { ...db.getConfig().credentials, openaiApiKey: 'fixture',
     anthropicApiKey: 'fixture', geminiApiKey: 'fixture' } });
   context.mock.method(globalThis, 'fetch', async () => {
     const next = responses.shift();

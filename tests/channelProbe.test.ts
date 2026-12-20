@@ -28,7 +28,8 @@ test('each API uses its own draft credentials and protocol, sends one short requ
     const url = new URL(request.url!, 'http://localhost');
     let body = '';
     for await (const chunk of request) body += chunk;
-    const key = String(request.headers['x-api-key'] ?? url.searchParams.get('key') ?? request.headers.authorization);
+    assert.equal(url.searchParams.has('key'), false);
+    const key = String(request.headers['x-api-key'] ?? request.headers['x-goog-api-key'] ?? request.headers.authorization);
     received.push({ path: url.pathname, key, body });
     if (url.pathname.endsWith('/messages')) {
       response.end(JSON.stringify({ content: [{ type: 'text', text: 'TRIO_OK' }] }));

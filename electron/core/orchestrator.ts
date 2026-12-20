@@ -272,7 +272,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       attachments: params.attachments?.length, budget: params.switches.maxAgentCallsPerRun,
     }, secretVault.scrubText(runId, [maskedText, privateCriteria ? undefined : maskedCriteria].filter(Boolean).join('\n')),
     config.routingModelId ? this.db.resolveModelSpec(config.routingModelId) : undefined,
-    Object.values(params.roleBindings).some(binding => binding.channel === 'dry_run_sim'), config.credentials) : undefined;
+    practice || Object.values(params.roleBindings).some(binding => binding.channel === 'dry_run_sim'), config.credentials,
+    { routes: config.modelRoutes, bridgePath: this.agyBridgeScriptPath }) : undefined;
     const selected = params.workflowGraph ?? routed?.graph;
     const workflowGraph = selected ? normalizeWorkflowGraph(selected) : undefined;
     if (workflowGraph) assertRunnableWorkflow(workflowGraph, new Set(local.map(model => model.id)));
@@ -1669,7 +1670,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         slotId,
         'warning',
         `🔄 故障自动转移：${fromDesc} → ${toDesc}`,
-        `主通道触发配额/限流或异常（${errMsg.slice(0, 300)}），已自动无缝切换至备选模型/通道重试。`,
+        `上次调用未完成（${errMsg.slice(0, 300)}），正在按设置重试。`,
       );
     };
 

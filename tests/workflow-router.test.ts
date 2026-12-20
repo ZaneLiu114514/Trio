@@ -40,7 +40,7 @@ test('不同站点的自定义模型必须自带密钥，删除配置后清除�
     assert.equal(db.getConfig().routingModelId, 'small');
     assert.equal(db.saveConfig({ customModels: [] }).routingModelId, '');
     assert.equal(db.saveConfig({ routingModelId: 'sol' }).routingModelId, 'astra');
-    assert.equal(db.saveConfig({ credentials: { ...credentials, openaiApiKey: '' } }).routingModelId, '');
+    assert.equal(db.saveConfig({ credentials: { ...credentials, openaiApiKey: '' } }).routingModelId, 'astra');
   } finally {
     db.close();
   }
@@ -113,7 +113,7 @@ test('三种协议按服务商发送最少信息，保留预算、复核底线�
   const db = new HubDatabase(':memory:');
   context.after(() => db.close());
   answer = JSON.stringify({ id: 'reproduce', risk: 'normal', confidence: 0.96 });
-  db.saveConfig({ credentials });
+  db.saveConfig({ credentials, modelRoutes: { neon: [{ kind: 'provider' }] } });
   const gitMgr = new GitWorktreeManager(process.cwd());
   context.mock.method(gitMgr, 'createRunSandbox', async () => { throw new Error('stop-before-execution'); });
   const orchestrator = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });

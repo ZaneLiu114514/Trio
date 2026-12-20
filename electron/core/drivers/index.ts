@@ -1,8 +1,10 @@
+import { watch, type FSWatcher } from 'node:fs';
 import type { DeepseekToolDelegateFn } from './sandboxTools.ts';
 import type { HubDatabase } from '../db.ts';
 import { classifyFailure, SopDiagnosisRequested, type FailureHandler } from '../deliveryFailure.ts';
 import { extractJsonObject } from '../jsonExtract.ts';
-import type { DriverUsageMetrics, ImageAttachment, RoleBinding, RoleSlotId } from '../types.ts';
+import type { DriverUsageMetrics, ImageAttachment, ModelSpec, RoleBinding, RoleSlotId } from '../types.ts';
+import { resolveRoutes, type ResolvedRoute } from '../routingModels.ts';
 import { normalizeModelBinding } from '../modelAliases.ts';
 import { runAntigravityBridgeDriver } from './agyBridgeDriver.ts';
 import { runApiHarnessDriver } from './apiHarnessDriver.ts';
@@ -88,12 +90,13 @@ async function dispatchSingleBinding(
   binding: RoleBinding,
   effectiveUserPrompt: string,
   isPrimaryAttempt: boolean,
+  route?: ResolvedRoute,
 ): Promise<DriverInvokeResult> {
   if (isPrimaryAttempt && binding.channel === 'dry_run_sim' && effectiveUserPrompt.includes('[SIM_PRIMARY_429]')) {
     throw new Error('HTTP 429 Rate limit / quota exhausted');
   }
 
-  const spec = opts.db.resolveModelSpec(binding.modelSpecId);
+  const spec = route?.model ?? opts.db.resolveModelSpec(binding.modelSpecId);
   if (binding.modelSpecId.startsWith('local:') && spec.vendor !== 'local' && binding.channel !== 'dry_run_sim') {
     throw new Error('本机模型未绑定或已移除，请在节点中重新选择本地模型。');
   }
@@ -102,11 +105,11 @@ async function dispatchSingleBinding(
   const resolvedCliModel =
     binding.customModelOverride?.trim() ||
     resolveCliModelWithThinking(spec.cliModelId, binding.thinkingLevel, spec.vendor);
-  const resolvedApiModel = binding.customModelOverride?.trim() || spec.apiModelId;
+  const resolvedApiModel = (route?.kind === 'api' && route.deployment) || binding.customModelOverride?.trim() || spec.apiModelId;
 
   const baseCtx: DriverInvokeContext = {
     cwd: opts.cwd,
-    modelId: binding.channel === 'api_harness' ? resolvedApiModel : resolvedCliModel,
+    modelId: route?.kind === 'api' ? resolvedApiModel : resolvedCliModel,
     thinkingLevel: binding.thinkingLevel,
     systemPrompt: opts.systemPrompt,
     userPrompt: effectiveUserPrompt,
@@ -123,8 +126,8 @@ async function dispatchSingleBinding(
     credentials: cfg.credentials,
     notificationSettings: cfg.notificationSettings,
     mcpServers: opts.allowMcpTools === false ? [] : cfg.mcpServers,
-    customBaseUrl: spec.customBaseUrl,
-    customApiKey: spec.customApiKey,
+    customBaseUrl: route?.kind === 'api' ? route.base : undefined,
+    customApiKey: route?.kind === 'api' ? route.key : undefined,
     extraEnv: opts.extraEnv,
     signal: opts.signal,
     onThought: opts.onThought,
@@ -136,25 +139,26 @@ async function dispatchSingleBinding(
     return runDryRunSimDriver(opts.slotId, opts.purposeTag, baseCtx);
   }
 
-  if (spec.vendor === 'local') {
-    if (spec.localTools === false && opts.writable) throw new Error('本地模型已禁用工具，写入节点需要支持工具调用的模型。');
-    return runApiHarnessDriver({ ...baseCtx, modelId: resolvedApiModel, localTools: spec.localTools }, 'openai_compatible', 'local');
+  if (!route) throw new Error('请在「设置 → 通道与凭据」配置此模型的可用通道。');
+  if (route.kind === 'api') {
+    if (spec.vendor === 'local' && spec.localTools === false && opts.writable) {
+      throw new Error('本地模型已禁用工具，写入节点需要支持工具调用的模型。');
+    }
+    return runApiHarnessDriver({ ...baseCtx, localTools: spec.localTools }, spec.preferredApiProtocol, spec.vendor);
   }
+  return dispatchCli(spec, baseCtx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
+}
 
-  if (binding.channel === 'api_harness') {
-    return runApiHarnessDriver(baseCtx, spec.preferredApiProtocol, spec.vendor);
-  }
-
-  // Channel: cli_sdk
+export async function dispatchCli(spec: ModelSpec, baseCtx: DriverInvokeContext, bridgePath: string, overridden = false) {
   if (spec.preferredCliDriver === 'codex_cli') {
     return runCodexCliDriver(baseCtx);
   }
 
   if (spec.preferredCliDriver === 'claude_cli') {
-    const cliModel = binding.customModelOverride?.trim()
-      || (spec.vendor === 'anthropic' ? resolvedCliModel.replace(/-(?:low|medium|high|xhigh)$/, '') : resolvedCliModel);
+    const cliModel = !overridden && spec.vendor === 'anthropic'
+      ? baseCtx.modelId.replace(/-(?:low|medium|high|xhigh)$/, '') : baseCtx.modelId;
     const result = await runClaudeCliDriver({ ...baseCtx, modelId: cliModel });
-    return result ?? runAntigravityBridgeDriver(baseCtx, opts.agyBridgeScriptPath, false);
+    return result ?? runAntigravityBridgeDriver(baseCtx, bridgePath, false);
   }
 
   if (spec.preferredCliDriver === 'dsh_cli') {
@@ -163,7 +167,7 @@ async function dispatchSingleBinding(
 
   return runAntigravityBridgeDriver(
     baseCtx,
-    opts.agyBridgeScriptPath,
+    bridgePath,
     spec.preferredCliDriver === 'custom_cli',
   );
 }
@@ -172,50 +176,78 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
   const original = normalizeModelBinding(opts.binding);
   let binding = original;
   let repeated = false;
+  let priority = 0;
+  let candidates: ResolvedRoute[] | undefined;
+  const attempts: string[] = [];
   while (true) {
     opts.signal?.throwIfAborted();
-    opts.onBeforeInvoke?.(opts.slotId);
-    const startedAtMs = Date.now();
-    const primary = binding === original;
-    const prompt = primary || binding.channel !== 'dry_run_sim' ? opts.userPrompt : opts.userPrompt.replace(/\[SIM_PRIMARY_429\]/g, '').trim();
     const spec = opts.db.resolveModelSpec(binding.modelSpecId);
     const name = binding.customModelOverride || spec.displayName;
+    const simulation = binding.channel === 'dry_run_sim';
+    if (!candidates) {
+      const config = opts.db.getConfig();
+      candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
+    }
+    const route = candidates[priority];
+    if (simulation || route) opts.onBeforeInvoke?.(opts.slotId);
+    if (route) attempts.push(route.label);
+    const startedAtMs = Date.now();
+    const primary = binding === original;
+    const prompt = primary || !simulation ? opts.userPrompt : opts.userPrompt.replace(/\[SIM_PRIMARY_429\]/g, '').trim();
+    let usedTool = false;
+    // Some CLIs only report the final result, without individual edit events.
+    let watcher: FSWatcher | undefined;
+    let unknownWrites = false;
+    if (route?.kind === 'cli' && opts.writable) {
+      try {
+        watcher = watch(opts.cwd, { recursive: true, persistent: false }, () => { usedTool = true; });
+        watcher.on('error', () => { unknownWrites = true; });
+      } catch { unknownWrites = true; }
+    }
     try {
-      const result = await dispatchSingleBinding(opts, binding, prompt, primary);
+      const result = await dispatchSingleBinding({ ...opts, onToolCall(tool, detail) {
+        if (!/^(read_file|list_files|search_files|glob|grep)$/i.test(tool)) usedTool = true;
+        opts.onToolCall?.(tool, detail);
+      } }, binding, prompt, primary, route);
       opts.signal?.throwIfAborted();
       if (result.usage) opts.onUsage?.(result.usage, name, opts.purposeTag, startedAtMs);
       verifyDelivery(opts, result);
-      return result;
+      return attempts.length ? { ...result, attempts } : result;
     } catch (error) {
-      if (!opts.onDeliveryFailure || opts.signal?.aborted || error instanceof SopDiagnosisRequested ||
-          /Scope Guard|路径越界|sandbox escape/i.test(String(error))) throw error;
+      if (opts.signal?.aborted || error instanceof SopDiagnosisRequested ||
+          /Scope Guard|路径越界|sandbox escape|超出.*预算|用户已取消/i.test(String(error))) throw error;
       const { reason, kind } = classifyFailure(error);
-      const irreversible = opts.purposeTag === 'sop_execute_destructive';
+      const irreversible = opts.purposeTag === 'sop_execute_destructive' || usedTool || (unknownWrites && kind !== 'configuration');
+      const next = candidates[priority + 1];
+      if (route && next && !irreversible) {
+        opts.onFailover?.(name + ' (' + route.label + ')', name + ' (' + next.label + ')', reason);
+        priority++;
+        continue;
+      }
+      if (!opts.onDeliveryFailure) throw error;
       const nextId = binding.fallbackModelSpecId?.trim() || binding.modelSpecId;
-      const nextChannel = binding.fallbackChannel || binding.channel;
       const canSwitch = opts.enableAutoFailover !== false && spec.vendor !== 'local' && !binding.modelSpecId.startsWith('local:') &&
-        (nextId !== binding.modelSpecId || nextChannel !== binding.channel) &&
-        (binding.channel === 'dry_run_sim') === (nextChannel === 'dry_run_sim');
+        nextId !== binding.modelSpecId && (!binding.fallbackChannel || simulation === (binding.fallbackChannel === 'dry_run_sim'));
       const automatic = repeated || irreversible ? 'pause'
         : canSwitch && ['quota', 'transient', 'incomplete', 'configuration'].includes(kind) ? 'fallback'
         : kind === 'transient' || kind === 'incomplete' ? 'retry'
         : opts.purposeTag === 'sop_execute_non_destructive' && kind === 'other' && spec.vendor !== 'local' && opts.enableAutoFailover !== false ? 'diagnose'
         : 'pause';
-      const channels = { api_harness: 'API', cli_sdk: 'CLI / SDK', dry_run_sim: '演练' };
-      const fallback = automatic === 'fallback' ? `${opts.db.resolveModelSpec(nextId).displayName} (${channels[nextChannel]})` : undefined;
+      const fallback = automatic === 'fallback' ? opts.db.resolveModelSpec(nextId).displayName : undefined;
       const choice = await opts.onDeliveryFailure({ model: name, slot: opts.slotId, reason, automatic, fallback, repeated, irreversible });
       opts.signal?.throwIfAborted();
       const decision = choice === 'auto' ? automatic : choice;
       if (decision === 'pause') throw error;
       if (decision === 'diagnose') throw new SopDiagnosisRequested(reason);
       if (decision === 'fallback') {
-        opts.onFailover?.(`${name} (${binding.channel})`, fallback!, reason);
-        binding = { ...binding, modelSpecId: nextId, channel: nextChannel,
-          customModelOverride: binding.fallbackModelSpecId?.trim() ? undefined : binding.customModelOverride,
-          fallbackModelSpecId: undefined, fallbackChannel: undefined };
+        opts.onFailover?.(name, fallback!, reason);
+        binding = { ...binding, modelSpecId: nextId, channel: simulation ? 'dry_run_sim' : 'model',
+          customModelOverride: undefined, fallbackModelSpecId: undefined, fallbackChannel: undefined };
       }
+      candidates = undefined;
+      priority = 0;
       repeated = true;
-    }
+    } finally { watcher?.close(); }
   }
 }
 

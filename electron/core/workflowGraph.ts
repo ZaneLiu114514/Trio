@@ -154,6 +154,7 @@ export interface WorkflowNodeRunState {
   attempt?: number;
   summary?: string;
   calls?: number;
+  routeAttempts?: string[];
   totalTokens?: number;
 }
 
@@ -175,7 +176,7 @@ const MAX_EDGES = 2048;
 export const MAX_WORKFLOW_SHARE_SIZE = 4 * 1024 * 1024;
 const ID = /^(?!__proto__$|constructor$|prototype$)[\w.-]{1,96}$/;
 const MODEL_ID = /^[\w][\w./:@+ -]{0,159}$/;
-const CHANNELS = new Set(['cli_sdk', 'api_harness', 'dry_run_sim']);
+const CHANNELS = new Set(['model', 'cli_sdk', 'api_harness', 'dry_run_sim']);
 const FOCUS = new Set(['architecture', 'algorithm', 'engineering_security', 'custom']);
 const LOOP_FIELDS = new Set(['maxLoops', 'maxSteps', 'maxReworkLoops']);
 

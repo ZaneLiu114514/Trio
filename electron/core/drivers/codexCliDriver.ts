@@ -47,6 +47,7 @@ export interface DriverInvokeContext {
 
 export interface DriverInvokeResult {
   finalText: string;
+  attempts?: string[];
   truncated?: boolean;
   sessionId?: string;
   usage?: DriverUsageMetrics;
@@ -191,6 +192,8 @@ export async function runCodexCliDriver(ctx: DriverInvokeContext): Promise<Drive
             ctx.onThought?.(item.text);
           } else if (item.type === 'command_execution') {
             ctx.onToolCall?.('shell', String(item.command || ''));
+          } else if (item.type === 'file_change' || item.type === 'mcp_tool_call') {
+            ctx.onToolCall?.(item.type, '');
           } else if (item.type === 'agent_message' && typeof item.text === 'string') {
             usage.text(item.text);
             streamedAgentMsg = item.text;

@@ -4,7 +4,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalModelId, normalizeModelBinding } from './modelAliases.ts';
 import { isFailureAction, type FailurePolicy } from './deliveryFailure.ts';
-import { availableRouters } from './routingModels.ts';
+import { availableRouters, validModelRoutes } from './routingModels.ts';
+import type { ModelRoutes } from './types.ts';
 import { normalizeWorkflowGraph, normalizeWorkflowNode, type WorkflowNode, type WorkflowGraph } from './workflowGraph.ts';
 import {
   BUILTIN_MODELS,
@@ -49,15 +50,16 @@ export interface AppPersistedConfig {
   activeWorkflowGraph?: WorkflowGraph;
   workflowRouting?: 'auto' | 'manual';
   routingModelId?: string;
+  modelRoutes?: ModelRoutes;
   savedCustomNodes?: WorkflowNode[];
   savedWorkflowGraphs?: WorkflowGraph[];
 }
 
-function routingId(config: Pick<AppPersistedConfig, 'customModels' | 'credentials' | 'routingModelId'>) {
+function routingId(config: Pick<AppPersistedConfig, 'customModels' | 'credentials' | 'routingModelId' | 'modelRoutes'>) {
   if (config.routingModelId === undefined || config.routingModelId === 'neon') return 'neon';
   if (!config.routingModelId) return '';
   const id = canonicalModelId(config.routingModelId);
-  return availableRouters([...BUILTIN_MODELS, ...config.customModels], config.credentials)
+  return availableRouters([...BUILTIN_MODELS, ...config.customModels], config.credentials, config.modelRoutes)
     .find(model => model.id === id)?.id ?? '';
 }
 
@@ -100,7 +102,7 @@ function loadWorkflowLibrary(value: unknown): WorkflowGraph[] {
 function normalizeRoleBindings(
   bindings?: Partial<Record<RoleSlotId, RoleBinding>>,
 ): Record<RoleSlotId, RoleBinding> {
-  const channel = bindings?.reviewer_arch?.channel ?? bindings?.auditor_algo_core?.channel ?? 'cli_sdk';
+  const channel = bindings?.reviewer_arch?.channel ?? bindings?.auditor_algo_core?.channel ?? 'model';
   const defaults = createDefaultRoleBindings();
   defaults.reviewer_claude.channel = channel;
   for (const slot of Object.keys(defaults) as RoleSlotId[]) {
@@ -214,7 +216,7 @@ export class HubDatabase {
       credentials: { ...DEFAULT_CREDENTIALS },
       customModels: [],
       defaultTopology: 'scheme_a',
-      defaultRoleBindings: createDefaultRoleBindings('cli_sdk'),
+      defaultRoleBindings: createDefaultRoleBindings(),
       defaultSwitches: { ...DEFAULT_AUTOMATION_SWITCHES },
       defaultStageConfig: { ...DEFAULT_STAGE_CONFIG },
       lastRepoPath: '',
@@ -237,6 +239,15 @@ export class HubDatabase {
       };
       const credentials = { ...fallback.credentials, ...(parsed.credentials || {}) };
       const customModels = Array.isArray(parsed.customModels) ? parsed.customModels : [];
+      // Preserve an existing API-only preference once per model, never per call.
+      const modelRoutes: ModelRoutes = parsed.modelRoutes ?? {};
+      if (parsed.modelRoutes === undefined) {
+        for (const binding of Object.values(parsed.defaultRoleBindings ?? {})) {
+          if (binding?.channel === 'api_harness' && !binding.modelSpecId.startsWith('local:')) {
+            modelRoutes[canonicalModelId(binding.modelSpecId)] = [{ kind: 'provider' }];
+          }
+        }
+      }
       return {
         credentials, customModels,
         defaultTopology: parsed.defaultTopology || fallback.defaultTopology,
@@ -254,7 +265,8 @@ export class HubDatabase {
         mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
         activeWorkflowGraph: loadWorkflowGraph(parsed.activeWorkflowGraph),
         workflowRouting: parsed.workflowRouting === 'auto' || parsed.workflowRouting === 'manual' ? parsed.workflowRouting : undefined,
-        routingModelId: routingId({ credentials, customModels, routingModelId: parsed.routingModelId }),
+        routingModelId: routingId({ modelRoutes, credentials, customModels, routingModelId: parsed.routingModelId }),
+        modelRoutes,
         savedCustomNodes: loadCustomNodes(parsed.savedCustomNodes),
         savedWorkflowGraphs: loadWorkflowLibrary(parsed.savedWorkflowGraphs),
       };
@@ -301,6 +313,7 @@ export class HubDatabase {
         : current.savedWorkflowGraphs,
     };
 
+    merged.modelRoutes = validModelRoutes([...BUILTIN_MODELS, ...merged.customModels], merged.modelRoutes);
     merged.routingModelId = routingId(merged);
     this.db
       .prepare(

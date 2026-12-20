@@ -171,7 +171,7 @@ export const ROLE_SLOT_META: Record<
 };
 
 export function createDefaultRoleBindings(
-  defaultChannel: 'cli_sdk' | 'api_harness' | 'dry_run_sim' = 'cli_sdk',
+  defaultChannel: RoleBinding['channel'] = 'model',
 ): Record<RoleSlotId, RoleBinding> {
   return {
     reviewer_claude: {

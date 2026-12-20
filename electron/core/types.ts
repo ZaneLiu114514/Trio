@@ -34,9 +34,17 @@ export type RoleSlotId =
   | 'auditor_algo_core'
   | 'reviewer_claude';
 
-export type ChannelMode = 'cli_sdk' | 'api_harness' | 'dry_run_sim';
+/** cli_sdk / api_harness are accepted for older runs and shared graphs. */
+export type ChannelMode = 'model' | 'cli_sdk' | 'api_harness' | 'dry_run_sim';
 
 export type ApiProtocol = 'gemini_native' | 'openai_compatible' | 'anthropic_native';
+
+/** Private machine settings. Graphs reference only the model ID. */
+export type ModelRoute =
+  | { kind: 'cli' }
+  | { kind: 'provider' }
+  | { kind: 'api'; protocol: ApiProtocol; baseUrl: string; apiKey: string; modelId?: string };
+export type ModelRoutes = Partial<Record<string, ModelRoute[]>>;
 
 export type CliDriverKind = 'codex_cli' | 'antigravity_sdk' | 'dsh_cli' | 'custom_cli' | 'claude_cli';
 
@@ -450,7 +458,7 @@ export interface TaskRun {
   acceptance?: AcceptanceSpec;
   deliveryEvidence?: DeliveryEvidence;
   acceptanceBaseline?: DeliveryEvidence['baseline'];
-  routingDecision?: { source: 'rules' | 'model' | 'fallback'; reason: string; minimum: number; warning: string; modelName?: string; cloud?: boolean };
+  routingDecision?: { source: 'rules' | 'model' | 'fallback'; reason: string; minimum: number; warning: string; modelName?: string; cloud?: boolean; attempts?: string[] };
   title?: string;
   repoName?: string;
   usageMetrics?: RunUsageMetrics;

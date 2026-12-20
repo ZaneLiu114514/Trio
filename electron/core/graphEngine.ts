@@ -58,7 +58,7 @@ interface EngineServices {
   signal: AbortSignal;
   publish: (run: TaskRun) => void;
   read: () => TaskRun;
-  invoke: (turn: DriverTurn) => Promise<{ finalText: string; usage?: { totalTokens: number } }>;
+  invoke: (turn: DriverTurn) => Promise<{ finalText: string; attempts?: string[]; usage?: { totalTokens: number } }>;
   modelName: (id: string) => string;
   memory: (run: TaskRun, extraPinned?: string[]) => string;
   log: (slot: RoleSlotId | undefined, kind: TelemetryEvent['kind'], title: string, text: string, model?: string) => void;
@@ -377,7 +377,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const modelSpecId = (final ? node.config.finalAuditorModelSpecId : node.config.modelSpecId) || fallback.modelSpecId;
     const channel = (final ? node.config.finalAuditorChannel : node.config.channel) ?? fallback.channel;
     return { ...fallback, slotId, modelSpecId,
-      channel: modelSpecId.startsWith('local:') && channel !== 'dry_run_sim' ? 'api_harness' : channel,
+      channel: channel === 'dry_run_sim' ? 'dry_run_sim' : 'model',
       thinkingLevel: (final ? node.config.finalAuditorThinking : node.config.thinkingLevel) || fallback.thinkingLevel,
       customModelOverride: node.config.customModelOverride || (modelSpecId === fallback.modelSpecId ? fallback.customModelOverride : undefined) };
   };
@@ -439,7 +439,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       ...opts,
     });
     const previous = run.nodeStates![node.id];
-    state(node, { calls: (previous?.calls ?? 0) + 1,
+    state(node, { calls: (previous?.calls ?? 0) + (result.attempts?.length || 1),
+      routeAttempts: result.attempts,
       totalTokens: (previous?.totalTokens ?? 0) + (result.usage?.totalTokens ?? 0) });
     return svc.scrub(result.finalText);
   }
@@ -509,7 +510,6 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const named = delegates(node, opts.cwd ?? run.worktreePath, opts.writable === true, opts.allowedWritePrefixes);
     if (!named.size) return turn(node, tag, prompts, opts);
     const first = named.values().next().value!;
-    const channel = bindingFor(node).channel;
     const tools = into(node.id).filter((edge) => edge.targetPort === 'tools').map((edge) => nodes.get(edge.source)!)
       .filter((tool) => !tool.bypassed && out[tool.id]?.tool_bus);
     const workflowToolDescriptions = Object.fromEntries([...named.keys()].map((name, i) => [name, tools[i].config.toolDescription ?? '']));
@@ -520,7 +520,6 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     let userPrompt = await userPromptFor(node, prompts.userPrompt) + description;
     for (let step = 0; step < 5; step++) {
       const result = await turn(node, tag, { ...prompts, userPrompt }, policy, true);
-      if (channel === 'api_harness') return result;
       const response = extractJsonObject<{ workflowToolCalls?: Array<{ name?: string; task?: string; readOnly?: boolean }> }>(result, {});
       if (!Array.isArray(response.workflowToolCalls) || !response.workflowToolCalls.length) return result;
       for (const call of response.workflowToolCalls.slice(0, 4)) {

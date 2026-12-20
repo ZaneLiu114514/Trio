@@ -38,6 +38,7 @@ export interface DriverInvokeContext {
   mcpServers?: McpServerConfig[];
   mcpBindings?: import('../workflowGraph.ts').NodeMcpBinding[];
   declaredMcpTools?: Set<string>;
+  skillTools?: import('./nodeTools.ts').SkillTool[];
   confirmNodeAccess?: () => void;
   customBaseUrl?: string;
   customApiKey?: string;
@@ -51,6 +52,7 @@ export interface DriverInvokeContext {
 export interface DriverInvokeResult {
   finalText: string;
   attempts?: string[];
+  toolTurns?: number;
   truncated?: boolean;
   sessionId?: string;
   usage?: DriverUsageMetrics;

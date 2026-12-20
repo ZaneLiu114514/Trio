@@ -218,18 +218,18 @@ export function NodeAccessPanel({ config: c, repoPath, change }: Props) {
           mcpBindings: e.target.value === 'pick' ? [] : undefined, rebindMcp: undefined,
         })}>
           <option value="off">关闭 Trio MCP</option>
-          <option value="pick">指定服务和工具 · 仅 API</option>
+          <option value="pick">指定服务和工具</option>
           <option value="all">全部已启用服务 · 兼容旧版</option>
         </select>
         {mode === 'pick' ? <>
-          <p>只走支持工具的 API，跳过 CLI，云端可能收费。只在手动读取或执行时连接所选服务。</p>
+          <p>按通道优先级使用 CLI、SDK 或 API。CLI 和 SDK 通过 Trio 转发工具请求，可能增加模型调用次数。客户端自带工具另行管理。</p>
           {missing.map(rule => <div key={rule.serverId} className="wf-access-line wf-access-warn">
             服务已移除<button type="button" onClick={() => updateRule(rule.serverId)}>移除绑定</button>
           </div>)}
           {servers.map(server => <ServerTools key={server.id} server={server}
             binding={rules.find(rule => rule.serverId === server.id)} update={rule => updateRule(server.id, rule)} />)}
           {!servers.length && <p>先在「设置 → MCP 扩展」添加并启用服务，再回到这里选择。</p>}
-        </> : <p>{mode === 'off' ? '不向 API 提供 Trio 管理的 MCP 工具。' : 'API 可使用所有已启用服务，包括以后新增的工具。'}CLI 自带的工具由各自的客户端管理。</p>}
+        </> : <p>{mode === 'off' ? '不向模型提供 Trio 管理的 MCP 工具。' : '本节点可使用所有已启用服务，包括以后新增的工具。'}CLI 自带的工具由各自的客户端管理。</p>}
       </div>
     </details>
   </section>;

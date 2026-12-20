@@ -9,6 +9,7 @@ import { mcpDigest, nodeSkillPrompt, selectedMcpServers, NodeAccessError } from 
 import type { NodeMcpBinding, NodeSkillRef } from '../workflowGraph.ts';
 import { normalizeModelBinding } from '../modelAliases.ts';
 import { runAntigravityBridgeDriver } from './agyBridgeDriver.ts';
+import { runToolBridge } from './nodeTools.ts';
 import { runApiHarnessDriver } from './apiHarnessDriver.ts';
 import {
   runCodexCliDriver,
@@ -164,7 +165,13 @@ async function dispatchSingleBinding(
     }
     return runApiHarnessDriver({ ...baseCtx, localTools: spec.localTools }, spec.preferredApiProtocol, spec.vendor);
   }
-  return dispatchCli(spec, baseCtx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
+  const invoke = (ctx: DriverInvokeContext) => dispatchCli(spec, ctx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
+  if (rules || opts.allowMcpTools === true || baseCtx.skillTools?.length) {
+    // Non-graph requests may still rely on the API's legacy defaults, never implicitly opt CLI into global MCP.
+    return runToolBridge({ ...baseCtx, mcpServers: rules || opts.allowMcpTools ? servers : [] }, invoke,
+      () => opts.onBeforeInvoke?.(opts.slotId));
+  }
+  return invoke(baseCtx);
 }
 
 export async function dispatchCli(spec: ModelSpec, baseCtx: DriverInvokeContext, bridgePath: string, overridden = false) {
@@ -207,12 +214,8 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (!candidates) {
       const config = opts.db.getConfig();
       candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
-      // Only the API harness can enforce a per-server/tool selection. Never retry via an unconstrained CLI.
-      if (!simulation && opts.allowMcpTools !== false && opts.mcpBindings) {
-        candidates = candidates.filter(route => route.kind === 'api');
-        if (!candidates.length || (spec.vendor === 'local' && spec.localTools === false))
-          throw new NodeAccessError(name + ' 的节点选择了指定 MCP，请配置支持工具的 API 或启用本机模型工具。');
-      }
+      if (!simulation && opts.allowMcpTools !== false && opts.mcpBindings && spec.vendor === 'local' && spec.localTools === false)
+        throw new NodeAccessError(name + ' 的节点选择了指定 MCP，请启用本机模型工具。');
     }
     const route = candidates[priority];
     if (simulation || route) opts.onBeforeInvoke?.(opts.slotId);

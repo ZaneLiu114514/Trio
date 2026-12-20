@@ -885,7 +885,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       }
       if (run.sopExecution) {
         const sop = run.matchedSopId && this.db.getSopPlaybook(run.matchedSopId);
-        if (!sop || sop.version !== run.sopExecution.version || sop.ignoredByUser || !sop.authorizedForDeepseek)
+        if (!sop || sop.projectKey !== sopProjectKey(run.repoPath) || sop.version !== run.sopExecution.version || sop.ignoredByUser || !sop.authorizedForDeepseek)
           throw new Error('原 SOP 已变更或撤销，请启动新任务。');
       }
       prepareNodeReplay(run, nodeId, head);
@@ -1695,7 +1695,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           },
           confirmSop: snapshot => {
             const current = snapshot.matchedSopId && this.db.getSopPlaybook(snapshot.matchedSopId);
-            if (!current || !current.authorizedForDeepseek || current.ignoredByUser || current.version !== snapshot.sopExecution?.version) {
+            if (!current || current.projectKey !== sopProjectKey(snapshot.repoPath)
+              || !current.authorizedForDeepseek || current.ignoredByUser || current.version !== snapshot.sopExecution?.version) {
               throw new Error('SOP 已撤销或变更，请重新启动任务。');
             }
           },

@@ -11,6 +11,7 @@ import type { RunStatus } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
 import { SCENARIOS } from '../electron/core/workflowCatalog.ts';
 import { WORKFLOW_TIER_CATALOG } from '../electron/core/workflowGraph.ts';
+import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 
 function setup(context: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-experience-'));
@@ -33,6 +34,22 @@ function setup(context: TestContext) {
   }
   return { db, gitMgr, app, wait, root };
 }
+
+test('同名旧版 SOP 不跨项目自动绑定，只有当前项目已授权的版本可用', context => {
+  const { db, root } = setup(context);
+  const name = '项目列表分页回归检查';
+  const timestamp = new Date().toISOString();
+  const legacy = db.upsertSopPlaybook({
+    id: 'legacy', name, description: name, version: 1, evolutionStage: 'captured', fingerprint: 'old',
+    ignoredByUser: false, authorizedForDeepseek: true, keywords: [], slots: [], occurrenceCount: 1,
+    steps: [{ id: 'step', title: '分页', action: '检查列表' }], pitfallsAndGuards: [], recentTraces: [],
+    stats: { successCount: 0, failCount: 0, savedFlagshipCalls: 0 }, createdAt: timestamp, updatedAt: timestamp,
+  });
+  assert.equal(matchWorkflowSop(db, name, root), null);
+  db.upsertSopPlaybook({ ...legacy, id: 'local', projectKey: sopProjectKey(root) });
+  assert.equal(matchWorkflowSop(db, name, root)?.id, 'local');
+  assert.equal(matchWorkflowSop(db, name, path.join(root, 'other')), null);
+});
 
 test('新手练习只接触练习仓库，展示真实差异与独立命令，保留原配置', async context => {
   const { db, app, wait, root } = setup(context);

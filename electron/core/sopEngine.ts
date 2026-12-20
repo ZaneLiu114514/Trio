@@ -595,8 +595,8 @@ export function matchWorkflowSop(db: HubDatabase, instruction: string, repoPath:
   const unsafe = (text: string) => DESTRUCTIVE_ACTION_REGEX.test(text) || /\$HUB_SECRET_|上线|部署|清空|强制|推送|发版|\bdeploy\b/i.test(text);
   if (task.length < 4 || unsafe(instruction)) return null;
   const matches = db.listSopPlaybooks().filter(sop => {
-    if (!sop.authorizedForDeepseek || sop.ignoredByUser || !sop.steps.length || (sop.projectKey && sop.projectKey !== key)) return false;
-    if (triggerText(sop.name) !== task && !(sop.projectKey === key && sop.recentTraces.some(trace => sameRoutine(trace.instruction, instruction)))) return false;
+    if (!sop.authorizedForDeepseek || sop.ignoredByUser || !sop.steps.length || sop.projectKey !== key) return false;
+    if (triggerText(sop.name) !== task && !sop.recentTraces.some(trace => sameRoutine(trace.instruction, instruction))) return false;
     if (sop.steps.some(step => step.isDestructive || unsafe(`${step.title} ${step.action}`))) return false;
     return sop.recentTraces.every(trace => !unsafe(trace.instruction) && supportsWorkflowSop(routeWorkflow({ instruction: trace.instruction }).graph));
   });

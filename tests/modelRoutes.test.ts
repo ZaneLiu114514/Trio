@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { HubDatabase } from '../electron/core/db.ts';
 import { createDefaultRoleBindings, DEFAULT_CREDENTIALS } from '../electron/core/defaults.ts';
+import { DatabaseSync } from 'node:sqlite';
+import { testModelPriority } from '../electron/core/channelProbe.ts';
 import { invokeRoleAgent, type RoleTurnOptions } from '../electron/core/drivers/index.ts';
 import { makeLocalModel } from '../electron/core/localModels.ts';
 import { resolveRoutes } from '../electron/core/routingModels.ts';
@@ -38,7 +40,7 @@ async function fixture(context: TestContext) {
     if (url.startsWith('/busy/')) return res.writeHead(429).end('private-error-text');
     if (url.startsWith('/redirect/')) return res.writeHead(307, { Location: '/wrong' }).end();
     if (url.startsWith('/fail/')) return res.writeHead(503).end('private-error-text');
-    const reply = url.startsWith('/invalid/') ? 'invalid' : verdict;
+    const reply = url.startsWith('/probe/') ? 'TRIO_OK' : url.startsWith('/invalid/') ? 'invalid' : verdict;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(url.includes(':') ? { candidates: [{ content: { parts: [{ text: reply }] } }] }
       : { choices: [{ message: { content: reply } }] }));
@@ -166,4 +168,37 @@ test('invalid addresses and missing independent keys are rejected, local models 
   assert.equal(resolved.length, 1);
   assert.equal(resolved[0].label, '本机');
   assert.ok(resolved[0].kind === 'api' && resolved[0].key === undefined);
+});
+
+test('manual model test uses draft priority without saving data, exposing errors, or requesting tools', async context => {
+  const { db, config, opts, api, calls } = await fixture(context);
+  const model = db.resolveModelSpec('neon');
+  const probe = (signal: AbortSignal) => testModelPriority(model, [{ kind: 'cli' }, api('busy'), api('probe'), api('fail')],
+    config.credentials, opts.agyBridgeScriptPath, signal);
+  const reply = await probe(new AbortController().signal);
+  assert.equal(reply.status, 'passed');
+  assert.match(reply.message, /CLI.*API #1.*API #2.*TRIO_OK/);
+  assert.doesNotMatch(reply.message, /fixture-|private-error|127\.0\.0/);
+  assert.equal((await probe(AbortSignal.abort())).status, 'cancelled');
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => !call.body.tools && JSON.stringify(call.body).includes('TRIO_OK')));
+  assert.equal(JSON.stringify(db.getConfig().modelRoutes), JSON.stringify(config.modelRoutes));
+});
+
+test('legacy API bindings migrate once and aliases use the saved model preference', async context => {
+  const { dbFile, db, config, api } = await fixture(context);
+  const storage = new DatabaseSync(dbFile);
+  try {
+    const defaultRoleBindings = createDefaultRoleBindings('cli_sdk');
+    defaultRoleBindings.executor_lead.channel = 'api_harness';
+    defaultRoleBindings.backend_builder.modelSpecId = 'sol';
+    defaultRoleBindings.backend_builder.channel = 'api_harness';
+    storage.prepare('UPDATE kv_settings SET value = ? WHERE key = ?')
+      .run(JSON.stringify({ defaultRoleBindings, credentials: config.credentials }), 'app_config');
+  } finally { storage.close(); }
+  assert.deepEqual(db.getConfig().modelRoutes, { neon: [{ kind: 'provider' }], astra: [{ kind: 'provider' }] });
+  db.saveConfig({ modelRoutes: { neon: [{ kind: 'cli' }, api('new')] } });
+  assert.equal(db.getConfig().modelRoutes?.neon?.[0].kind, 'cli');
+  assert.equal(db.getConfig().modelRoutes?.astra, undefined);
+  assert.equal(db.resolveModelSpec('sol').id, 'astra');
 });

@@ -1,3 +1,10 @@
+import type { ModelRoute } from './types.ts';
+
+export interface ModelProbe {
+  modelId: string;
+  routes: ModelRoute[];
+}
+
 export const CHANNEL_GROUPS = [
   { name: 'OpenAI', api: 'openai', cli: 'codex', launcher: 'Codex', model: 'astra' },
   { name: 'Claude', api: 'anthropic', cli: 'claude', launcher: 'Claude Code', model: 'claude-opus-5-5' },

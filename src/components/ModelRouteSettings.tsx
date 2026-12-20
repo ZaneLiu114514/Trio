@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ChannelTestResult } from '../../electron/core/channelTests.ts';
 import { ChevronDown, ChevronUp, Plus, RotateCcw, Trash2 } from 'lucide-react';
-import { configuredRoutes, resolveRoutes, routeLabel, routingEndpoint } from '../../electron/core/routingModels.ts';
+import { configuredRoutes, resolveRoutes, routeLabel, validModelRoutes, routingEndpoint } from '../../electron/core/routingModels.ts';
 import type { ApiProtocol, GlobalCredentials, ModelRoute, ModelRoutes, ModelSpec } from '../../electron/core/types.ts';
 
 const input = 'mt-1 w-full min-w-0 rounded-lg border border-white/10 bg-[#101014] px-2.5 py-2 text-xs text-zinc-200 focus:border-violet-400 focus:outline-none';
@@ -16,11 +17,51 @@ export function ModelRouteSettings({ models, credentials, routes, onChange }: {
 }) {
   const [selected, setSelected] = useState('neon');
   const model = models.find(item => item.id === selected) ?? models[0];
+  const [result, setResult] = useState<ChannelTestResult>();
+  const [testing, setTesting] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setResult(undefined);
+    setTesting(false);
+    return () => {
+      if (current.current) {
+        current.current.abort();
+        current.current = null;
+        void window.aiHub.cancelChannelTests().catch(() => {});
+      }
+    };
+  }, [model, credentials, routes]);
   if (!model) return null;
   const entries = configuredRoutes(model, routes);
   const editable = model.vendor !== 'local';
   const active = resolveRoutes(model, credentials, routes);
   const provider = routingEndpoint(model, credentials);
+  const probe = async () => {
+    if (current.current) {
+      void window.aiHub.cancelChannelTests();
+      return;
+    }
+    try { validModelRoutes([model], routes); }
+    catch {
+      setResult({ status: 'failed', elapsedMs: 0, message: '请先补全当前模型的 API 地址和独立密钥。' });
+      return;
+    }
+    const controller = new AbortController();
+    current.current = controller;
+    setResult(undefined);
+    setTesting(true);
+    try {
+      const reply = await window.aiHub.testChannel('model', credentials, { modelId: model.id, routes: entries });
+      if (!controller.signal.aborted) setResult(reply);
+    } catch {
+      if (!controller.signal.aborted) setResult({ status: 'failed', elapsedMs: 0, message: '无法测试，请检查模型配置。' });
+    } finally {
+      if (current.current === controller) {
+        current.current = null;
+        setTesting(false);
+      }
+    }
+  };
   const save = (list: ModelRoute[]) => onChange({ ...routes, [model.id]: list });
   const move = (index: number, delta: number) => {
     const list = [...entries];
@@ -49,7 +90,13 @@ export function ModelRouteSettings({ models, credentials, routes, onChange }: {
         {i > 0 && <span className="text-zinc-500">→</span>}
         <span className="rounded-md bg-violet-400/10 px-2 py-1 text-violet-200">{candidate.label}</span>
       </span>) : <span className="text-amber-200">暂无可用通道，请补全配置</span>}
+      <button type="button" disabled={!active.length} className={action + ' ml-auto bg-white/5'}
+        onClick={() => void probe()}>{testing ? '停止模型测试' : '测试此模型'}</button>
     </div>
+    <p className="text-[11px] text-zinc-500">测试按当前顺序发送短句，首次成功即停。可能消耗额度，设置需另行保存。</p>
+    {result && <p role="status" data-model-probe={result.status}
+      className={'text-[11px] leading-relaxed ' + (result.status === 'passed' ? 'text-emerald-300' : 'text-amber-200')}>
+      {result.message} · {result.elapsedMs} ms</p>}
     {!editable ? <p className="text-emerald-300">仅使用本机推理服务。请到「系统与自定义模型」管理本机地址。</p> : <>
       <ol className="space-y-2">
         {entries.map((entry, index) => {

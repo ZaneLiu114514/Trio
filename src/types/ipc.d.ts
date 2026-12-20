@@ -49,7 +49,7 @@ import type { McpServerStatus, McpToolInfo } from '../../electron/core/mcpManage
 import type { QqInboundProbeResult, QqInboundSnapshot, QqRelaunchResult, RemoteCommandResult } from '../../electron/core/qqInboundPoller';
 import type { QqSendResult } from '../../electron/core/qqBridge';
 import type { CliToolStatus } from '../../electron/ipc';
-import type { ChannelId, ChannelTestResult } from '../../electron/core/channelTests';
+import type { ChannelId, ModelProbe, ChannelTestResult } from '../../electron/core/channelTests';
 import type { WorkflowGraph, WorkflowNode, WorkflowShareMeta } from '../../electron/core/workflowGraph';
 
 export type {
@@ -149,7 +149,7 @@ export interface AiHubApi {
   onToastClicked: (cb: (payload: DesktopToastPayload) => void) => () => void;
   chooseRepo: () => Promise<string | null>;
   probeClis: () => Promise<CliToolStatus[]>;
-  testChannel: (id: ChannelId, credentials: GlobalCredentials) => Promise<ChannelTestResult>;
+  testChannel: (id: ChannelId | 'model', credentials: GlobalCredentials, request?: ModelProbe) => Promise<ChannelTestResult>;
   cancelChannelTests: () => Promise<void>;
   antigravity: (action: 'install' | 'login', useInstalled?: boolean) => Promise<string>;
   listLocalModels: (url: string, key?: string) => Promise<string[]>;

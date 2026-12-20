@@ -112,6 +112,9 @@ export function workflowSmokeScript(): string {
     await wait(() => routingPanel.querySelectorAll('li')[1].dataset.routeKind === 'api', 'route reorder failed');
     click('[aria-label="移除默认 API"]', routingPanel);
     await wait(() => routingPanel.querySelectorAll('li').length === 2, 'route removal failed');
+    clickText('测试此模型', routingPanel);
+    await wait(() => routingPanel.querySelector('[data-model-probe="skipped"]'), 'model probe did not use offline guard');
+    check(!(await config()).modelRoutes?.neon, 'testing saved a draft route');
     click('[data-settings-tab="qq_push"]', settings());
     await wait(() => settings()?.innerText.includes('启用任务通知与'), 'Notification settings did not render');
     click('[data-settings-tab="mcp"]', settings());

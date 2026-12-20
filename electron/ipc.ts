@@ -7,8 +7,8 @@ import { promisify } from 'node:util';
 import { BrowserWindow, dialog, ipcMain, net, shell } from 'electron';
 import { installAgyCli, probeAntigravity, resolveAgyCli } from './core/antigravity.ts';
 import { probeDshCli } from './core/dsh.ts';
-import { testChannel } from './core/channelProbe.ts';
-import { CHANNEL_TEST_CONCURRENCY, type ChannelId, type ChannelTestResult } from './core/channelTests.ts';
+import { testChannel, testModelPriority } from './core/channelProbe.ts';
+import { CHANNEL_TEST_CONCURRENCY, type ModelProbe, type ChannelId, type ChannelTestResult } from './core/channelTests.ts';
 import { cliLaunch } from './core/platform.ts';
 import type { AppPersistedConfig, HubDatabase } from './core/db.ts';
 import type { FailureAction, FailurePolicy } from './core/deliveryFailure.ts';
@@ -374,7 +374,7 @@ export function registerIpcHandlers(params: {
     return probeAllClis(db);
   });
 
-  const checks = new Map<ChannelId, AbortController>();
+  const checks = new Map<ChannelId | 'model', AbortController>();
   const cancelChecks = () => {
     for (const controller of checks.values()) controller.abort();
     checks.clear();
@@ -382,7 +382,7 @@ export function registerIpcHandlers(params: {
   ipcMain.handle('hub:cancel-channel-tests', event => {
     if (event.sender === getWindow()?.webContents && event.senderFrame === event.sender.mainFrame) cancelChecks();
   });
-  ipcMain.handle('hub:test-channel', async (event, id: ChannelId, draft: AppPersistedConfig['credentials']): Promise<ChannelTestResult> => {
+  ipcMain.handle('hub:test-channel', async (event, id: ChannelId | 'model', draft: AppPersistedConfig['credentials'], request?: ModelProbe): Promise<ChannelTestResult> => {
     const contents = getWindow()?.webContents;
     if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) {
       throw new Error('当前窗口不允许测试通道。');
@@ -398,6 +398,11 @@ export function registerIpcHandlers(params: {
       if (isSmokeTest) {
         await new Promise(resolve => setTimeout(resolve, 150));
         return { status: controller.signal.aborted ? 'cancelled' : 'skipped', elapsedMs: 0, message: '离线验收，不请求模型' };
+      }
+      if (id === 'model') {
+        const model = db.getAllModels().find(item => item.id === request?.modelId);
+        if (!model || !request) return { status: 'skipped', elapsedMs: 0, message: '请先保存新增模型' };
+        return await testModelPriority(model, request.routes, draft, params.agyBridgeScriptPath, controller.signal);
       }
       return await testChannel(id, draft, params.agyBridgeScriptPath, controller.signal);
     } catch {

@@ -21,6 +21,11 @@ function fixture(context: TestContext) {
     fs.writeFileSync(script, `
       const args = process.argv.slice(2);
       if (args[0] === '--version') console.log('fixture-version');
+      else if (args[0] === 'headless' && args[1] === '--patch') {
+        const fs = require('node:fs');
+        const patch = JSON.parse(fs.readFileSync(args[2], 'utf8'));
+        console.log(JSON.stringify({ args, patch, input: fs.readFileSync(0, 'utf8') }));
+      }
       else if (args[0] === 'connectivity') {
         const fs = require('node:fs');
         const isolated = fs.readdirSync('.').length === 0 && process.env.DSH_PERMISSION_MODE === 'read-only';
@@ -70,6 +75,22 @@ test('probe and invoke dsh through a spaced path with a single stdin turn and op
   });
   request.credentials.dshArgsTemplate = '--model {model} --effort {thinking}';
   assert.deepEqual(JSON.parse((await runDshCliDriver(request)).finalText).args, ['--model', 'fixture', '--effort', 'low']);
+});
+
+test('dsh uses the requested DeepSeek model on the configured provider for this invocation only', async context => {
+  const { request } = fixture(context);
+  request.credentials.deepseekApiKey = 'test-only';
+  request.modelId = 'deepseek-v4.1-flash-1017';
+  const result = JSON.parse((await runDshCliDriver(request)).finalText);
+  assert.deepEqual(result.patch, [{ id:'agent-default-model', config:{ provider:'deepseek-official', model:request.modelId } }]);
+  assert.deepEqual(result.args, ['headless', '--patch', result.args[2], '-']);
+  assert.equal(fs.existsSync(result.args[2]), false);
+  assert.ok(result.input.includes(request.userPrompt));
+  request.credentials.dshArgsTemplate = 'headless -';
+  assert.deepEqual(JSON.parse((await runDshCliDriver(request)).finalText).args, ['headless', '-']);
+  request.credentials.dshArgsTemplate = '';
+  request.credentials.deepseekApiKey = '';
+  assert.deepEqual(JSON.parse((await runDshCliDriver(request)).finalText).args, ['headless', '-']);
 });
 
 test('do not treat empty or failed dsh output as a successful model response', async context => {

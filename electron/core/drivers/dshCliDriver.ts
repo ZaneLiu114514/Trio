@@ -1,5 +1,8 @@
 import { UsageTracker } from './usage.ts';
 import { spawn } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { defaultDshArgs, dshCommand, resolveDshCli } from '../dsh.ts';
 import { stopCliProcess } from '../platform.ts';
 import type { DriverInvokeContext, DriverInvokeResult } from './codexCliDriver.ts';
@@ -101,6 +104,25 @@ export async function runDshCliDriver(ctx: DriverInvokeContext): Promise<DriverI
   const effectiveApiKey = ctx.customApiKey?.trim() || ctx.credentials.deepseekApiKey;
   const effectiveBaseUrl = ctx.customBaseUrl?.trim() || ctx.credentials.deepseekBaseUrl;
 
+  // Stock headless uses its own model alias. A per-invocation profile overlay keeps
+  // the selected model paired with Trio's DeepSeek provider without editing dsh's settings.
+  if (!template && args[0] === 'headless' && effectiveApiKey && /^deepseek-[\w.-]+$/.test(ctx.modelId)) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'trio-dsh-'));
+    try {
+      const file = path.join(dir, 'model.yml');
+      await writeFile(file, JSON.stringify([{ id: 'agent-default-model',
+        config: { provider: 'deepseek-official', model: ctx.modelId } }]), { flag: 'wx' });
+      ctx.signal?.throwIfAborted();
+      return await invokeDsh(ctx, dshBin, ['headless', '--patch', file, '-'], effectiveApiKey, effectiveBaseUrl, combinedPrompt);
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    }
+  }
+  return invokeDsh(ctx, dshBin, args, effectiveApiKey, effectiveBaseUrl, usesPromptArg ? '' : combinedPrompt);
+}
+
+function invokeDsh(ctx: DriverInvokeContext, dshBin: string, args: string[], effectiveApiKey: string,
+  effectiveBaseUrl: string, input: string): Promise<DriverInvokeResult> {
   const launch = dshCommand(dshBin, args);
   const usage = new UsageTracker();
   return new Promise<DriverInvokeResult>((resolve, reject) => {
@@ -146,7 +168,7 @@ export async function runDshCliDriver(ctx: DriverInvokeContext): Promise<DriverI
     child.stdin.once('error', (error: NodeJS.ErrnoException) => {
       if (error.code !== 'EPIPE') reject(error);
     });
-    child.stdin.end(usesPromptArg ? '' : combinedPrompt, 'utf8');
+    child.stdin.end(input, 'utf8');
 
     child.on('error', (err: NodeJS.ErrnoException) => {
       ctx.signal?.removeEventListener('abort', onAbort);
@@ -234,7 +256,7 @@ export async function runDshCliDriver(ctx: DriverInvokeContext): Promise<DriverI
       };
 
       finalize().then((result) => {
-        usage.estimate(combinedPrompt, stdoutBuf);
+        usage.estimate(ctx.systemPrompt + '\n\n---\n\n' + ctx.userPrompt, stdoutBuf);
         resolve({ ...result, usage: usage.finish() });
       }, reject);
     });

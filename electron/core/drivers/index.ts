@@ -217,8 +217,9 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (!candidates) {
       const config = opts.db.getConfig();
       candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
-      if (!simulation && opts.allowMcpTools !== false && opts.mcpBindings && spec.vendor === 'local' && spec.localTools === false)
-        throw new NodeAccessError(name + ' 的节点选择了指定 MCP，请启用本机模型工具。');
+      if (!simulation && spec.vendor === 'local' && spec.localTools === false &&
+          ((opts.allowMcpTools !== false && opts.mcpBindings) || opts.nodeSkills?.refs.some(ref => ref.scripts?.length)))
+        throw new NodeAccessError(name + ' 的节点选择了 MCP 或 Skill 脚本，请启用本机模型工具。');
     }
     const route = candidates[priority];
     if (simulation || route) opts.onBeforeInvoke?.(opts.slotId);

@@ -40,7 +40,7 @@ function execute(bin: string, args: string[], cwd: string, timeout: number, sign
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { cwd, env:{ ...childEnvironment(), ...extraEnv }, windowsHide:true, shell:false });
-    let stdout = '', stderr = '', reason = '';
+    let stdout = '', stderr = '', reason = '', bytes = 0;
     const stop = (message: string) => {
       if (reason) return;
       reason = message;
@@ -50,8 +50,9 @@ function execute(bin: string, args: string[], cwd: string, timeout: number, sign
     const timer = setTimeout(() => stop('技能操作超时。'), timeout);
     signal?.addEventListener('abort', abort, { once:true });
     child.stdout.setEncoding('utf8').on('data', text => {
-      if (stdout.length < 65536) stdout += text;
-      if (stdout.length > 65536) stop('技能输出超过 64 KiB。');
+      bytes += Buffer.byteLength(text);
+      if (bytes > 65536) stop('技能输出超过 64 KiB。');
+      else stdout += text;
     });
     child.stderr.setEncoding('utf8').on('data', text => { stderr = (stderr + text).slice(-2000); });
     child.once('error', () => { reason = '无法启动 ' + path.basename(bin) + '，请检查本机运行环境。'; });
@@ -80,31 +81,34 @@ const venvPython = (root: string) => path.join(root, '.venv', windows ? 'Scripts
 const python = (db: HubDatabase) => db.getConfig().credentials.pythonPath.trim() || defaultPython;
 
 function validateNpmFiles(skill: NodeSkill) {
-  for (const file of skill.files ?? []) {
-    if (file.path.endsWith('package.json')) {
-      const manifest=JSON.parse(file.text) as Record<string,unknown>;
-      if (manifest.overrides !== undefined || manifest.workspaces !== undefined)
-        throw new Error('技能 Node 依赖暂不支持 overrides 或 workspaces。');
-      for (const field of ['dependencies','optionalDependencies','devDependencies','peerDependencies']) {
-        const list=manifest[field];
-        if (list===undefined) continue;
-        if (!list||typeof list!=='object'||Array.isArray(list)) throw new Error('package.json 依赖格式无效。');
-        for (const [name,version] of Object.entries(list)) {
-          if (!/^(?:@[a-z\d._-]+\/)?[a-z\d._-]+$/i.test(name) || typeof version!=='string' ||
-              !/^[a-z\d.*^~<>=|+-]+$/i.test(version))
-            throw new Error('Node 依赖只支持 npm registry 中的包名和版本范围。');
-        }
+  function checkDependencies(manifest: Record<string, unknown>) {
+    if (manifest.overrides !== undefined || manifest.workspaces !== undefined)
+      throw new Error('技能 Node 依赖暂不支持 overrides 或 workspaces。');
+    for (const field of ['dependencies', 'optionalDependencies', 'devDependencies', 'peerDependencies']) {
+      const list = manifest[field];
+      if (list === undefined) continue;
+      if (!list || typeof list !== 'object' || Array.isArray(list)) throw new Error('package.json 依赖格式无效。');
+      for (const [name, version] of Object.entries(list)) {
+        if (!/^(?:@[a-z\d][a-z\d._-]*\/)?[a-z\d][a-z\d._-]*$/i.test(name) || typeof version !== 'string' ||
+            !/^[a-z\d.*^~<>=|+ -]+$/i.test(version))
+          throw new Error('Node 依赖只支持 npm registry 中的包名和版本范围。');
       }
     }
+  }
+  for (const file of skill.files ?? []) {
+    if (file.path.endsWith('package.json')) checkDependencies(JSON.parse(file.text));
     if (file.path.endsWith('package-lock.json')) {
-      const lock=JSON.parse(file.text) as { packages?:Record<string,{resolved?:string}>; dependencies?:Record<string,{resolved?:string}> };
-      for (const [name,entry] of Object.entries(lock.packages??{})) {
-        if (name && (entry as {link?:unknown}).link) throw new Error('package-lock.json 不支持指向本机文件的链接依赖。');
-      }
-      for (const entry of [...Object.values(lock.packages??{}),...Object.values(lock.dependencies??{})]) {
-        if (!entry.resolved) continue;
-        if (!/^https:\/\/registry\.npmjs\.org\//i.test(entry.resolved))
+      const lock = JSON.parse(file.text);
+      if (![2, 3].includes(lock?.lockfileVersion) || !lock.packages || typeof lock.packages !== 'object')
+        throw new Error('请提供 npm lockfileVersion 2 或 3 的依赖清单。');
+      for (const [name, entry] of Object.entries(lock.packages as Record<string, Record<string, unknown>>)) {
+        if (name && (!/^(?:node_modules\/(?:@[\w.-]+\/)?[\w.-]+\/?)+$/.test(name) ||
+            name.split('/').some(segment => segment === '..' || segment === '.') || entry.link))
+          throw new Error('package-lock.json 不支持本机路径和链接依赖。');
+        if (entry.resolved !== undefined && (typeof entry.resolved !== 'string' ||
+            !/^https:\/\/registry\.npmjs\.org\//i.test(entry.resolved)))
           throw new Error('package-lock.json 只能从 npmjs.org 读取包。');
+        checkDependencies(entry);
       }
     }
   }
@@ -115,8 +119,10 @@ export async function installSkill(db: HubDatabase, ref: NodeSkillRef, signal?: 
   if (skill.installed) return skill;
   if (installing.has(root)) throw new Error('该技能正在安装。');
   installing.add(root);
-  await fs.promises.mkdir(db.skillRoot, { recursive:true });
   try {
+    signal?.throwIfAborted();
+    await fs.promises.mkdir(db.skillRoot, { recursive:true });
+    validateNpmFiles(skill);
     // Only clean the private version directory of this skill after an interrupted installation.
     if (path.dirname(root) !== db.skillRoot || fs.lstatSync(root, { throwIfNoEntry:false })?.isSymbolicLink())
       throw new Error('技能运行目录无效。');
@@ -128,7 +134,7 @@ export async function installSkill(db: HubDatabase, ref: NodeSkillRef, signal?: 
       for (const p of requirements) {
         const lines = skill.files!.find(f => f.path === p)!.text.split(/\r?\n/);
         if (lines.some(line => line.trim() && !line.trim().startsWith('#') &&
-            !/^[\w.-]+(?:\[[\w.,-]+\])?(?:\s*[=<>~!,]+\s*[\w.*+-]+)*\s*(?:#.*)?$/.test(line.trim())))
+            !/^[\da-z][\w.-]*(?:\[[\w.,-]+\])?(?:\s*(?:===?|[<>!~]=?|<|>)\s*[\w.*+-]+(?:\s*,\s*(?:===?|[<>!~]=?)\s*[\w.*+-]+)*)?\s*(?:#.*)?$/i.test(line.trim())))
           throw new Error('仅支持包名和版本范围形式的 requirements.txt。');
       }
       await execute(python(db), ['-I','-m','venv',path.join(root,'.venv')], root, 120_000, signal);
@@ -137,14 +143,13 @@ export async function installSkill(db: HubDatabase, ref: NodeSkillRef, signal?: 
       root, 180_000, signal);
     }
     for (const manifest of skill.dependencies!.filter(p => p.endsWith('package.json'))) {
-      validateNpmFiles(skill);
       const folder = path.dirname(path.join(root, manifest));
       const npm = npmCommand();
       const command = fs.existsSync(path.join(folder, 'package-lock.json')) ? 'ci' : 'install';
       const config=path.join(root,'.trio-npmrc');
       await fs.promises.writeFile(config,'registry=https://registry.npmjs.org/\n', {flag:'w',encoding:'utf8'});
       await execute(npm.bin, [...npm.args, command, '--ignore-scripts', '--no-fund', '--no-audit', '--loglevel=error',
-        '--userconfig',config,'--globalconfig',config,'--registry','https://registry.npmjs.org/',
+        '--userconfig',config,'--globalconfig',path.join(root,'.trio-global-npmrc'),'--registry','https://registry.npmjs.org/',
         '--prefix', folder], folder, 180_000, signal);
     }
     resolvePackage(db, ref);
@@ -156,7 +161,7 @@ export async function installSkill(db: HubDatabase, ref: NodeSkillRef, signal?: 
 export async function runSkill(db: HubDatabase, ref: NodeSkillRef, name: string, args: unknown = [],
   input: unknown = '', signal?: AbortSignal) {
   const { skill, root } = resolvePackage(db, ref);
-  if (!skill.entries?.includes(name)) throw new NodeAccessError('请选择此版本已包含的脚本。');
+  if (!ref.scripts?.includes(name) || !skill.entries?.includes(name)) throw new NodeAccessError('请选择此版本已包含的脚本。');
   if (!skill.installed) throw new NodeAccessError('请先安装技能依赖。');
   if (!Array.isArray(args) || args.length > 32 || args.some(a => typeof a !== 'string' || a.length > 2048 || a.includes('\0'))
       || typeof input !== 'string' || input.length > 32_000) throw new Error('脚本参数需为字符串数组，标准输入限 32,000 字符。');
@@ -183,6 +188,7 @@ export async function removeSkillPackage(db: HubDatabase, id: string) {
   const row=db.skillPackages(id)[0];
   if(row) {
     const root=runtimePath(db,row.id,row.digest);
+    if (installing.has(root)) throw new Error('该技能正在安装，完成后再删除。');
     if(path.dirname(root)===path.resolve(db.skillRoot) && !fs.lstatSync(root,{throwIfNoEntry:false})?.isSymbolicLink())
       await fs.promises.rm(root,{recursive:true,force:true,maxRetries:3});
   }

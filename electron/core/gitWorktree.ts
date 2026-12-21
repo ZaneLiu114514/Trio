@@ -56,9 +56,9 @@ export async function runShellVerification(
   cwd: string,
   timeoutMs = 90_000,
   signal?: AbortSignal,
-): Promise<{ passed: boolean; skipped: boolean; interrupted?: boolean; combinedOutput: string }> {
+): Promise<{ passed: boolean; skipped: boolean; attempted: number; interrupted?: boolean; combinedOutput: string }> {
   if (!commands.some(command => command.trim())) {
-    return { passed: false, skipped: true, combinedOutput: '（本轮未配置额外验证命令，跳过执行）' };
+    return { passed: false, skipped: true, attempted: 0, combinedOutput: '（本轮未配置额外验证命令，跳过执行）' };
   }
 
   const logs: string[] = [];
@@ -122,6 +122,7 @@ export async function runShellVerification(
   return {
     passed: allPassed,
     skipped: false,
+    attempted: logs.length,
     ...(interrupted ? { interrupted } : {}),
     combinedOutput: logs.join('\n\n'),
   };

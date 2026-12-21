@@ -96,6 +96,7 @@ test('run verification in a non-ASCII directory and stop after a failure', async
   assert.match(success.combinedOutput, /valid/);
   const failure = await runShellVerification(['exit 7', 'echo not-run'], folder);
   assert.equal(failure.passed, false);
+  assert.equal(failure.attempted, 1);
   assert.match(failure.combinedOutput, /exit=7/);
   assert.doesNotMatch(failure.combinedOutput, /not-run/);
 });

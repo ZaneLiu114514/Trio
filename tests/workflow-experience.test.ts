@@ -2254,3 +2254,28 @@ test('校验与后置命令超限必须拒绝保存、分享、导入和启动�
     assert.deepEqual(db.getConfig().activeWorkflowGraph!.nodes.find(n => n.id === 'verify')!.config[key], valid);
   }
 });
+
+test('终端校验保留重复命令，第二次失败不能自动合并', async context => {
+  const { app, root, wait } = setup(context);
+  const repeat = process.platform === 'win32'
+    ? 'if (Test-Path once.tmp) { exit 8 }; Set-Content once.tmp one'
+    : 'if test -f once.tmp; then exit 8; fi; echo one > once.tmp';
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const node = makeWorkflowNode('shell_verify', 'verify', 0, 0, '重复验证',
+    { commands: [repeat, repeat], usePlanVerificationCommands: false });
+  graph.nodes.push(node);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'checked', source: 'verify', target: 'delivery' });
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+  const repoPath = path.join(root, 'repeated');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '修改标题', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false },
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+  const run = await wait(id, 'waiting_human_arbitration');
+  assert.equal(run.workflowRuntime?.waiting?.kind, 'verify');
+  assert.equal(run.rounds[0].verificationStatus, 'failed');
+  assert.match(run.workflowRuntime!.outputs.verify.verify_log![0].text, /exit=0[\s\S]+exit=8/);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), run.baselineSha);
+});

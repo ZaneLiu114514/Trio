@@ -1262,14 +1262,15 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         const blocked = node.config.untrustedFromImport && node.config.commands?.length;
         const fixed = (node.config.commands ?? []).filter(command => command.trim());
         const planned = node.config.usePlanVerificationCommands ? roundFor(node).verificationCommands.filter(command => command.trim()) : [];
-        const commands = [...new Set([...fixed, ...planned])];
-        const result = blocked ? { passed: false, skipped: true, combinedOutput: '外部导入的终端命令尚未确认信任，已跳过执行。' }
+        // Repeating a command can test idempotence or expose a flaky result.
+        const commands = [...fixed, ...planned];
+        const result = blocked ? { passed: false, skipped: true, attempted: 0, combinedOutput: '外部导入的终端命令尚未确认信任，已跳过执行。' }
           : await isolatedCheck(commands, node.id);
         svc.signal.throwIfAborted();
         const text = svc.scrub(result.combinedOutput).slice(0, 12_000);
         const sources: Verification['sources'] = [];
-        if (!result.skipped && fixed.length) sources.push('workflow');
-        if (!result.skipped && planned.some(command => !fixed.includes(command))) sources.push('plan');
+        if (result.attempted && fixed.length) sources.push('workflow');
+        if (result.attempted > fixed.length) sources.push('plan');
         const report: Verification = { nodeId: node.id, passed: result.passed, skipped: result.skipped, text, sources };
         const current = await workspace(node);
         current.verifications.push(report);

@@ -9,11 +9,12 @@ import { mcpDigest, nodeSkillPrompt, selectedMcpServers, NodeAccessError } from 
 import type { NodeMcpBinding, NodeSkillRef } from '../workflowGraph.ts';
 import { normalizeModelBinding } from '../modelAliases.ts';
 import { runAntigravityBridgeDriver } from './agyBridgeDriver.ts';
-import { runToolBridge } from './nodeTools.ts';
+import { fileBridgeTools, runToolBridge } from './nodeTools.ts';
 import { nodeScriptTools } from '../skillRuntime.ts';
 import { runApiHarnessDriver } from './apiHarnessDriver.ts';
 import {
   runCodexCliDriver,
+  permitsTerminal,
   type DriverInvokeContext,
   type DriverInvokeResult,
 } from './codexCliDriver.ts';
@@ -170,6 +171,9 @@ async function dispatchSingleBinding(
     return runApiHarnessDriver({ ...baseCtx, localTools: spec.localTools }, spec.preferredApiProtocol, spec.vendor);
   }
   const invoke = (ctx: DriverInvokeContext) => dispatchCli(spec, ctx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
+  if (spec.preferredCliDriver === 'codex_cli' && !permitsTerminal(baseCtx)) {
+    baseCtx.skillTools = [...(baseCtx.skillTools ?? []), ...fileBridgeTools(baseCtx)];
+  }
   if (rules || opts.allowMcpTools === true || baseCtx.skillTools?.length) {
     // Non-graph requests may still rely on the API's legacy defaults, never implicitly opt CLI into global MCP.
     return runToolBridge({ ...baseCtx, mcpServers: rules || opts.allowMcpTools ? servers : [] }, invoke,

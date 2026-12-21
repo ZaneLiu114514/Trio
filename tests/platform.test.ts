@@ -37,16 +37,23 @@ test('launch a native Codex executable without splitting the workspace or execut
   fs.writeFileSync(path.join(cwd, 'exec'), `
     process.stdin.resume();
     process.stdin.once('end', () => {
-      const text = process.argv[process.argv.indexOf('-C') + 1];
+      const text = JSON.stringify(process.argv.slice(2));
       console.log(JSON.stringify({item: {type: 'agent_message', text}}));
     });
   `);
-  const reply = await runCodexCliDriver({
+  const invoke = (writable: boolean, allowShellCommands: boolean, allowedWritePrefixes?: string[]) => runCodexCliDriver({
     credentials: { ...DEFAULT_CREDENTIALS, codexCliPath: process.execPath, openaiApiKey: '' },
-    cwd, modelId: 'fixture', thinkingLevel: 'low', writable: false, allowShellCommands: false,
+    cwd, modelId: 'fixture', thinkingLevel: 'low', writable, allowShellCommands, allowedWritePrefixes,
     systemPrompt: 'offline', userPrompt: 'test',
   });
-  assert.equal(reply.finalText, cwd);
+  for (const [writable, shell, scope] of [[false, false], [true, false], [true, true, ['src']], [true, true]] as
+    Array<[boolean, boolean, string[]?]>) {
+    const args: string[] = JSON.parse((await invoke(writable, shell, scope)).finalText);
+    assert.equal(args[args.indexOf('-C') + 1], cwd);
+    assert.equal(args[args.indexOf('-s') + 1], writable ? 'workspace-write' : 'read-only');
+    const disabled = args.filter((_, i) => args[i - 1] === '--disable');
+    assert.deepEqual(disabled, writable && shell && !scope ? [] : ['shell_tool', 'unified_exec', 'multi_agent']);
+  }
 });
 
 test('run verification in a non-ASCII directory and stop after a failure', async context => {

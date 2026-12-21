@@ -27,6 +27,25 @@ function request(root: string): DriverInvokeContext {
   };
 }
 
+test('SDK 单独传递终端权限，仅读和限定目录时关闭终端', async context => {
+  const root = folder(context);
+  const ctx = request(root);
+  ctx.credentials = { ...ctx.credentials, pythonPath: process.execPath, antigravityMode: 'sdk' };
+  const script = path.join(root, 'permissions.cjs');
+  fs.writeFileSync(script, `
+    const {writable,allow_shell_commands} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+    console.log(JSON.stringify({type:'done',final_text:JSON.stringify([writable,allow_shell_commands])}));
+  `);
+  const read = async () => JSON.parse((await runAntigravityBridgeDriver(ctx, script)).finalText);
+  assert.deepEqual(await read(), [false, false]);
+  ctx.writable = true;
+  assert.deepEqual(await read(), [true, false]);
+  ctx.allowShellCommands = true;
+  assert.deepEqual(await read(), [true, true]);
+  ctx.blockedWritePrefixes = ['src'];
+  assert.deepEqual(await read(), [true, false]);
+});
+
 test('SDK 仅接受成功退出且有完成信号的回复，异常退出仍可观察到部分文本', async context => {
   const root = folder(context);
   const ctx = request(root);

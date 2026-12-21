@@ -70,6 +70,27 @@ async function fixture(context: TestContext) {
   return { calls, opts, classify, api, save, log, fake, config, dbFile, db, dir };
 }
 
+test('Codex 关闭终端后仍可通过 Trio 读取当前项目，不向只读节点提供写工具', async context => {
+  const { opts, db, dir } = await fixture(context);
+  const model = db.getAllModels().find(m => m.preferredCliDriver === 'codex_cli')!;
+  db.saveConfig({ credentials: { ...db.getConfig().credentials, codexCliPath: process.execPath },
+    modelRoutes: { [model.id]: [{ kind: 'cli' }] } });
+  writeFileSync(join(dir, 'example.txt'), 'known value');
+  writeFileSync(join(dir, 'exec'), `
+    const prompt = require('node:fs').readFileSync(0, 'utf8');
+    if (!prompt.includes('read_file') || prompt.includes('write_file') || !process.argv.includes('shell_tool'))
+      process.exit(1);
+    const text = prompt.includes('known value') ? 'verified' :
+      JSON.stringify({trioTool:{name:'read_file',arguments:{path:'example.txt'}}});
+    console.log(JSON.stringify({item:{type:'agent_message',text}}));
+  `);
+  let spent = 0;
+  const result = await invokeRoleAgent({ ...opts, binding: { ...opts.binding, modelSpecId: model.id },
+    onBeforeInvoke: () => spent++ });
+  assert.equal(result.finalText, 'verified');
+  assert.equal(spent, 2);
+});
+
 test('Neon classification and execution share CLI → 429 → native API with separate credentials', async context => {
   const { calls, opts, classify, log, dbFile, config, db } = await fixture(context);
   const reopened = new HubDatabase(dbFile);

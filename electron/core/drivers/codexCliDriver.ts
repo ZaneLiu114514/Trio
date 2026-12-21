@@ -92,6 +92,11 @@ function materializeImageAttachments(attachments?: ImageAttachment[]): string[] 
   return tempPaths;
 }
 
+export function permitsTerminal(ctx: DriverInvokeContext) {
+  return ctx.writable && ctx.allowShellCommands && !ctx.connectivityTest &&
+    !ctx.allowedWritePrefixes?.length && !ctx.blockedWritePrefixes?.length;
+}
+
 export async function runCodexCliDriver(ctx: DriverInvokeContext): Promise<DriverInvokeResult> {
   ctx.signal?.throwIfAborted();
   const tmpOutFile = path.join(
@@ -108,6 +113,9 @@ export async function runCodexCliDriver(ctx: DriverInvokeContext): Promise<Drive
 
   const sandboxMode = ctx.writable ? 'workspace-write' : 'read-only';
   const args: string[] = ['exec'];
+  if (!permitsTerminal(ctx)) {
+    args.push('--disable', 'shell_tool', '--disable', 'unified_exec', '--disable', 'multi_agent');
+  }
 
   if (ctx.modelId) {
     args.push('-m', ctx.modelId);

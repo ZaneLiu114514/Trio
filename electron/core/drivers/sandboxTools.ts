@@ -84,6 +84,12 @@ export function assertWriteAllowed(rel: string, policy: SandboxPermissionPolicy)
   }
 }
 
+const readOnlyFileTools = { list: 'list_directory', read: 'read_file', search: 'search_code' };
+
+export function isReadOnlyFileTool(name: string) {
+  return Object.values(readOnlyFileTools).includes(name);
+}
+
 export function getToolDeclarations(policy: SandboxPermissionPolicy) {
   const tools: Array<{
     name: string;
@@ -91,7 +97,7 @@ export function getToolDeclarations(policy: SandboxPermissionPolicy) {
     parameters: Record<string, unknown>;
   }> = [
     {
-      name: 'list_directory',
+      name: readOnlyFileTools.list,
       description: 'List files and subdirectories inside a relative directory of the repository.',
       parameters: {
         type: 'object',
@@ -102,7 +108,7 @@ export function getToolDeclarations(policy: SandboxPermissionPolicy) {
       },
     },
     {
-      name: 'read_file',
+      name: readOnlyFileTools.read,
       description: 'Read UTF-8 text content of a file inside the repository.',
       parameters: {
         type: 'object',
@@ -115,7 +121,7 @@ export function getToolDeclarations(policy: SandboxPermissionPolicy) {
       },
     },
     {
-      name: 'search_code',
+      name: readOnlyFileTools.search,
       description: 'Search for a text or regex pattern across repository source files.',
       parameters: {
         type: 'object',

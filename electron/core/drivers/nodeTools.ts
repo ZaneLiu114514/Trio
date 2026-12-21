@@ -2,6 +2,7 @@ import { mcpManager, type McpToolInfo } from '../mcpManager.ts';
 import { NodeAccessError } from '../nodeAccess.ts';
 import type { DriverInvokeContext, DriverInvokeResult } from './codexCliDriver.ts';
 import { UsageTracker } from './usage.ts';
+import { executeSandboxTool, getToolDeclarations, isReadOnlyFileTool } from './sandboxTools.ts';
 
 type Args = Record<string, unknown>;
 export interface SkillTool {
@@ -9,6 +10,15 @@ export interface SkillTool {
   description: string;
   parameters: Args;
   run: (args: Args) => Promise<{ result: string; isError?: boolean }>;
+}
+
+// With native shell execution disabled Codex may have no text file tools.
+export function fileBridgeTools(ctx: DriverInvokeContext): SkillTool[] {
+  const policy = { writable: ctx.writable, allowShellCommands: false,
+    allowedWritePrefixes: ctx.allowedWritePrefixes, blockedWritePrefixes: ctx.blockedWritePrefixes };
+  return getToolDeclarations(policy)
+    .filter(tool => isReadOnlyFileTool(tool.name) || tool.name === 'write_file' || tool.name === 'edit_file')
+    .map(tool => ({ ...tool, run: args => executeSandboxTool(ctx.cwd, policy, tool.name, args) }));
 }
 
 export async function loadNodeTools(

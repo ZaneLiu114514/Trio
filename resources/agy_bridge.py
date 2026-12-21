@@ -10,7 +10,8 @@ Protocol:
       "cwd": "C:/path/to/worktree",
       "system_instructions": "...",
       "prompt": "...",
-      "writable": false
+      "writable": false,
+      "allow_shell_commands": false
     }
   Emits newline-delimited JSON events to stdout:
     {"type": "thought", "text": "..."}
@@ -31,6 +32,24 @@ def emit(payload: dict) -> None:
     sys.stdout.flush()
 
 
+def agent_capabilities(writable: bool, allow_shell_commands: bool):
+    from google.antigravity import CapabilitiesConfig
+
+    if writable and allow_shell_commands:
+        return CapabilitiesConfig()
+
+    from google.antigravity.types import BuiltinTools
+    tools = [BuiltinTools.LIST_DIR, BuiltinTools.SEARCH_DIR, BuiltinTools.FIND_FILE,
+             BuiltinTools.VIEW_FILE, BuiltinTools.FINISH]
+    if writable:
+        tools.extend([BuiltinTools.CREATE_FILE, BuiltinTools.EDIT_FILE])
+    caps = CapabilitiesConfig(enabled_tools=tools, enable_subagents=False)
+    # Older SDKs may silently ignore unknown configuration fields.
+    if getattr(caps, "enabled_tools", None) != tools or getattr(caps, "enable_subagents", True):
+        raise RuntimeError("当前 SDK 无法限制终端命令，请更新 SDK 或切换通道。")
+    return caps
+
+
 async def run_agent(req: dict) -> None:
     try:
         from google.antigravity import Agent, CapabilitiesConfig, LocalAgentConfig
@@ -49,7 +68,8 @@ async def run_agent(req: dict) -> None:
     cwd = req.get("cwd") or os.getcwd()
     os.chdir(cwd)
 
-    writable = bool(req.get("writable", False))
+    writable = req.get("writable") is True
+    allow_shell = writable and req.get("allow_shell_commands") is True
     model_id = req.get("model")
     system_instructions = req.get("system_instructions") or ""
     prompt = req.get("prompt") or ""
@@ -57,8 +77,7 @@ async def run_agent(req: dict) -> None:
     kwargs = {
         "system_instructions": system_instructions,
     }
-    if writable:
-        kwargs["capabilities"] = CapabilitiesConfig()
+    kwargs["capabilities"] = agent_capabilities(writable, allow_shell)
 
     # Pass model parameter if supported by installed LocalAgentConfig version
     try:
@@ -69,6 +88,8 @@ async def run_agent(req: dict) -> None:
     except TypeError:
         cfg = LocalAgentConfig(**kwargs)
 
+    if not allow_shell and getattr(cfg, "capabilities", None) != kwargs["capabilities"]:
+        raise RuntimeError("当前 SDK 未应用工具权限，请更新 SDK 或切换通道。")
     full_chunks: list[str] = []
 
     async with Agent(cfg) as agent:

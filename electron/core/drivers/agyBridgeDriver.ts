@@ -5,7 +5,7 @@ import { selectAgyCli } from '../antigravity.ts';
 import { defaultPython, shellCommand } from '../platform.ts';
 import { runAgyCli } from './agyCliDriver.ts';
 import { UsageTracker } from './usage.ts';
-import type { DriverInvokeContext, DriverInvokeResult } from './codexCliDriver.ts';
+import { permitsTerminal, type DriverInvokeContext, type DriverInvokeResult } from './codexCliDriver.ts';
 
 export async function runAntigravityBridgeDriver(
   ctx: DriverInvokeContext,
@@ -13,6 +13,7 @@ export async function runAntigravityBridgeDriver(
   useCustomCli = false,
 ): Promise<DriverInvokeResult> {
   if (useCustomCli && ctx.credentials.customCliTemplate.trim()) {
+    if (!permitsTerminal(ctx)) throw new Error('自定义 CLI 模板无法限制终端命令，请选择支持该权限的通道。');
     return runCustomTemplateCli(ctx);
   }
 
@@ -26,6 +27,7 @@ export async function runAntigravityBridgeDriver(
     system_instructions: ctx.systemPrompt,
     prompt: ctx.userPrompt,
     writable: ctx.writable,
+    allow_shell_commands: permitsTerminal(ctx),
   });
 
   const usage = new UsageTracker();

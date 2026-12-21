@@ -38,7 +38,7 @@ export function nodeSkillCatalog(db: HubDatabase, repoPath: string): NodeSkill[]
   ];
 }
 
-export function nodeSkillPrompt(db: HubDatabase, repoPath: string, refs?: NodeSkillRef[]): string {
+export function nodeSkillPrompt(db: HubDatabase, repoPath: string, refs?: NodeSkillRef[], requireInstalled = true): string {
   if (!refs?.length) return '';
   const key = sopProjectKey(repoPath);
   const skills = refs.map(ref => {
@@ -46,6 +46,8 @@ export function nodeSkillPrompt(db: HubDatabase, repoPath: string, refs?: NodeSk
       const entry = skillPackages(db, ref.id)[0];
       if (!entry || entry.digest !== ref.digest || ref.scripts?.some(p => !entry.entries?.includes(p)))
         throw new NodeAccessError('节点 Skill 或脚本已删除或变更，请重新绑定。');
+      if (requireInstalled && ref.scripts?.length && !entry.installed)
+        throw new NodeAccessError('请先为「' + entry.name + '」安装依赖。');
       return entry.markdown + '\n\nSkill 参考文件（仅提供非执行文本）：\n' + JSON.stringify(
         (entry.files ?? []).filter(file => file.path.startsWith('references/') && /\.(md|txt|json)$/i.test(file.path))
           .map(file => ({ path: file.path, text: file.text })),
@@ -84,7 +86,8 @@ export function checkNodeAccess(db: HubDatabase, nodes: WorkflowNode[], repoPath
   for (const node of nodes) {
     const { skillRefs, mcpBindings } = node.config;
     try {
-      nodeSkillPrompt(db, repoPath, skillRefs);
+      const channel = node.kind === 'delivery_output' ? node.config.finalAuditorChannel : node.config.channel;
+      nodeSkillPrompt(db, repoPath, skillRefs, channel !== 'dry_run_sim');
       if (mcpBindings && node.config.allowMcpTools !== false) {
         const digest = mcpDigest(selectedMcpServers(servers, mcpBindings));
         if (previous && previous[node.id] !== digest) throw new Error('MCP 服务配置已变更，请启动新任务。');

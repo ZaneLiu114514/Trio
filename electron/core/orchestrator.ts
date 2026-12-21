@@ -290,7 +290,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       : this.gitMgr.getOpsWorkspacePath();
     let nodeMcpDigests: TaskRun['nodeMcpDigests'];
     try {
-      if (workflowGraph) nodeMcpDigests = checkNodeAccess(this.db, activeModelNodes(workflowGraph), effectiveRepoPath);
+      if (workflowGraph) nodeMcpDigests = checkNodeAccess(this.db,
+        activeModelNodes(workflowGraph, params.roleBindings, practice), effectiveRepoPath);
     } catch (error) {
       secretVault.clearRun(runId);
       throw error;
@@ -909,7 +910,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         if (!sop || sop.projectKey !== sopProjectKey(run.repoPath) || sop.version !== run.sopExecution.version || sop.ignoredByUser || !sop.authorizedForDeepseek)
           throw new Error('原 SOP 已变更或撤销，请启动新任务。');
       }
-      checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!), run.repoPath, run.nodeMcpDigests);
+      checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests);
       prepareNodeReplay(run, nodeId, head);
       this.broadcastRun(run);
       this.emitTelemetry(run, undefined, 'phase', run.statusMessage,
@@ -1722,7 +1723,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       let run = this.mustGetRun(runId);
 
       if (run.executionMode === 'workflow_graph') {
-        checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!), run.repoPath, run.nodeMcpDigests);
+        checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests);
         await executeWorkflowGraphRun(run, {
           git: this.gitMgr, signal,
           onDelivery: snapshot => {

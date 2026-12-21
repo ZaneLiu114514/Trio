@@ -194,10 +194,14 @@ function workflowPhases(graph: WorkflowGraph) {
 }
 
 /** Disconnected nodes are draft material. Validate local references only along paths feeding delivery. */
-export function activeModelNodes(graph: WorkflowGraph) {
+export function activeModelNodes(graph: WorkflowGraph, bindings?: TaskRun['roleBindings'], practice = false) {
   const { used } = workflowPhases(graph);
   return graph.nodes.filter(node => used.has(node.id) && !node.bypassed &&
-    (node.kind === 'delivery_output' ? node.config.enableFinalAudit : !!node.config.modelSpecId));
+    (node.kind === 'delivery_output' ? node.config.enableFinalAudit : !!node.config.modelSpecId)).map(node => {
+      const field = node.kind === 'delivery_output' ? 'finalAuditorChannel' : 'channel';
+      const channel = practice ? 'dry_run_sim' : node.config[field] ?? bindings?.[defaultSlot(node)]?.channel;
+      return channel === node.config[field] ? node : { ...node, config: { ...node.config, [field]: channel } };
+    });
 }
 
 function digest(value: unknown) {

@@ -297,6 +297,26 @@ for (const mode of ['cli', 'sdk'] as const) {
   });
 }
 
+test('脚本依赖在工作流启动和扣减额度前检查，仅读正文和演练无需安装', async t => {
+  const { db, dir, opts, models, calls } = await loopback(t);
+  const skill = importSkillPackage(db, [
+    { path: 'SKILL.md', text: '# Offline' }, { path: 'scripts/check.mjs', text: 'console.log("ok")' },
+    { path: 'package.json', text: '{"dependencies":{"unused":"1.0.0"}}' },
+  ]);
+  const refs = [{ ...ref(skill), scripts: skill.entries }];
+  const graph = graphWith(refs);
+  assert.throws(() => checkNodeAccess(db, activeModelNodes(graph), dir), /安装依赖/);
+  assert.doesNotThrow(() => checkNodeAccess(db, activeModelNodes(graph, undefined, true), dir));
+  let billed = 0;
+  await assert.rejects(invokeRoleAgent({ ...opts, nodeSkills: { refs, repoPath: dir },
+    onBeforeInvoke: () => billed++ }), /安装依赖/);
+  assert.equal(billed, 0);
+  assert.equal(models.length + calls.length, 0);
+  graph.nodes[1].config.skillRefs = [ref(skill)];
+  assert.doesNotThrow(() => checkNodeAccess(db, activeModelNodes(graph), dir));
+  assert.equal((await invokeRoleAgent({ ...opts, nodeSkills: { refs: [ref(skill)], repoPath: dir } })).finalText, 'done');
+});
+
 test('MCP 翻页后只公开授权工具，重复游标、名称和超量列表不返回部分结果', async t => {
   const { opts, models, state, servers } = await loopback(t);
   const cursors: Array<string | undefined> = [];

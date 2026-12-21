@@ -225,6 +225,8 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
         throw new NodeAccessError(name + ' 的节点选择了 MCP 或 Skill 脚本，请启用本机模型工具。');
     }
     const route = candidates[priority];
+    if (!simulation && opts.nodeSkills?.refs.some(ref => ref.scripts?.length))
+      nodeSkillPrompt(opts.db, opts.nodeSkills.repoPath, opts.nodeSkills.refs);
     if (simulation || route) opts.onBeforeInvoke?.(opts.slotId);
     if (route) attempts.push(route.label);
     const startedAtMs = Date.now();

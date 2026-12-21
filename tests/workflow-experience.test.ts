@@ -230,6 +230,45 @@ test('暂停后发送消息先完成原计划再追加一轮，未完成的旧�
     ['action-1.txt', 'action-2.txt', 'action-3.txt']);
 });
 
+test('验收等待期间更改文件后重审新提交，不能沿用旧签发或豁免', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { enableFinalAudit: true, finalAuditorModelSpecId: 'astra' });
+  const reviews: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
+    if (opts.purposeTag === 'final_audit_astra') {
+      reviews.push(opts.userPrompt);
+      return { finalText: JSON.stringify({ passed: reviews.length !== 2, executiveSummary: 'version ' + reviews.length }) };
+    }
+    fs.writeFileSync(path.join(opts.cwd, 'initial.txt'), 'initial');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'revision'), instruction: '修改按钮颜色', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    acceptance: { criteria: '检查变更内容', command: '' },
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const pending = await wait(id, 'waiting_human_arbitration');
+  assert.equal(pending.workflowRuntime?.waiting?.kind, 'acceptance');
+  fs.writeFileSync(path.join(pending.worktreePath, 'later.txt'), 'second');
+  await app.resolveHumanArbitration(id, 'retry_more_loops');
+  const rejected = await wait(id, 'waiting_human_arbitration');
+  assert.equal(rejected.workflowRuntime?.waiting?.kind, 'final');
+  assert.notEqual(rejected.finalDiffSha, pending.finalDiffSha);
+  assert.match(reviews[1], /later.txt/);
+  fs.writeFileSync(path.join(pending.worktreePath, 'third.txt'), 'third');
+  await app.resolveHumanArbitration(id, 'force_pass_round');
+  const latest = await wait(id, 'waiting_human_arbitration');
+  assert.match(reviews[2], /third.txt/);
+  assert.equal(latest.workflowRuntime?.waiting?.kind, 'acceptance');
+  assert.equal(latest.workflowRuntime?.finalForced?.length, 0);
+  await app.resolveHumanArbitration(id, 'force_pass_round');
+  const ready = await wait(id, 'ready_to_merge');
+  assert.equal(reviews.length, 3);
+  assert.equal(ready.finalAudit?.executiveSummary, 'version 3');
+  assert.equal(ready.deliveryEvidence?.sha, ready.finalDiffSha);
+  assert.match((await app.exportPrBundle(id)).prMarkdown, /version 3/);
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

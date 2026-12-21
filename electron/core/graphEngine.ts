@@ -47,6 +47,7 @@ export interface WorkflowRuntime {
   decision?: 'approve' | 'retry';
   guidance?: string;
   finalForced?: string[];
+  deliveryReviewSha?: string;
 }
 
 type ModelTurn = Pick<RoleTurnOptions, 'systemPrompt' | 'userPrompt'>;
@@ -174,6 +175,7 @@ function resetRound(runtime: WorkflowRuntime, ids: Iterable<string>, roundIndex:
   runtime.waiting = undefined;
   runtime.decision = undefined;
   runtime.guidance = undefined;
+  runtime.deliveryReviewSha = undefined;
   runtime.finalForced = [];
   runtime.roundIndex = roundIndex;
 }
@@ -290,6 +292,8 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string) {
   }
   run.checkpoints = run.checkpoints.filter(checkpoint => checkpoint.stageKey !== `round_${record.roundIndex}_done`);
   run.activeNodeIds = [];
+  runtime.deliveryReviewSha = undefined;
+  run.finalDiffSha = undefined;
   run.finalAudit = undefined;
   run.finalDiffPatch = undefined;
   run.finalChangedFiles = undefined;
@@ -1083,6 +1087,19 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     }
   }
 
+  function invalidateDelivery() {
+    run.finalAudit = undefined;
+    run.deliveryEvidence = undefined;
+    runtime.cache = undefined;
+    runtime.deliveryReviewSha = undefined;
+    for (const node of deliveries) {
+      delete out[node.id];
+      runtime.finalForced = runtime.finalForced?.filter(id => id !== node.id);
+      const previous = run.nodeStates?.[node.id];
+      if (previous) Object.assign(previous, { status: 'pending', summary: '交付版本已变化，等待复核。' });
+    }
+  }
+
   async function resumeDecision() {
     const waiting = runtime.waiting;
     if (!waiting || !runtime.decision) return;
@@ -1209,6 +1226,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       throw new Error('原计划仍有未完成轮次，请从检查点重跑。');
     const reviewSha = await svc.git.commitAll(run.worktreePath, 'chore: snapshot before delivery');
     const { diffPatch, changedFiles } = await svc.git.readDiff(run.worktreePath, run.baselineSha, reviewSha);
+    // Done flags and manual overrides apply only to the exact commit presented for review.
+    if (runtime.deliveryReviewSha !== reviewSha) invalidateDelivery();
+    runtime.deliveryReviewSha = reviewSha;
     run.finalDiffSha = reviewSha;
     run.finalDiffPatch = diffPatch;
     run.finalChangedFiles = changedFiles;
@@ -1247,9 +1267,13 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (deliverySha !== reviewSha) {
       const final = await svc.git.readDiff(run.worktreePath, run.baselineSha, deliverySha);
       run.finalDiffSha = deliverySha;
-      run.finalAudit = undefined;
+      invalidateDelivery();
       run.finalDiffPatch = final.diffPatch;
       run.finalChangedFiles = final.changedFiles;
+      if (deliveries.some(node => !node.bypassed && node.config.enableFinalAudit)) {
+        wait(deliveries[0], 'acceptance', '终审期间交付内容已变化，请重新校验。');
+        return;
+      }
     }
     if (svc.hasQueuedMessages() && await svc.dequeue()) { run = svc.read(); run.workflowRuntime = runtime; continue; }
     if (run.deliveryEvidence?.sha !== deliverySha) {

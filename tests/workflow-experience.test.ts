@@ -2056,3 +2056,26 @@ test('启动前拒绝分离的 HEAD，分支与标签同名时仍能合并和撤
   await app.revertMergedRun(task.id);
   assert.equal(await runGit(['rev-parse', 'refs/tags/' + branch], repoPath), headSha);
 });
+
+test('交付后置命令失败不写入报告或推进分支，可以继续并从基线重跑', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const marker = path.join(root, 'allow').replaceAll('\\', '/');
+  graph.nodes.find(node => node.id === 'delivery')!.config.postVerifyCommands = [
+    `node -e "const fs=require('fs');if(!fs.existsSync('${marker}')){fs.writeFileSync('failed-report.txt','no');process.exit(7)}"`,
+  ];
+  const repoPath = path.join(root, 'delivery-post');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '修改文案', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const failed = await wait(id, 'failed');
+  assert.match(failed.statusMessage, /后置校验失败/);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], failed.worktreePath), failed.rounds[0].latestCommitSha);
+  assert.equal(fs.existsSync(path.join(failed.worktreePath, 'failed-report.txt')), false);
+  fs.writeFileSync(marker, 'yes');
+  await app.resumeRun(id);
+  const resumed = await wait(id, 'ready_to_merge');
+  assert.equal(resumed.workflowRuntime?.outputs.delivery.verify_log?.at(-1)?.passed, true);
+  await app.rerunFromCheckpoint(id, 'baseline');
+  await wait(id, 'ready_to_merge');
+});

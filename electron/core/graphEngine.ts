@@ -926,6 +926,12 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     try {
       const result = await runShellVerification(commands, child.worktreePath, 90_000, svc.signal);
       svc.signal.throwIfAborted();
+      if (!result.passed) {
+        // Leave failure artifacts in the disposable tree. The last good revision
+        // must remain usable for retry, manual arbitration and checkpoint replay.
+        await requireVersion(base);
+        return result;
+      }
       const changes = await runGit(['status', '--porcelain', '--untracked-files=all', '-z'], child.worktreePath);
       if (await runGit(['rev-parse', 'HEAD'], child.worktreePath) !== base ||
           (!delivery && changes.split('\0').some(entry => entry && !entry.startsWith('?? ')))) {
@@ -1600,6 +1606,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         }
         const delivered: Output = { done: true };
         await postVerify(node, delivered, run.worktreePath);
+        if (runtime.intermediateSha && runtime.intermediateSha !== reviewSha) break;
         out[node.id] = delivered;
         finish(node, 'passed', runtime.finalAudits?.find(entry => entry.nodeId === node.id)?.report.executiveSummary ?? `已汇总 ${changedFiles.length} 个变更文件`);
       } catch (error) {

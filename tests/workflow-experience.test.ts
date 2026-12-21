@@ -2610,3 +2610,52 @@ test('变基前检查每个待重放提交，保护先新增后删除的路径�
   assert.equal(fs.readFileSync(path.join(tree, 'notice.txt'), 'utf8'), 'update');
   assert.equal(fs.readFileSync(path.join(tree, 'unrelated.txt'), 'utf8'), 'upstream');
 });
+
+test('导出按门禁列出每位同角色审计员，放行后保留拒绝且旧报告仍可读取', async context => {
+  const { app, root, db, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.edges.find(e => e.target === 'delivery')!.target = 'gate';
+  graph.nodes.push(makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, '会审', { maxReworkLoops: 1 }));
+  graph.edges.push({ id: 'checked', source: 'gate', target: 'delivery', sourcePort: 'workspace', targetPort: 'workspace' });
+  for (const modelSpecId of ['carbon', 'neon']) {
+    graph.nodes.push(makeWorkflowNode('reviewer', modelSpecId, 0, 0, '复核 | ' + modelSpecId, { modelSpecId, auditFocus: 'architecture' }));
+    graph.edges.push({ id: 'in-' + modelSpecId, source: 'coder', target: modelSpecId, sourcePort: 'workspace', targetPort: 'workspace' },
+      { id: 'out-' + modelSpecId, source: modelSpecId, target: 'gate', sourcePort: 'verdict', targetPort: 'verdicts' });
+  }
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: {
+    purposeTag: string; cwd: string; binding: { modelSpecId: string };
+  }) => {
+    if (opts.purposeTag === 'single_direct_exec') {
+      fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'work');
+      return { finalText: 'done' };
+    }
+    const approved = opts.binding.modelSpecId === 'carbon';
+    return { finalText: JSON.stringify({ approved, summary: 'review', findings: approved ? [] :
+      [{ severity: 'blocker', file: 'feature.txt', detail: 'revise', suggestedFix: 'revise' }] }) };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'reports'), instruction: '更新说明',
+    topology: 'scheme_a', workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const pending = await wait(id, 'waiting_human_arbitration');
+  assert.equal(pending.rounds[0].crossReviews[0].workflowReports?.length, 2);
+  async function check(waived: boolean) {
+    const { prMarkdown } = await app.exportPrBundle(id);
+    const rows = prMarkdown.split('\n').filter(line => line.startsWith('| Round 1 '));
+    assert.equal(rows.length, 2);
+    for (const [index, row] of rows.entries()) {
+      assert.match(row, /Carbon: PASS \(0 findings\)/);
+      assert.match(row, /Neon: REWORK \(1 findings\)/);
+      assert.match(row, /复核 \/ carbon.*复核 \/ neon/);
+      assert.equal(row.split('|').length, 10);
+      assert.ok(row.includes('BLOCKED'));
+      assert.equal(row.includes('BLOCKED (human override)'), waived && index === rows.length - 1);
+    }
+  }
+  await check(false);
+  await app.resolveHumanArbitration(id, 'force_pass_round');
+  const ready = await wait(id, 'ready_to_merge');
+  await check(true);
+  for (const review of ready.rounds[0].crossReviews) delete review.workflowReports;
+  db.upsertRun(ready);
+  assert.match((await app.exportPrBundle(id)).prMarkdown, /Carbon: PASS \(0 findings\)/);
+});

@@ -64,6 +64,7 @@ import type {
   RoundSpec,
   RunStatus,
   SessionStageConfig,
+  SingleReviewerReport,
   SopPhaseStep,
   SopPlaybook,
   TaskRun,
@@ -3494,12 +3495,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const prTitle = `[AI-Hub] ${shortInstruction || run.id.slice(0, 8)}`;
 
     const crossReviewRows: string[] = [];
-    const verdict = (report?: NonNullable<TaskRun['rounds'][number]['crossReviews'][number]['claudeReport']>) => {
-      if (!report || report.skipped || report.summary.includes('已按配置跳过')) return 'N/A';
-      return `${report.modelDisplayName.replace(/\|/g, '/')}: ${report.approved ? 'PASS' : 'REWORK'} (${report.findings.length} findings)`;
+    const cell = (value: string) => value.replace(/\|/g, '/').replace(/[\r\n]+/g, ' ')
+      .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    const verdict = (report?: SingleReviewerReport) => {
+      if (!report || report.skipped || report.summary === '（本会话已按配置跳过该评审环节）') return 'N/A';
+      const node = [report.workflowNodeTitle, report.workflowNodeId].filter(Boolean).join(' · ');
+      return `${node ? cell(node) + ' — ' : ''}${cell(report.modelDisplayName)}: ${report.approved ? 'PASS' : 'REWORK'} (${report.findings.length} findings)`;
     };
     for (const round of run.rounds || []) {
-      const title = `Round ${round.roundIndex} (${round.title.replace(/\|/g, '/')})`;
+      const title = `Round ${round.roundIndex} (${cell(round.title)})`;
       if (!round.crossReviews?.length) {
         const tip = round === run.rounds.at(-1) ? commit ?? round.latestCommitSha : round.latestCommitSha;
         let count = round.changedFiles?.length;
@@ -3513,8 +3517,14 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       }
       for (const cr of round.crossReviews) {
         const gate = cr.waived ? 'BLOCKED (human override)' : cr.gatePassed ? 'PASSED' : 'BLOCKED';
+        const byRole = (role: SingleReviewerReport['reviewerRole'], legacy?: SingleReviewerReport) =>
+          cr.workflowReports?.length
+            ? cr.workflowReports.filter(report => report.reviewerRole === role).map(verdict).join('<br>') || 'N/A'
+            : verdict(legacy);
+        const columns = [byRole('reviewer_arch', cr.carbonReport), byRole('auditor_algo_core', cr.astraReport),
+          byRole('reviewer_claude', cr.claudeReport)];
         crossReviewRows.push(
-          `| ${title} | #${cr.attempt} | ${cr.changedFiles.length} | ${verdict(cr.carbonReport)} | ${verdict(cr.astraReport)} | ${verdict(cr.claudeReport)} | ${cr.blockingCount} | ${gate} |`,
+          `| ${title} | #${cr.attempt} | ${cr.changedFiles.length} | ${columns.join(' | ')} | ${cr.blockingCount} | ${gate} |`,
         );
       }
     }
@@ -3547,7 +3557,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         : '_No multi-round architecture plan recorded (e.g. direct SOP execution)._',
       '',
       '## 3. Per-Round Cross-Review Table',
-      '| Round | Attempt | Changed Files | Carbon Architecture Review | Astra Core & Algo Audit | Claude Engineering & Security | Blockers | Gate |',
+      run.rounds.some(round => round.crossReviews?.some(review => review.workflowReports?.length))
+        ? '| Round | Attempt | Changed Files | Architecture Review | Core & Algo Audit | Engineering & Security | Blockers | Gate |'
+        : '| Round | Attempt | Changed Files | Carbon Architecture Review | Astra Core & Algo Audit | Claude Engineering & Security | Blockers | Gate |',
       '| --- | --- | --- | --- | --- | --- | --- | --- |',
       ...(crossReviewRows.length > 0
         ? crossReviewRows

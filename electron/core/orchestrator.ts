@@ -1,7 +1,7 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
-import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowHasPlanner, workflowModelKey } from './graphEngine.ts';
+import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowConflictTurns, workflowHasPlanner, workflowModelKey } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
@@ -1169,22 +1169,25 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         let files = await this.gitMgr.rebaseWorktreeOnto(run.worktreePath, upstream);
         while (files.length) {
           this.emitTelemetry(run, 'executor_lead', 'phase', '处理沙箱变基冲突', files.join('\n'));
-          if (run.roleBindings.executor_lead.channel === 'dry_run_sim') {
-            this.gitMgr.resolveSimulatedRebaseConflicts(run.worktreePath, files);
-          } else {
+          const turns = run.executionMode === 'workflow_graph'
+            ? workflowConflictTurns(run, files)
+            : [{ slotId: 'executor_lead' as const, binding: run.roleBindings.executor_lead,
+              writable: true, allowShellCommands: true, files }];
+          for (const { files: assigned, ...turn } of turns) {
+            if (run.practice || turn.binding.channel === 'dry_run_sim') {
+              this.gitMgr.resolveSimulatedRebaseConflicts(run.worktreePath, assigned);
+              continue;
+            }
             await this.invokeRunAgent(run.id, {
               db: this.db,
               agyBridgeScriptPath: this.agyBridgeScriptPath,
-              slotId: 'executor_lead',
-              binding: run.roleBindings.executor_lead,
+              ...turn,
               purposeTag: 'merge_rebase_conflict',
               enableAutoFailover: run.switches.enableAutoFailover !== false,
               cwd: run.worktreePath,
-              writable: true,
-              allowShellCommands: true,
               signal: this.activeAborts.get(run.id)?.signal,
-              systemPrompt: '你是 Neon，负责解决沙箱内 Git 变基冲突。保留上游和任务的有效修改，确保文件可构建。不要自行提交、继续或中止变基。',
-              userPrompt: '仅解决下列冲突文件，移除冲突标记并运行相关验证：\n' + files.join('\n'),
+              systemPrompt: '负责解决沙箱内 Git 变基冲突。保留上游和任务的有效修改，确保文件可构建。不要自行提交、继续或中止变基。',
+              userPrompt: '仅解决下列冲突文件，移除冲突标记并运行相关验证：\n' + assigned.join('\n'),
               onBeforeInvoke: (slotId) => this.consumeCallBudget(run.id, slotId),
             });
           }

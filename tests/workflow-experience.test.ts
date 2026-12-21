@@ -8,11 +8,11 @@ import { HubDatabase } from '../electron/core/db.ts';
 import { renderDeliveryViews } from './deliveryViews.ts';
 import { GitWorktreeManager, runGit } from '../electron/core/gitWorktree.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
-import type { RunStatus } from '../electron/core/types.ts';
+import type { RunStatus, TaskRun } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop } from '../electron/core/workflowCatalog.ts';
 import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG, makeWorkflowNode } from '../electron/core/workflowGraph.ts';
-import { executeWorkflowGraphRun } from '../electron/core/graphEngine.ts';
+import { executeWorkflowGraphRun, workflowConflictTurns } from '../electron/core/graphEngine.ts';
 import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 
 function setup(context: TestContext) {
@@ -2167,4 +2167,54 @@ test('被旁路的交付节点不要求额外验证，实际失败或其他严�
     }
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
   }
+});
+
+test('全演练工作流遇到主线冲突只在本地变基，不调用全局真实通道', async context => {
+  const { app, root, gitMgr, wait, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(n => n.id === 'coder')!.config.channel = 'dry_run_sim';
+  graph.nodes.push(makeWorkflowNode('coder', 'unused', 0, 0, '未连线', { channel: 'model' }));
+  const repoPath = path.join(root, 'graph-conflict');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '修改按钮颜色', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings(),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const ready = await wait(id, 'ready_to_merge');
+  assert.equal(ready.roleBindings.executor_lead.channel, 'model');
+  const relative = ready.finalChangedFiles![0];
+  const target = path.join(repoPath, relative);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, 'upstream-only-line\n');
+  const upstream = await gitMgr.commitAll(repoPath, 'test(git): 提交主线的同名文件');
+  const guard = context.mock.method(app as any, 'invokeRunAgent', async () => {
+    throw new Error('演练误调用真实模型');
+  });
+  const refreshed = await app.mergeRunToMainRepo(id, ready.finalDiffSha);
+  assert.equal(refreshed.status, 'ready_to_merge');
+  assert.equal(guard.mock.callCount(), 0);
+  assert.ok(ready.agentCallCount);
+  assert.equal(db.getRun(id)!.agentCallCount, ready.agentCallCount);
+  assert.equal(refreshed.baselineSha, upstream);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), upstream);
+  assert.match(fs.readFileSync(path.join(refreshed.worktreePath, relative), 'utf8'), /upstream-only-line/);
+  assert.equal(fs.readFileSync(target, 'utf8').replaceAll('\r\n', '\n'), 'upstream-only-line\n');
+  assert.equal(await runGit(['status', '--porcelain'], repoPath), '');
+});
+
+test('变基冲突按执行节点的本地模型和可写范围分派，禁止借用其他模型', () => {
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  Object.assign(graph.nodes.find(n => n.id === 'coder')!.config,
+    { modelSpecId: 'local:sample', channel: 'model', allowedWritePrefixes: ['backend'] });
+  graph.nodes.push(makeWorkflowNode('coder', 'second', 0, 0, '前端', {
+    channel: 'dry_run_sim', allowedWritePrefixes: ['frontend'], blockedWritePrefixes: ['frontend/locked'] }));
+  graph.edges.push({ ...graph.edges.find(e => e.target === 'coder')!, id: 'second-in', target: 'second' },
+    { ...graph.edges.find(e => e.target === 'delivery')!, id: 'second-out', source: 'second' });
+  const run = { workflowGraph: graph, roleBindings: createDefaultRoleBindings() } as TaskRun;
+  const turns = workflowConflictTurns(run, ['frontend/page.ts', 'backend/service.ts']);
+  assert.equal(turns[0].binding.modelSpecId, 'local:sample');
+  assert.deepEqual(turns[0].files, ['backend/service.ts']);
+  assert.equal(turns[1].binding.channel, 'dry_run_sim');
+  assert.deepEqual(turns[1].files, ['frontend/page.ts']);
+  assert.ok(turns.every(turn => !turn.allowShellCommands && !turn.allowMcpTools));
+  assert.throws(() => workflowConflictTurns(run, ['frontend/locked/page.ts']), /可写范围/);
+  assert.throws(() => workflowConflictTurns(run, ['root.txt']), /可写范围/);
 });

@@ -172,6 +172,51 @@ function defaultSlot(node: WorkflowNode): RoleSlotId {
     ? 'reviewer_claude' : 'reviewer_arch';
 }
 
+function workflowBinding(run: TaskRun, node: WorkflowNode, slotId: RoleSlotId): RoleBinding {
+  const fallback = run.roleBindings[slotId];
+  if (slotId === 'auto_chore' && run.sopExecution?.nodeId === node.id && !run.followUps?.length) return fallback;
+  const final = executionKind(node) === 'delivery_output';
+  const modelSpecId = (final ? node.config.finalAuditorModelSpecId : node.config.modelSpecId) || fallback.modelSpecId;
+  const channel = (final ? node.config.finalAuditorChannel : node.config.channel) ?? fallback.channel;
+  return { ...fallback, slotId, modelSpecId,
+    channel: channel === 'dry_run_sim' ? 'dry_run_sim' : 'model',
+    thinkingLevel: (final ? node.config.finalAuditorThinking : node.config.thinkingLevel) || fallback.thinkingLevel,
+    customModelOverride: node.config.customModelOverride || (modelSpecId === fallback.modelSpecId ? fallback.customModelOverride : undefined) };
+}
+
+function writePolicy(node: WorkflowNode, defaultWritable: boolean) {
+  const { allowedWritePrefixes, blockedWritePrefixes } = node.config;
+  const writable = node.config.writable ?? defaultWritable;
+  return { writable, allowedWritePrefixes, blockedWritePrefixes,
+    allowShellCommands: writable && !allowedWritePrefixes?.length && !blockedWritePrefixes?.length &&
+      (node.config.allowShellCommands ?? defaultWritable) };
+}
+
+/** A conflict belongs to the workflow's writers, never an unrelated global role. */
+export function workflowConflictTurns(run: TaskRun, files: string[]) {
+  const { roundNodes, from, nodes } = workflowPhases(run.workflowGraph!);
+  const writers = roundNodes.filter(node => {
+    if (node.bypassed || run.nodeStates?.[node.id]?.status === 'bypassed') return false;
+    const kind = executionKind(node);
+    if (kind === 'commander' && from(node.id).some(edge => edge.targetPort === 'directive'
+      && executionKind(nodes.get(edge.target)!) === 'coder' && !nodes.get(edge.target)!.bypassed)) return false;
+    return isWorker(node) || (kind === 'advisor' && node.config.writable);
+  }).map(node => {
+    const slotId: RoleSlotId = run.sopExecution?.nodeId === node.id && !run.followUps?.length ? 'auto_chore' : defaultSlot(node);
+    const binding = workflowBinding(run, node, slotId);
+    return { slotId, binding, ...writePolicy(node, isWorker(node)), allowMcpTools: false, files: [] as string[] };
+  });
+  for (const file of files) {
+    const owner = writers.find(writer => {
+      try { assertWriteAllowed(file, writer); return true; }
+      catch { return false; }
+    });
+    if (!owner) throw new Error('冲突文件不在工作流的可写范围内，未调用模型：' + file);
+    owner.files.push(file);
+  }
+  return writers.filter(writer => writer.files.length);
+}
+
 function finding(id: string, title: string, detail: string, file = '(review)'): ReviewFinding {
   return { id, reviewer: 'carbon_arch', severity: 'blocker', category: 'correctness', file,
     title, detail, suggestedFix: detail };
@@ -519,30 +564,11 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       || scheduled.objective.includes('[中途插话转向]'))
       ? scheduled : { ...selected, roundIndex: scheduled?.roundIndex ?? index + 1 };
   };
-  const bindingFor = (node: WorkflowNode): RoleBinding => {
-    const slotId = slotFor(node);
-    const fallback = run.roleBindings[slotId];
-    if (usesSop(node)) return fallback;
-    const final = executionKind(node) === 'delivery_output';
-    const modelSpecId = (final ? node.config.finalAuditorModelSpecId : node.config.modelSpecId) || fallback.modelSpecId;
-    const channel = (final ? node.config.finalAuditorChannel : node.config.channel) ?? fallback.channel;
-    return { ...fallback, slotId, modelSpecId,
-      channel: channel === 'dry_run_sim' ? 'dry_run_sim' : 'model',
-      thinkingLevel: (final ? node.config.finalAuditorThinking : node.config.thinkingLevel) || fallback.thinkingLevel,
-      customModelOverride: node.config.customModelOverride || (modelSpecId === fallback.modelSpecId ? fallback.customModelOverride : undefined) };
-  };
+  const bindingFor = (node: WorkflowNode) => workflowBinding(run, node, slotFor(node));
   const memory = () => svc.memory(run, (run.followUps ?? [])
     .filter((entry) => entry.roundIndex === activeRound()?.roundIndex).flatMap((entry) => entry.pinnedFiles ?? []));
   const attachments = () => [...(run.attachments ?? []), ...(run.followUps ?? [])
     .filter((entry) => entry.roundIndex === activeRound()?.roundIndex).flatMap((entry) => entry.attachments ?? [])];
-
-  function writePolicy(node: WorkflowNode, defaultWritable: boolean) {
-    const { allowedWritePrefixes, blockedWritePrefixes } = node.config;
-    const writable = node.config.writable ?? defaultWritable;
-    return { writable, allowedWritePrefixes, blockedWritePrefixes,
-      allowShellCommands: writable && !allowedWritePrefixes?.length && !blockedWritePrefixes?.length &&
-        (node.config.allowShellCommands ?? defaultWritable) };
-  }
 
   async function userPromptFor(node: WorkflowNode, fallback: string) {
     const template = node.config.userPromptTemplate;

@@ -1204,20 +1204,34 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
           if (merge.conflicted) throw new Error(`「${node.title}」的并行改动发生冲突：${merge.conflictSummary}`);
         }
         integratedSha = await runGit(['rev-parse', 'HEAD'], staging.worktreePath);
-        for (const { node, output } of outputs) {
-          if (!node.config.postVerifyCommands?.length) continue;
+        const checks = outputs.filter(({ node }) => node.config.postVerifyCommands?.length);
+        const verified = new Map<string, string>();
+        const generated = new Set<string>();
+        // A later command can invalidate an earlier check, e.g. by adding a duplicate route.
+        while (true) {
+          const pending = checks.find(({ node }) => verified.get(node.id) !== integratedSha);
+          if (!pending) break;
+          const { node, output } = pending;
+          svc.signal.throwIfAborted();
           // Only committed output may be visible to a sibling. Ignored artifacts stay local to this check.
           const check = await create('post', integratedSha);
           const cwd = check.worktreePath;
+          if (verified.has(node.id)) {
+            output.workspace!.verifications = output.workspace!.verifications.filter(log => log.nodeId !== 'post:' + node.id);
+            delete output.verify_log;
+          }
           await postVerify(node, output, cwd);
           const changes = await runGit(['status', '--porcelain', '--untracked-files=all', '-z'], cwd);
           if (changes.split('\0').some(entry => entry && !entry.startsWith('?? ')) ||
               await runGit(['rev-parse', 'HEAD'], cwd) !== integratedSha)
             throw new Error(node.title + ' 后置校验改变了受跟踪文件，结果无效。');
           if (changes) {
+            if (generated.has(node.id)) throw new Error(node.title + ' 复验时持续创建新文件，无法确认稳定的交付版本。');
+            generated.add(node.id);
             await checkScope(cwd, integratedSha, writePolicy(node, true));
             integratedSha = await svc.git.commitAll(cwd, 'chore: record parallel verification outputs');
           }
+          verified.set(node.id, integratedSha);
         }
       }
       await svc.git.applyWorkflowOutput(run.repoPath, run.worktreePath, run.integrationBranch, base, integratedSha, svc.signal);

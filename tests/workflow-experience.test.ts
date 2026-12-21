@@ -2834,3 +2834,51 @@ test('规划命令生成报告后支持意见重排及基线重跑，仍拒绝�
   await assert.rejects(app.rerunFromCheckpoint(id, 'baseline'), /任务分支提交已经变化/);
   assert.equal(fs.readFileSync(path.join(reset.worktreePath, 'draft.txt'), 'utf8'), 'manual');
 });
+
+test('并行后置命令新增文件后复验旧结论，失败或持续新增产物时不推进主线', async context => {
+  const { app, root, db } = setup(context);
+  for (const mode of ['duplicate', 'valid', 'unstable']) {
+    const repoPath = path.join(root, mode);
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const first = graph.nodes.find(n => n.id === 'coder')!;
+    first.config.userPromptTemplate = 'FIRST';
+    first.config.postVerifyCommands = ['node validate.js'];
+    graph.nodes.push(makeWorkflowNode('coder', 'extra', 0, 0, '扩展', {
+      userPromptTemplate: 'SECOND', postVerifyCommands: ['node generate.js'] }));
+    graph.edges.push({ ...graph.edges.find(e => e.target === 'coder')!, id: 'extra-in', target: 'extra' },
+      { ...graph.edges.find(e => e.target === 'delivery')!, id: 'extra-out', source: 'extra' });
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+    const mock = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string; userPrompt: string }) => {
+      if (opts.userPrompt.includes('FIRST')) {
+        fs.writeFileSync(path.join(opts.cwd, 'main.route'), '/list');
+        fs.writeFileSync(path.join(opts.cwd, 'validate.js'), [
+          "const fs = require('fs');",
+          "const routes = fs.readdirSync('.').filter(f => f.endsWith('.route')).map(f => fs.readFileSync(f, 'utf8'));",
+          "console.log('routes=' + routes.length);",
+          "if (new Set(routes).size !== routes.length) process.exit(9);",
+          mode === 'unstable' ? "fs.writeFileSync('log-' + routes.length, 'checked')" : '',
+        ].join('\n'));
+      } else fs.writeFileSync(path.join(opts.cwd, 'generate.js'),
+        "require('fs').writeFileSync('extra.route', '" + (mode === 'duplicate' ? '/list' : '/info') + "')");
+      return { finalText: 'ok' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '添加路由', topology: 'scheme_a', workflowGraph: graph,
+      roleBindings: createDefaultRoleBindings('dry_run_sim'), acceptance: { criteria: '', compareBaseline: false, command: 'node --check generate.js' },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    mock.mock.restore();
+    const row = db.getRun(id)!;
+    if (mode === 'valid') {
+      assert.equal(row.status, 'completed_merged');
+      const logs = row.workflowRuntime!.outputs.coder.verify_log!;
+      assert.equal(logs.length, 1);
+      assert.match(logs[0].text, /routes=2/);
+    } else {
+      assert.equal(row.status, 'failed');
+      // PowerShell maps a failing native command to 1. POSIX shells return the native exit code.
+      assert.match(row.errorMessage!, mode === 'duplicate' ? /\[exit=(?:1|9)\]\s*routes=2/ : /持续创建/);
+      assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+      assert.equal(await runGit(['rev-parse', 'HEAD'], row.worktreePath), row.baselineSha);
+    }
+  }
+});

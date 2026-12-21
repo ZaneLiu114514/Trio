@@ -1,6 +1,6 @@
 import { useDelivery } from './useDelivery';
 import { PlanConsensusDetails } from './PlanConsensusDetails';
-import { canLearnWorkflowSop } from '../../electron/core/workflowCatalog.ts';
+import { canLearnWorkflowSop, finalAuditLabel, finalAuditWaived } from '../../electron/core/workflowCatalog.ts';
 import { TokenTelemetryBar } from './TokenTelemetryBar';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -100,6 +100,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
   const [replanMode, setReplanMode] = useState(false);
   const [arbGuidance, setArbGuidance] = useState('');
   const accepting = run.workflowRuntime?.waiting?.kind === 'acceptance';
+  const signedOff = run.finalAudit?.passed && !finalAuditWaived(run);
   const evidence = run.deliveryEvidence;
   const failedAcceptance = evidence?.commandStatus === 'failed' || evidence?.commandStatus === 'blocked';
 
@@ -575,11 +576,11 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
 
         {/* Inline Gate Card 3: Ready to Merge / Final Sign-Off */}
         {run.status === 'ready_to_merge' && run.finalAudit && (
-          <div className="rounded-2xl bg-[#16161a] border border-emerald-500/30 p-4 space-y-3">
+          <div className={`rounded-2xl bg-[#16161a] border p-4 space-y-3 ${signedOff ? 'border-emerald-500/30' : 'border-amber-500/35'}`}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 text-[12.5px] font-semibold text-zinc-100">
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-                {run.finalAudit.auditorModel} 终局签发通过
+                {signedOff ? <ShieldCheck className="w-4 h-4 text-emerald-400" /> : <AlertTriangle className="w-4 h-4 text-amber-400" />}
+                {run.finalAudit.auditorModel} {finalAuditLabel(run)}
               </div>
               <button
                 type="button"

@@ -1,6 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
-import { SCENARIOS, canLearnWorkflowSop, supportsWorkflowSop } from './workflowCatalog.ts';
+import { SCENARIOS, canLearnWorkflowSop, finalAuditWaived, supportsWorkflowSop } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
@@ -3365,7 +3365,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.finalAudit
         ? [
             `- **Auditor**: ${run.finalAudit.auditorModel}`,
-            `- **Verdict**: ${run.finalAudit.passed ? 'PASSED' : 'FAILED'}`,
+            `- **Verdict**: ${finalAuditWaived(run) ? 'FAILED (human override)' : run.finalAudit.passed ? 'PASSED' : 'FAILED'}`,
             `- **Executive Summary**: ${run.finalAudit.executiveSummary}`,
             `- **Algorithmic Complexity Verdict**: ${run.finalAudit.algorithmicComplexityVerdict}`,
             `- **Security & Concurrency Verdict**: ${run.finalAudit.securityAndConcurrencyVerdict}`,

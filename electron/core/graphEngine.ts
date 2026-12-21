@@ -344,6 +344,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     attempt: (run.nodeStates![node.id]?.attempt ?? 0) + 1, summary: '' });
   };
   const finish = (node: WorkflowNode, status: WorkflowNodeRunState['status'], summary: string) => {
+    if (node.kind === 'delivery_output' && status === 'passed' && runtime.finalForced?.includes(node.id)) {
+      status = 'waived';
+      summary = '终审未通过，人工放行';
+    }
     const startedAt = run.nodeStates![node.id]?.startedAt;
     state(node, { status, durationMs: startedAt ? Date.now() - Date.parse(startedAt) : undefined, summary });
   };
@@ -1118,7 +1122,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         (runtime.finalForced ??= []).push(node.id);
         out[node.id] = { done: true };
       }
-      finish(node, waiting.kind === 'verify' ? 'waived' : 'passed', '人工确认放行');
+      finish(node, waiting.kind === 'verify' || waiting.kind === 'final' ? 'waived' : 'passed',
+        waiting.kind === 'final' ? '终审未通过，人工放行' : '人工确认放行');
     } else {
       if (guidance) run.userPlanFeedback = [run.userPlanFeedback, guidance].filter(Boolean).join('\n');
       const retry = waiting.retryNodes ?? [node.id];

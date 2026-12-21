@@ -49,6 +49,16 @@ export const SCENARIOS = [direct,
 export const CATALOG = [...SCENARIOS, ...BUILTIN_WORKFLOW_TEMPLATES];
 export type RoutingMode = 'auto' | 'manual';
 
+export function finalAuditWaived(run: TaskRun): boolean {
+  return !!run.workflowGraph?.nodes.some(node => node.kind === 'delivery_output'
+    && run.workflowRuntime?.finalForced?.includes(node.id));
+}
+
+export function finalAuditLabel(run: TaskRun): string {
+  if (finalAuditWaived(run)) return '终审未通过，人工放行';
+  return run.finalAudit?.passed ? '终局签发通过' : '终审未通过';
+}
+
 export function canLearnWorkflowSop(run: TaskRun) {
   return !run.practice && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
     && !run.matchedSopId && !run.followUps?.length && !run.workflowRuntime?.finalForced?.length

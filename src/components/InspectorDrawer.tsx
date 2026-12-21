@@ -1,4 +1,5 @@
 import { useDelivery } from './useDelivery';
+import { finalAuditLabel, finalAuditWaived } from '../../electron/core/workflowCatalog.ts';
 import { PlanConsensusDetails } from './PlanConsensusDetails';
 import { RunBudgetControl } from './RunBudgetControl';
 import type { WorkflowGraph, WorkflowNodeRunState } from '../../electron/core/workflowGraph.ts';
@@ -517,12 +518,12 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      run.finalAudit.passed
+                      finalAuditWaived(run) ? 'bg-amber-500/15 text-amber-300' : run.finalAudit.passed
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : 'bg-rose-500/15 text-rose-300'
                     }`}
                   >
-                    {run.finalAudit.passed ? 'SIGN-OFF PASS' : 'HOLD'}
+                    {finalAuditLabel(run)}
                   </span>
                 </div>
                 <p className="text-[12px] text-zinc-300 leading-relaxed">

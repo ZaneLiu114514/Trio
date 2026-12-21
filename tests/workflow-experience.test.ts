@@ -216,6 +216,34 @@ test('两处 QQ 按钮只导出本地文件，发布需另行确认并报告部�
   assert.deepEqual(calls, ['--version', 'push', 'pr']);
 });
 
+test('终审拒绝后人工放行保留拒绝记录，节点、时间线、审计面板与导出结论一致', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  Object.assign(graph.nodes.find(node => node.id === 'delivery')!.config,
+    { enableFinalAudit: true, finalAuditorModelSpecId: 'astra' });
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag === 'final_audit_astra')
+      return { finalText: JSON.stringify({ passed: false, executiveSummary: '需要返工' }) };
+    fs.writeFileSync(path.join(opts.cwd, 'edit.txt'), 'fixture');
+    return { finalText: 'done' };
+  });
+  const task = await app.createAndStartRun({ repoPath: path.join(root, 'audit'), instruction: '修改按钮颜色',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const paused = await wait(task.id, 'waiting_human_arbitration');
+  assert.equal(paused.workflowRuntime?.waiting?.kind, 'final');
+  await app.resolveHumanArbitration(task.id, 'force_pass_round');
+  const run = await wait(task.id, 'ready_to_merge');
+  assert.equal(run.finalAudit?.passed, false);
+  assert.equal(run.nodeStates?.delivery.status, 'waived');
+  assert.match((await app.exportPrBundle(run.id)).prMarkdown, /FAILED \(human override\)/);
+  for (const { html } of await renderDeliveryViews(run)) {
+    assert.match(html, /终审未通过，人工放行/);
+    assert.match(html, /需要返工/);
+    assert.doesNotMatch(html, /终局签发通过/);
+  }
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';

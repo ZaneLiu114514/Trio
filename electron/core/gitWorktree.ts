@@ -657,10 +657,15 @@ export class GitWorktreeManager {
     worktreePath: string,
     baselineSha: string,
     relFilePath: string,
+    expectedSha: string,
   ): Promise<{ diffPatch: string; changedFiles: string[] }> {
-    const { absolute, relative } = validatedWorktreeFile(worktreePath, relFilePath);
+    const { relative } = validatedWorktreeFile(worktreePath, relFilePath);
+    if (!expectedSha || await runGit(['rev-parse', 'HEAD'], worktreePath) !== expectedSha)
+      throw new Error('显示的差异版本已过期，请先刷新交付。');
+    if (await runGit(['status', '--porcelain', '--untracked-files=all'], worktreePath))
+      throw new Error('沙箱含未提交的修改或草稿，剔除前请先保留并核对。');
     const baseline = await runGit(['rev-parse', '--verify', baselineSha + '^{commit}'], worktreePath);
-    const renames = (await runGit(['diff', '--find-renames', '--diff-filter=R', '--name-status', '-z', baseline], worktreePath)).split('\0');
+    const renames = (await runGit(['diff', '--find-renames', '--diff-filter=R', '--name-status', '-z', baseline, expectedSha], worktreePath)).split('\0');
     let original: string | undefined;
     for (let i = 0; i + 2 < renames.length; i += 3) {
       if (renames[i + 2] === relative) {
@@ -668,17 +673,18 @@ export class GitWorktreeManager {
         break;
       }
     }
-    const type = await runGit(['cat-file', '-t', baseline + ':' + relative], worktreePath).catch(() => '');
-    if (type && type !== 'blob') throw new Error('请选择基线中的单个文件。');
-    if (original) {
-      await runGit(['--literal-pathspecs', 'restore', '--source=' + baseline, '--staged', '--worktree', '--', original, relative], worktreePath);
-    } else if (type) {
-      await runGit(['--literal-pathspecs', 'checkout', baseline, '--', relative], worktreePath);
-    } else {
-      await runGit(['--literal-pathspecs', 'rm', '-f', '--ignore-unmatch', '--', relative], worktreePath);
-      fs.rmSync(absolute, { force: true });
+    const files = original ? [original, relative] : [relative];
+    const changed = (await runGit(['--literal-pathspecs', 'diff', '--no-renames', '--name-only', '-z',
+      baseline, expectedSha, '--', ...files], worktreePath)).split('\0');
+    for (const file of files) {
+      if (!changed.includes(file)) throw new Error('该文件不在当前交付差异中。');
+      // A deleted or renamed path may have been replaced by an ignored local file.
+      const exists = await runGit(['--literal-pathspecs', 'ls-tree', '-z', expectedSha, '--', file], worktreePath);
+      if (!exists && fs.lstatSync(validatedWorktreeFile(worktreePath, file).absolute, { throwIfNoEntry: false }))
+        throw new Error('原路径已有本地文件，无法安全剔除。');
     }
-    await this.commitAll(worktreePath, 'chore: discard ' + relative);
+    await runGit(['--literal-pathspecs', 'restore', '--source=' + baseline, '--staged', '--worktree', '--', ...files], worktreePath);
+    await runGit(['--literal-pathspecs', 'commit', '--only', '-m', 'chore: discard ' + relative, '--', ...files], worktreePath);
     return this.captureDiffAgainst(worktreePath, baseline);
   }
 

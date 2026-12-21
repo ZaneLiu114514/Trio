@@ -1177,18 +1177,20 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
-  async discardRunFile(runId: string, relFilePath: string): Promise<{ ok: true; run: TaskRun }> {
+  async discardRunFile(runId: string, relFilePath: string, displayedSha?: string): Promise<{ ok: true; run: TaskRun }> {
     const run = this.mustGetRun(runId);
-    if (run.status === 'completed_merged' || !run.worktreePath || !run.baselineSha) {
+    if (['completed_merged', 'reverted'].includes(run.status) || !run.worktreePath || !run.baselineSha) {
       throw new Error('此任务没有可剔除变更的沙箱。');
     }
-    if (this.activeAborts.has(runId) || this.editingSandboxes.has(runId)) {
+    const expected = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.workflowRuntime?.intermediateSha ?? '';
+    if (displayedSha !== undefined && displayedSha !== expected) throw new Error('显示的差异版本已过期，请刷新。');
+    if (this.activeAborts.has(runId) || this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) {
       throw new Error('沙箱正在执行任务，请等待当前操作结束。');
     }
     this.editingSandboxes.add(runId);
     try {
       await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
-      const diff = await this.gitMgr.discardFileInWorktree(run.worktreePath, run.baselineSha, relFilePath);
+      const diff = await this.gitMgr.discardFileInWorktree(run.worktreePath, run.baselineSha, relFilePath, expected);
       const latest = this.mustGetRun(runId);
       const sha = await runGit(['rev-parse', 'HEAD'], run.worktreePath);
       latest.finalDiffSha = sha;

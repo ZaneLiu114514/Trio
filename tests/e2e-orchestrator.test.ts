@@ -2491,7 +2491,8 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
     write(run.worktreePath, 'new-only.txt', '剔除此新增文件\n');
     write(run.worktreePath, 'keep [data].txt', '保留新增文件\n');
     write(run.worktreePath, 'restore me.txt', '剔除此已跟踪文件的变更\n');
-    await gitMgr.commitAll(run.worktreePath, '添加三个测试文件变更');
+    const edited = await gitMgr.commitAll(run.worktreePath, 'test(git): 添加三个测试文件变更');
+    assert.equal((await orchestrator.mergeRunToMainRepo(runId, run.finalDiffSha)).finalDiffSha, edited);
     await assert.rejects(orchestrator.discardRunFile(runId, '../outside.txt'), /无效/);
     await assert.rejects(orchestrator.discardRunFile(runId, '.git'), /无效/);
     const outside = path.join(tmpRoot, 'outside');
@@ -2516,8 +2517,9 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
       fs.unlinkSync(link);
     }
     write(run.worktreePath, 'untracked-only.txt', '只存在于沙箱工作区\n');
-    await orchestrator.discardRunFile(runId, 'untracked-only.txt');
-    assert.equal(fs.existsSync(path.join(run.worktreePath, 'untracked-only.txt')), false);
+    await assert.rejects(orchestrator.discardRunFile(runId, 'untracked-only.txt'), /未提交/);
+    assert.equal(read(run.worktreePath, 'untracked-only.txt'), '只存在于沙箱工作区\n');
+    fs.unlinkSync(path.join(run.worktreePath, 'untracked-only.txt'));
     assert.equal((await orchestrator.discardRunFile(runId, 'new-only.txt')).ok, true);
     const discarded = await orchestrator.discardRunFile(runId, 'restore me.txt');
     assert.equal(read(run.worktreePath, 'restore me.txt'), '基线\n');

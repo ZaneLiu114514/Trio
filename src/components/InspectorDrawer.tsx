@@ -252,15 +252,18 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     ? run?.finalChangedFiles ?? diffFileNames(displayedDiff)
     : showRoundPreview ? activeRound?.changedFiles ?? diffFileNames(displayedDiff) : activeReview?.changedFiles ?? [];
   const activeFile = selectedFile && displayedFiles.includes(selectedFile) ? selectedFile : null;
-  const canDiscard = Boolean(run?.worktreePath && run.baselineSha && run.status !== 'completed_merged'
+  const displayedSha = showFull ? run?.finalDiffSha ?? run?.deliveryEvidence?.sha
+    : showRoundPreview && safeRoundIdx === (run?.currentRoundIndex ?? -1)
+      ? run?.workflowRuntime?.intermediateSha : undefined;
+  const canDiscard = Boolean(displayedSha && run?.worktreePath && run.baselineSha && !['completed_merged', 'reverted'].includes(run.status)
     && !['queued', 'planning', 'executing_round', 'cross_reviewing', 'final_auditing'].includes(run.status));
 
   const discardFile = async () => {
-    if (!run || !activeFile || discarding) return;
+    if (!run || !activeFile || !canDiscard || !displayedSha || discarding) return;
     setDiscarding(true);
     setDiscardError('');
     try {
-      await window.aiHub.discardRunFile(run.id, activeFile);
+      await window.aiHub.discardRunFile(run.id, activeFile, displayedSha);
       setDiffMode('full');
       setSelectedFile(null);
     } catch (error) {

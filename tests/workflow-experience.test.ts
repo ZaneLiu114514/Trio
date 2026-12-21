@@ -505,7 +505,10 @@ test('剔除改名同时恢复旧路径，不把删除带回目标分支', async
   const tree = run.worktreePath;
   fs.renameSync(path.join(tree, original), path.join(tree, renamed));
   await gitMgr.commitAll(tree, 'test(git): 重命名已有文件');
-  const { run: updated } = await app.discardRunFile(run.id, renamed);
+  await assert.rejects(app.discardRunFile(run.id, renamed), /过期/);
+  const refreshed = await app.mergeRunToMainRepo(run.id, run.finalDiffSha);
+  await assert.rejects(app.discardRunFile(run.id, renamed, run.finalDiffSha), /过期/);
+  const { run: updated } = await app.discardRunFile(run.id, renamed, refreshed.finalDiffSha);
   assert.equal(fs.readFileSync(path.join(tree, original), 'utf8'), 'original');
   assert.ok(!fs.existsSync(path.join(tree, renamed)));
   assert.ok(!updated.finalChangedFiles?.includes(original));
@@ -948,4 +951,21 @@ test('并行节点可同时申请与清理工作树，单次失败不会阻塞�
     await gitMgr.removeChildWorktree(repo, child.worktreePath, child.branchName);
   }));
   assert.equal((await runGit(['worktree','list','--porcelain'],repo)).split('\n').filter(line=>line.startsWith('worktree ')).length,1);
+});
+
+test('剔除拒绝未展示的本地修改、暂存和无关草稿，不覆盖文件或提交', async context => {
+  const { app, run } = await quickTask(context);
+  const tree = run.worktreePath;
+  const target = run.finalChangedFiles![0];
+  const draft = path.join(tree, 'unrelated.txt');
+  const discard = () => app.discardRunFile(run.id, target, run.finalDiffSha);
+  fs.writeFileSync(draft, 'private');
+  await assert.rejects(discard(), /未提交/);
+  fs.unlinkSync(draft);
+  fs.writeFileSync(path.join(tree, target), 'local');
+  await assert.rejects(discard(), /未提交/);
+  await runGit(['add', '--', target], tree);
+  await assert.rejects(discard(), /未提交/);
+  assert.equal(fs.readFileSync(path.join(tree, target), 'utf8'), 'local');
+  assert.equal(await runGit(['rev-parse', 'HEAD'], tree), run.finalDiffSha);
 });

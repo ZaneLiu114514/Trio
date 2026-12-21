@@ -736,8 +736,8 @@ export function registerIpcHandlers(params: {
     return orchestrator.mergeRunToMainRepo(runId, displayedSha ?? '');
   });
 
-  ipcMain.handle('hub:discard-run-file', (_event, runId: string, relativePath: string) =>
-    orchestrator.discardRunFile(runId, relativePath));
+  ipcMain.handle('hub:discard-run-file', (_event, runId: string, relativePath: string, displayedSha: string) =>
+    orchestrator.discardRunFile(runId, relativePath, displayedSha ?? ''));
 
   ipcMain.handle('hub:open-sandbox', (_event, targetPath: string, mode: SandboxOpenMode) =>
     openSandbox(targetPath, mode));

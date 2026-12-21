@@ -128,8 +128,8 @@ const api = {
     ipcRenderer.invoke('hub:resolve-arbitration', runId, decision, extraGuidance),
 
   mergeRun: (runId: string, displayedSha: string): Promise<TaskRun> => ipcRenderer.invoke('hub:merge-run', runId, displayedSha),
-  discardRunFile: (runId: string, path: string): Promise<{ ok: true; run: TaskRun }> =>
-    ipcRenderer.invoke('hub:discard-run-file', runId, path),
+  discardRunFile: (runId: string, path: string, displayedSha: string): Promise<{ ok: true; run: TaskRun }> =>
+    ipcRenderer.invoke('hub:discard-run-file', runId, path, displayedSha),
   openSandbox: (targetPath: string, mode: SandboxOpenMode): Promise<{ ok: true }> =>
     ipcRenderer.invoke('hub:open-sandbox', targetPath, mode),
   execRemoteCommand: (text: string, pushReplyToQq?: boolean): Promise<RemoteCommandResult> =>

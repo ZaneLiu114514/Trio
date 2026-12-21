@@ -219,7 +219,7 @@ export interface AiHubApi {
     extraGuidance?: string,
   ) => Promise<TaskRun>;
   mergeRun: (runId: string, displayedSha: string) => Promise<TaskRun>;
-  discardRunFile: (runId: string, path: string) => Promise<{ ok: true; run: TaskRun }>;
+  discardRunFile: (runId: string, path: string, displayedSha: string) => Promise<{ ok: true; run: TaskRun }>;
   openSandbox: (targetPath: string, mode: SandboxOpenMode) => Promise<{ ok: true }>;
   execRemoteCommand: (text: string, pushReplyToQq?: boolean) => Promise<RemoteCommandResult>;
   probeQqInbound: () => Promise<QqInboundProbeResult>;

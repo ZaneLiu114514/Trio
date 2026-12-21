@@ -1,7 +1,7 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
-import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowModelKey } from './graphEngine.ts';
+import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowHasPlanner, workflowModelKey } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
@@ -1591,8 +1591,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const restartGraphPlanning = !run.plan || run.status === 'planning' || run.status === 'waiting_plan_approval';
     if (run.executionMode === 'deepseek_sop' || !run.plan || run.status === 'planning' ||
       (run.executionMode === 'workflow_graph' && run.status === 'waiting_plan_approval')) {
-      run.userPlanFeedback = [run.userPlanFeedback, combined.prompt].filter(Boolean).join('\n\n');
-      this.mergeMessageContext(run, [combined]);
+      if (run.executionMode === 'workflow_graph' && run.workflowGraph && !workflowHasPlanner(run.workflowGraph)) {
+        this.recordFollowUp(run, combined, 1);
+      } else {
+        run.userPlanFeedback = [run.userPlanFeedback, combined.prompt].filter(Boolean).join('\n\n');
+        this.mergeMessageContext(run, [combined]);
+      }
       if (run.executionMode === 'deepseek_sop') {
         run.status = 'executing_round';
         run.statusMessage = '⚡ 已按中途插话指令继续 SOP 执行...';

@@ -213,6 +213,10 @@ function workflowPhases(graph: WorkflowGraph) {
   return { ...graphLinks, deliveries, used, planIds, roundNodes, roundIds, preNodes };
 }
 
+export function workflowHasPlanner(graph: WorkflowGraph) {
+  return workflowPhases(graph).preNodes.some(node => !node.bypassed && executionKind(node) === 'planner');
+}
+
 /** Disconnected nodes are draft material. Validate local references only along paths feeding delivery. */
 export function activeModelNodes(graph: WorkflowGraph, bindings?: TaskRun['roleBindings'], practice = false) {
   const { used } = workflowPhases(graph);
@@ -530,7 +534,13 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
 
   async function userPromptFor(node: WorkflowNode, fallback: string) {
     const template = node.config.userPromptTemplate;
-    if (!template) return fallback;
+    if (!template) {
+      // There may be no planner to translate a steer during the baseline run.
+      // Default writer prompts normally include the current round objective.
+      const extra = run.followUps?.filter(entry => entry.roundIndex === activeRound()?.roundIndex &&
+        !fallback.includes(entry.prompt));
+      return fallback + followUpPrompt(extra);
+    }
     const values: Record<string, string> = {
       task: instructionFor(node), plan: JSON.stringify(incomingPlans(node)[0] ?? null),
       directive: into(node.id).filter((edge) => edge.targetPort === 'directive').map((edge) =>

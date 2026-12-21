@@ -1756,3 +1756,32 @@ test('导入的前置或交付后置命令未获信任时不能报通过、自�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
   }
 });
+
+test('没有规划节点的工作流在基线验收期间插话会改变首轮实际执行要求', async context => {
+  const { app, root, db, wait } = setup(context);
+  const seen: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { userPrompt: string; cwd: string }) => {
+    seen.push(opts.userPrompt);
+    fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), opts.userPrompt.includes('WRITE_BLUE') ? 'blue' : 'red');
+    return { finalText: 'done' };
+  });
+  for (const mode of ['standard', 'custom']) {
+    const workflowGraph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    if (mode === 'custom') workflowGraph.nodes.find(n => n.id === 'coder')!.config.userPromptTemplate = 'Task {{task}}';
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: 'write red', topology: 'scheme_a',
+      workflowGraph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false },
+      acceptance: { criteria: '', compareBaseline: true,
+        command: "node -e \"setTimeout(()=>process.exit(require('fs').existsSync('feature.txt')?0:1),600)\"" } });
+    for (let i = 0; i < 500 && db.getRun(id)?.status !== 'planning'; i++) await delay(20);
+    assert.match(db.getRun(id)!.statusMessage, /原始提交/);
+    await app.sendRunMessage(id, { mode: 'steer', prompt: 'WRITE_BLUE' });
+    const done = await wait(id, 'ready_to_merge');
+    assert.equal(done.rounds.length, 1);
+    assert.match(seen.at(-1)!, /WRITE_BLUE/);
+    assert.equal(fs.readFileSync(path.join(done.worktreePath, 'feature.txt'), 'utf8'), 'blue');
+    assert.equal(done.deliveryEvidence?.commandStatus, 'passed');
+    assert.equal(done.followUps?.[0].prompt, 'WRITE_BLUE');
+  }
+});

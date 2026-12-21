@@ -748,3 +748,29 @@ test('本地库满时明确拒绝追加并原样保留已存配置，仍能更�
     assert.equal(replaced.savedWorkflowGraphs?.at(-1)?.id, 'extra');
   } finally { reopened.close(); }
 });
+
+test('两个工作流中同 ID 的节点可独立保存、更新和删除，旧条目原样保留', async t => {
+  const { db, file } = local(t);
+  const { toLibraryNode } = await import('../electron/core/workflowGraph.ts');
+  const a = makeWorkflowNode('coder', 'coder', 50, 0, '回归', { modelSpecId:'astra' });
+  const b = makeWorkflowNode('coder', 'coder', 0, 10, '设计', { modelSpecId:'claude-opus-5-5' });
+  const prior = makeWorkflowNode('coder', 'coder', 0, 0, '旧节点');
+  const one = await toLibraryNode('regression', a);
+  const two = await toLibraryNode('design', b);
+  assert.notEqual(one.id, two.id);
+  assert.equal(a.id, 'coder');
+  assert.equal(b.id, 'coder');
+  const library = db.saveConfig({ savedCustomNodes: [prior, one, two] }).savedCustomNodes!;
+  assert.deepEqual(library.map(n => n.title), ['旧节点','回归','设计']);
+  const renamed = await toLibraryNode('regression', { ...a, title:'新回归', x:3 });
+  assert.equal(renamed.id, one.id);
+  db.saveConfig({ savedCustomNodes: [...library.filter(n => n.id !== renamed.id), renamed] });
+  const reopened = new HubDatabase(file);
+  try {
+    const stored = reopened.getConfig().savedCustomNodes!;
+    assert.deepEqual(stored.map(n => n.title), ['旧节点','设计','新回归']);
+    assert.equal(stored[1].config.modelSpecId, library[2].config.modelSpecId);
+    const left = reopened.saveConfig({ savedCustomNodes: stored.filter(n => n.id !== two.id) });
+    assert.deepEqual(left.savedCustomNodes?.map(n => n.title), ['旧节点','新回归']);
+  } finally { reopened.close(); }
+});

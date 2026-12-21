@@ -137,6 +137,15 @@ export interface WorkflowNode {
   config: WorkflowNodeConfig;
 }
 
+/** A node ID belongs to its graph. Keep the library key stable across edits
+ * and within the 96-character limit even for long imported identifiers. */
+export async function toLibraryNode(graphId: string, node: WorkflowNode): Promise<WorkflowNode> {
+  const key = new TextEncoder().encode(JSON.stringify([graphId, node.id]));
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', key));
+  const id = 'library-' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  return { ...structuredClone(node), id };
+}
+
 export function executionKind(node: WorkflowNode) {
   if (node.kind !== 'custom_agent') return node.kind;
   const role = node.config.executionRole ?? 'advisor';

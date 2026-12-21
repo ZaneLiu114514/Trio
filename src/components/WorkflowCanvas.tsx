@@ -8,7 +8,7 @@ import { nodeAccessLabel } from './NodeAccessPanel';
 import { WorkflowShareModal } from './WorkflowShareModal';
 import { canLearnWorkflowSop } from '../../electron/core/workflowCatalog.ts';
 import {
-  autoLayoutWorkflowGraph, BUILTIN_WORKFLOW_TEMPLATES, makeWorkflowNode, MAX_WORKFLOW_SHARE_SIZE,
+  autoLayoutWorkflowGraph, BUILTIN_WORKFLOW_TEMPLATES, makeWorkflowNode, toLibraryNode, MAX_WORKFLOW_SHARE_SIZE,
   getNodeSockets, executionKind, portCompatible, validateWorkflowGraph, WORKFLOW_NODES, WORKFLOW_PORTS,
   type WorkflowEdge, type WorkflowGraph, type WorkflowNode, type WorkflowNodeConfig, type WorkflowNodeKind,
   type WorkflowNodeRunState, type WorkflowSocket,
@@ -132,6 +132,7 @@ export function WorkflowCanvas(props: Props) {
   const [rerunning, setRerunning] = useState(false);
   const [nodeModal, setNodeModal] = useState<'import-node' | WorkflowNode | ShareImport>();
   const [saving, setSaving] = useState(false);
+  const [savingNode, setSavingNode] = useState(false);
   const [size, setSize] = useState({ width: 1, height: 1 });
   const readonly = Boolean(run);
   const nodes = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph.nodes]);
@@ -286,11 +287,15 @@ export function WorkflowCanvas(props: Props) {
     setNotice({ text: warnings.join(' ') || '节点已导入画布。' });
   };
   const updateLibrary = async (node: WorkflowNode, remove = false) => {
+    if (savingNode) return;
+    setSavingNode(true);
     try {
-      const remaining = props.library.filter((entry) => entry.id !== node.id);
-      await props.onUpdateLibrary(remove ? remaining : [...remaining, structuredClone(node)]);
+      const entry = remove ? node : await toLibraryNode(graph.id, node);
+      const remaining = props.library.filter(item => item.id !== entry.id);
+      await props.onUpdateLibrary(remove ? remaining : [...remaining, entry]);
       setNotice({ text: remove ? '节点已从本地库移除。' : '已存入我的节点库。' });
     } catch (error) { setNotice({ error: true, text: String(error) }); }
+    finally { setSavingNode(false); }
   };
   const targetUnderPointer = (event: ReactPointerEvent) => {
     const element = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-wf-input]');
@@ -661,7 +666,7 @@ export function WorkflowCanvas(props: Props) {
             change={(patch) => patchNodeConfig(editorNode, patch)} />
         </div>
         <footer>
-          <button data-save-custom-node onClick={() => void updateLibrary(editorNode)}>存入我的节点库</button>
+          <button data-save-custom-node disabled={savingNode} onClick={() => void updateLibrary(editorNode)}>存入我的节点库</button>
           <button data-share-single-node onClick={() => setNodeModal(editorNode)}>分享此节点</button>
           <button type="button" title="复制节点" onClick={() => duplicateNode(editorNode)}><Copy size={14} />复制节点</button>
           <button type="button" title="删除节点" onClick={() => remove('node', editorNode.id)}><Trash2 size={14} />删除节点</button>
@@ -685,7 +690,7 @@ export function WorkflowCanvas(props: Props) {
           {matchingLibrary.length > 0 && <h3>我的自定义节点</h3>}
           {matchingLibrary.map((n) =>
             <div className="wf-library-item" key={n.id}><button onClick={() => addNode(n.kind, n)}>{n.title}</button>
-              <button title="从节点库删除" onClick={() => void updateLibrary(n, true)}><Trash2 size={13} /></button></div>)}
+              <button title="从节点库删除" disabled={savingNode} onClick={() => void updateLibrary(n, true)}><Trash2 size={13} /></button></div>)}
           {builtinKinds.map(([kind, def], index) => <div key={kind}>
             {(index === 0 || builtinKinds[index - 1][1].category !== def.category) && <h3>{def.category}</h3>}
             <button onClick={() => addNode(kind)}><span style={{ background: WORKFLOW_PORTS[def.color].color }} /> {def.label}

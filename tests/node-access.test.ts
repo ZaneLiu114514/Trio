@@ -598,3 +598,103 @@ for (const mode of ['cli', 'sdk'] as const) {
     assert.equal(models.length,0);
   });
 }
+
+async function httpMcpFixture(t: TestContext, respond: (
+  body: { id: number; method: string; params?: { cursor?: string } },
+  res: import('node:http').ServerResponse, session?: string,
+) => void) {
+  const http = createServer(async (req, res) => {
+    let data = '';
+    for await (const chunk of req) data += chunk;
+    respond(JSON.parse(data), res, req.headers['mcp-session-id'] as string | undefined);
+  });
+  await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+  t.after(() => { mcpManager.closeAll(); http.closeAllConnections(); http.close(); });
+  const address = http.address();
+  assert.ok(address && typeof address !== 'string');
+  const server: McpServerConfig = { id:'local', name:'local', enabled:true, transport:'http',
+    url:'http://127.0.0.1:' + address.port + '/mcp' };
+  return {
+    call: () => mcpManager.callTool([server], 'mcp__local__lookup', {}),
+    list: () => mcpManager.listServerTools(server),
+  };
+}
+
+test('MCP HTTP 保留结构化结果与错误标记，只接收匹配请求的 JSON 或 SSE 完整事件', async t => {
+  let mode = 'structured';
+  const { call } = await httpMcpFixture(t, ({ id, method }, res) => {
+    const json = (result: unknown, responseId = id) => res.writeHead(200, { 'Content-Type':'application/json' })
+      .end(JSON.stringify({ jsonrpc:'2.0', id:responseId, result }));
+    if (method === 'notifications/initialized') return void res.writeHead(202).end();
+    if (method === 'initialize') return void json({});
+    const structuredContent = { count:7 };
+    if (mode === 'structured') return void json({ content:[], structuredContent });
+    if (mode === 'mixed') return void json({ content:[{type:'text', text:'detail'}], structuredContent, isError:true });
+    if (mode === 'wrong-json') return void json({ content:[] }, id + 1);
+    if (mode === 'empty') return void res.writeHead(202).end();
+    res.writeHead(200, { 'Content-Type':'text/event-stream; charset=utf-8' });
+    const event = (x: unknown) => 'data: ' + JSON.stringify(x) + '\r\n\r\n';
+    const note = event({ jsonrpc:'2.0', method:'notifications/tools/list_changed' });
+    const result = { content:[{type:'text',text:'完整'}] };
+    const message = { jsonrpc:'2.0', id, result };
+    if (mode === 'note') return void res.end(note);
+    if (mode === 'wrong') return void res.end(event({ ...message, id:id + 1 }));
+    if (mode === 'error') return void res.end(event({ id, error:{ code:-32000, message:'failed lookup' } }) + note);
+    if (mode === 'after') return void res.end(event(message) + note);
+    res.write(': heartbeat\r\n\r\n' + note + event({ ...message, id:id + 1, result:{} }));
+    const data = Buffer.from('event: message\r\ndata: ' + JSON.stringify(message, null, 2).replaceAll('\n', '\r\ndata: ') + '\r\n\r\n');
+    const cut = data.indexOf('完') + 1;
+    res.write(data.subarray(0, cut));
+    setImmediate(() => res.write(data.subarray(cut)));
+    // A long-lived SSE response must resolve without waiting for EOF.
+    const timer = setTimeout(() => res.destroy(), 2000);
+    res.on('close', () => clearTimeout(timer));
+  });
+  assert.deepEqual(JSON.parse((await call()).result), { count:7 });
+  mode = 'mixed';
+  const mixed = await call();
+  assert.equal(mixed.isError, true);
+  assert.match(mixed.result, /detail/);
+  assert.match(mixed.result, /"count":7/);
+  for (mode of ['wrong-json','empty','note','wrong']) assert.equal((await call()).isError, true, mode);
+  mode = 'error';
+  assert.deepEqual(await call(), { result:'failed lookup', isError:true });
+  for (mode of ['after','stream']) assert.equal((await call()).result, '完整', mode);
+});
+
+test('MCP HTTP 会话失效后只重新读取一次完整列表，不重放工具调用', async t => {
+  let sequence = 0, valid = '', calls = 0, expirePage = false, alwaysExpired = false;
+  const { call, list } = await httpMcpFixture(t, ({ id, method, params }, res, session) => {
+    const reply = (result: unknown) => res.writeHead(200, { 'Content-Type':'application/json' })
+      .end(JSON.stringify({ jsonrpc:'2.0', id, result }));
+    if (method === 'initialize') {
+      valid = 'local-' + ++sequence;
+      res.setHeader('mcp-session-id', valid);
+      return void reply({});
+    }
+    if (method === 'tools/call') calls++;
+    if (expirePage && params?.cursor) { valid = ''; expirePage = false; }
+    if (session !== valid || alwaysExpired) return void res.writeHead(404).end();
+    if (method === 'notifications/initialized') return void res.writeHead(202).end();
+    if (method === 'tools/list') return void reply(params?.cursor ? {tools:[{name:'end'}]}
+      : {tools:[{name:valid}], nextCursor:'next'});
+    reply({content:[{type:'text',text:'ok'}]});
+  });
+  assert.ok((await Promise.all([list(), list()])).every(s => s.connected));
+  assert.equal(sequence, 1);
+  expirePage = true;
+  assert.deepEqual((await list()).tools.map(t => t.toolName), ['local-2','end']);
+  assert.equal(sequence, 2);
+  valid = '';
+  assert.equal((await call()).isError, true);
+  assert.equal(calls, 1);
+  assert.equal((await call()).result, 'ok');
+  assert.equal(calls, 2);
+  assert.equal(sequence, 3);
+  alwaysExpired = true;
+  assert.equal((await list()).connected, false);
+  assert.equal(sequence, 4);
+  alwaysExpired = false;
+  assert.equal((await list()).connected, true);
+  assert.equal(sequence, 5);
+});

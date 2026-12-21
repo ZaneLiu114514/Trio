@@ -218,11 +218,64 @@ class StdioMcpSession {
   }
 }
 
+class ExpiredMcpSession extends Error {}
+
+function matchesResponse(message: unknown, id: unknown): message is JsonRpcResponse {
+  return !!message && typeof message === 'object' && 'id' in message && message.id === id
+    && !('method' in message) && ('result' in message || ('error' in message && !!message.error));
+}
+
+// Each SSE event can span multiple data fields, UTF-8 chunks and transport lines.
+// Stop as soon as we receive this request's reply, even if the stream stays open.
+async function readMcpEvents(resp: Response, id: unknown): Promise<JsonRpcResponse | undefined> {
+  const reader = resp.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let pending = '';
+  let skipLF = false;
+  const fields: string[] = [];
+  const dispatch = () => {
+    const data = fields.splice(0).join('\n').trim();
+    if (!data.startsWith('{')) return;
+    const packet: unknown = JSON.parse(data);
+    if (matchesResponse(packet, id)) return packet;
+  };
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      const chunk = decoder.decode(value, { stream: !done });
+      for (const character of chunk) {
+        if (skipLF && character === '\n') { skipLF = false; continue; }
+        skipLF = character === '\r';
+        if (!skipLF && character !== '\n') {
+          pending += character;
+          continue;
+        }
+        if (pending === '') {
+          const reply = dispatch();
+          if (reply) return reply;
+        } else if (pending === 'data' || pending.startsWith('data:')) {
+          fields.push(pending.slice(5).replace(/^ /, ''));
+        }
+        pending = '';
+      }
+      if (done) {
+        if (pending.startsWith('data:')) fields.push(pending.slice(5));
+        return dispatch();
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
 class HttpMcpSession {
   readonly config: McpServerConfig;
   private nextId = 1;
   private sessionId?: string;
   private initialized = false;
+  private initPromise?: Promise<void>;
+  private generation = 0;
 
   constructor(config: McpServerConfig) {
     this.config = config;
@@ -241,9 +294,9 @@ class HttpMcpSession {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
     };
-    if (this.sessionId) {
-      headers['mcp-session-id'] = this.sessionId;
-    }
+    const generation = this.generation;
+    const sentSession = this.sessionId;
+    if (sentSession) headers['mcp-session-id'] = sentSession;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -255,39 +308,30 @@ class HttpMcpSession {
         signal: controller.signal,
       });
 
-      const returnedSession = resp.headers.get('mcp-session-id');
-      if (returnedSession) {
-        this.sessionId = returnedSession;
+      if (resp.status === 404 && sentSession) {
+        if (this.generation === generation && this.sessionId === sentSession) this.close();
+        await resp.body?.cancel().catch(() => {});
+        throw new ExpiredMcpSession('MCP HTTP 404: 会话已失效，请重新连接。');
       }
-
       if (!resp.ok) {
         const errBody = await resp.text().catch(() => '');
         throw new Error(`MCP HTTP ${resp.status}: ${errBody.slice(0, 400)}`);
       }
-      if (!expectResponse) return undefined;
-
-      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-      const rawText = await resp.text();
-      if (!rawText.trim()) return undefined;
-
-      let parsed: JsonRpcResponse | null = null;
-      if (contentType.includes('text/event-stream')) {
-        const lines = rawText.split(/\r?\n/);
-        for (const l of lines) {
-          if (l.startsWith('data:')) {
-            const candidate = l.slice(5).trim();
-            if (candidate.startsWith('{')) {
-              parsed = JSON.parse(candidate) as JsonRpcResponse;
-            }
-          }
-        }
-      } else {
-        parsed = JSON.parse(rawText) as JsonRpcResponse;
+      if (!expectResponse) {
+        await resp.body?.cancel().catch(() => {});
+        return;
       }
 
-      if (!parsed) return undefined;
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      const parsed: unknown = contentType.includes('text/event-stream')
+        ? await readMcpEvents(resp, payload.id) : await resp.json();
+      if (!matchesResponse(parsed, payload.id)) throw new Error('MCP HTTP 未收到与请求 ID 匹配的响应。');
       if (parsed.error) {
         throw new Error(parsed.error.message || JSON.stringify(parsed.error));
+      }
+      const returnedSession = resp.headers.get('mcp-session-id');
+      if (returnedSession && generation === this.generation && this.sessionId === sentSession) {
+        this.sessionId = returnedSession;
       }
       return parsed.result;
     } finally {
@@ -297,20 +341,27 @@ class HttpMcpSession {
 
   async ensureInitialized(): Promise<void> {
     if (this.initialized) return;
-    await this.request('initialize', {
-      protocolVersion: MCP_PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: MCP_CLIENT_INFO,
-    });
-    await this.postJsonRpc(
-      {
-        jsonrpc: '2.0',
-        method: 'notifications/initialized',
-        params: {},
-      },
-      false,
-    ).catch(() => {});
-    this.initialized = true;
+    if (this.initPromise) return this.initPromise;
+    const generation = this.generation;
+    const init = (async () => {
+      await this.request('initialize', {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: MCP_CLIENT_INFO,
+      });
+      await this.postJsonRpc({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, false);
+      if (generation !== this.generation) throw new ExpiredMcpSession('MCP 会话已关闭。');
+      this.initialized = true;
+    })();
+    this.initPromise = init;
+    try {
+      await init;
+    } catch (err) {
+      if (this.generation === generation) this.close();
+      throw err;
+    } finally {
+      if (this.initPromise === init) this.initPromise = undefined;
+    }
   }
 
   request(method: string, params?: Record<string, unknown>, timeoutMs = 15_000): Promise<unknown> {
@@ -328,6 +379,8 @@ class HttpMcpSession {
   }
 
   close(): void {
+    this.generation++;
+    this.initPromise = undefined;
     this.initialized = false;
     this.sessionId = undefined;
   }
@@ -364,7 +417,7 @@ export class McpClientManager {
     return session;
   }
 
-  async listServerTools(server: McpServerConfig): Promise<McpServerStatus> {
+  async listServerTools(server: McpServerConfig, retryExpired = true): Promise<McpServerStatus> {
     const serverId = sanitizeMcpServerId(server.id);
     try {
       const session = this.getOrCreateSession(server);
@@ -409,6 +462,8 @@ export class McpClientManager {
         tools,
       };
     } catch (err: unknown) {
+      // Restart pagination once. Never replay tools/call, which may have side effects.
+      if (retryExpired && err instanceof ExpiredMcpSession) return this.listServerTools(server, false);
       return {
         serverId,
         serverName: server.name || server.id,
@@ -451,37 +506,28 @@ export class McpClientManager {
     try {
       const session = this.getOrCreateSession(server);
       await session.ensureInitialized();
-      const raw = (await session.request(
+      const raw = await session.request(
         'tools/call',
         {
           name: parsed.toolName,
           arguments: args || {},
         },
         60_000,
-      )) as
-        | {
-            content?: Array<{ type?: string; text?: string; [k: string]: unknown }>;
-            isError?: boolean;
-          }
-        | unknown;
-
-      if (raw && typeof raw === 'object' && Array.isArray((raw as { content?: unknown[] }).content)) {
-        const obj = raw as {
-          content: Array<{ type?: string; text?: string; [k: string]: unknown }>;
-          isError?: boolean;
-        };
-        const text = obj.content
-          .map((c) => (typeof c.text === 'string' ? c.text : JSON.stringify(c)))
-          .join('\n');
-        return {
-          result: text.slice(0, 32_000) || '(empty MCP tool response)',
-          isError: Boolean(obj.isError),
-        };
-      }
-
+      );
+      if (raw == null) throw new Error('MCP 工具未返回有效结果。');
+      const obj = raw as {
+        content?: Array<{ text?: string }>;
+        structuredContent?: unknown;
+        isError?: boolean;
+      };
+      const structured = obj.structuredContent === undefined ? '' : JSON.stringify(obj.structuredContent);
+      const content = Array.isArray(obj.content)
+        ? obj.content.map(c => typeof c?.text === 'string' ? c.text : JSON.stringify(c)).join('\n')
+        : structured ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw);
+      const text = structured && structured !== content ? [content, structured].filter(Boolean).join('\n') : content;
       return {
-        result: typeof raw === 'string' ? raw : JSON.stringify(raw ?? ''),
-        isError: false,
+        result: text.slice(0, 32_000) || '(empty MCP tool response)',
+        isError: Boolean(obj.isError),
       };
     } catch (err: unknown) {
       return {

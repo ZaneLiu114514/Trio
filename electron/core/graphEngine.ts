@@ -9,7 +9,7 @@ import { extractJsonObject } from './jsonExtract.ts';
 import { parseFinalAudit } from './finalAudit.ts';
 import {
   buildAstraAlgoAuditPrompts, buildCarbonArchReviewPrompts, buildClaudeEngAuditPrompts,
-  buildCrossRebuttalPrompt, buildDeepseekAutoChorePrompts, buildFinalAstraAuditPrompts,
+  buildCrossRebuttalPrompt, buildDeepseekAutoChorePrompts, buildFinalAstraAuditPrompts, followUpPrompt,
   buildPlannerPrompts, buildSchemeBCommanderPrompts, buildSchemeBWorkerPrompts,
   buildSingleDirectExecPrompts, buildStage1PlanAuditPrompts, buildStage1PlanRevisionPrompts,
 } from './prompts.ts';
@@ -431,8 +431,11 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       values.changed_files = (await svc.git.captureDiffAgainst(run.worktreePath, activeRound()?.baseCommitSha ?? run.baselineSha)).changedFiles.join('\n');
     }
     const prompt = template.replace(/\{\{(task|plan|directive|verify_log|verdicts|changed_files|memory)\}\}/g, (_, key: string) => values[key]);
+    const updates = executionKind(node) === 'delivery_output' ? run.followUps
+      : run.followUps?.filter(entry => entry.roundIndex === activeRound()?.roundIndex);
     const directives = runtime.failedScopes[node.id]?.filter(item => item.file === '(human-directive)');
-    return directives?.length ? prompt + '\n\n人工补充整改要求：\n' + directives.map(item => item.suggestedFix).join('\n') : prompt;
+    return prompt + followUpPrompt(updates)
+      + (directives?.length ? '\n\n人工补充整改要求：\n' + directives.map(item => item.suggestedFix).join('\n') : '');
   }
 
   const protocols: Record<string, string> = {
@@ -1264,7 +1267,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       try {
         if (node.config.enableFinalAudit) {
           const text = await turn(node, 'final_audit_astra', buildFinalAstraAuditPrompts({
-            instruction: run.instruction, plan: run.plan!, fullDiffPatch: diffPatch, projectMemoryBlock: memory(),
+            instruction: run.instruction, plan: run.plan!, followUps: run.followUps,
+            fullDiffPatch: diffPatch, projectMemoryBlock: memory(),
           }));
           const raw = parseFinalAudit(text);
           run.finalAudit = { timestamp: now(), auditorModel: svc.modelName(bindingFor(node).modelSpecId),

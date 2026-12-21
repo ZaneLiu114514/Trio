@@ -391,6 +391,41 @@ test('从前一轮检查点重跑追问保留原消息、图片与固定文件�
   assert.equal(fs.readFileSync(path.join(replay.worktreePath, 'color.txt'), 'utf8'), 'red');
 });
 
+test('自定义编码模板接收所属轮次的追问，默认与自定义终审均按顺序审核追加要求', async context => {
+  const { app, root, wait } = setup(context);
+  for (const customReview of [false, true]) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    graph.nodes.find(n => n.id === 'coder')!.config.userPromptTemplate = '{{task}}\n{{plan}}\n{{directive}}';
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, {
+      enableFinalAudit: true, finalAuditorModelSpecId: 'astra', userPromptTemplate: customReview ? '{{task}}' : undefined,
+    });
+    const coders: string[] = [], reviews: string[] = [];
+    const mock = context.mock.method(app as any, 'invokeRunAgent', async (_id: string,
+      opts: { userPrompt: string; purposeTag: string; cwd: string }) => {
+      if (opts.purposeTag === 'final_audit_astra') {
+        reviews.push(opts.userPrompt);
+        return { finalText: JSON.stringify({ passed: true, executiveSummary: 'ok' }) };
+      }
+      coders.push(opts.userPrompt);
+      const color = opts.userPrompt.includes('CHANGE_GREEN') ? 'green' : opts.userPrompt.includes('CHANGE_RED') ? 'red' : 'blue';
+      fs.writeFileSync(path.join(opts.cwd, 'color.txt'), color);
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath: path.join(root, String(customReview)), instruction: 'CHANGE_BLUE',
+      topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    const run = await wait(id, 'ready_to_merge');
+    for (const color of ['red', 'green']) {
+      await app.submitFollowUp(id, { prompt: 'CHANGE_' + color.toUpperCase() });
+      await wait(id, 'ready_to_merge');
+      assert.equal(fs.readFileSync(path.join(run.worktreePath, 'color.txt'), 'utf8'), color);
+    }
+    assert.deepEqual(coders.map(text => text.match(/CHANGE_(?:RED|GREEN)/g) ?? []), [[], ['CHANGE_RED'], ['CHANGE_GREEN']]);
+    assert.deepEqual(reviews.map(text => text.match(/CHANGE_(?:RED|GREEN)/g) ?? []), [[], ['CHANGE_RED'], ['CHANGE_RED', 'CHANGE_GREEN']]);
+    mock.mock.restore();
+  }
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

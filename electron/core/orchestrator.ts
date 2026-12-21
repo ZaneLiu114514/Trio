@@ -2563,6 +2563,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         );
         const finalPrompts = buildFinalAstraAuditPrompts({
           instruction: run.instruction,
+          followUps: run.followUps,
           plan: run.plan!,
           fullDiffPatch: fullDiff,
           projectMemoryBlock: finalMemoryBlock,

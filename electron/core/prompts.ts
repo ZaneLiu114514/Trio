@@ -1,5 +1,6 @@
 import type {
   ArchitecturePlan,
+  FollowUpEntry,
   ReviewFinding,
   RoundSpec,
   WorkflowTopology,
@@ -590,10 +591,17 @@ export function buildCrossRebuttalPrompt(findings: ReviewFinding[]) {
   return { systemPrompt, userPrompt: '## 评审发现项（含 reviewer 归属）\n' + JSON.stringify(findings, null, 2) };
 }
 
+export function followUpPrompt(entries?: FollowUpEntry[]) {
+  if (!entries?.length) return '';
+  return '\n\n## 用户追加要求（按时间顺序，冲突时以较新的要求为准）\n'
+    + entries.map(entry => `第 ${entry.roundIndex} 轮：${entry.prompt}`).join('\n');
+}
+
 export function buildFinalAstraAuditPrompts(params: {
   instruction: string;
   plan: ArchitecturePlan;
   fullDiffPatch: string;
+  followUps?: FollowUpEntry[];
   projectMemoryBlock?: string;
 }) {
   const systemPrompt = `你是终局首席核心与算法签发审计官 (Final Release Gatekeeper)。
@@ -607,7 +615,7 @@ export function buildFinalAstraAuditPrompts(params: {
 }`;
 
   const userPrompt = `## 原始任务需求
-${params.instruction}
+${params.instruction}${followUpPrompt(params.followUps)}
 
 ## 顶层架构摘要与全局不变量
 ${params.plan.summary}

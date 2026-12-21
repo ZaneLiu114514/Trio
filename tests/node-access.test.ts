@@ -722,3 +722,29 @@ test('PowerShell 技能支持中文源码、参数及标准输入', { skip: proc
   assert.equal(named, '你好|字面量 $name & 2|回传');
   await assert.rejects(runSkill(db, binding, 'scripts/error.ps1'), /退出码 7/);
 });
+
+test('本地库满时明确拒绝追加并原样保留已存配置，仍能更新和删除', t => {
+  const { db, file } = local(t);
+  const nodes = Array.from({ length: 256 }, (_, i) => makeWorkflowNode('coder','n' + i));
+  const graphs = Array.from({ length: 100 }, (_, i) => ({ id: 'g' + i, name: '示例 ' + i, nodes: [], edges: [] }));
+  const extra = { ...graphs[0], id: 'extra' };
+  const node = makeWorkflowNode('coder','extra');
+  const saved = db.saveConfig({ savedCustomNodes: nodes, savedWorkflowGraphs: graphs, activeWorkflowGraph: graphs[0] });
+  assert.throws(() => db.saveConfig({ savedCustomNodes: [...nodes, node], activeWorkflowGraph: extra }), /节点库.*256/);
+  assert.throws(() => db.saveConfig({ savedWorkflowGraphs: [...graphs, extra], activeWorkflowGraph: extra }), /工作流库.*100/);
+  assert.equal(db.getConfig().activeWorkflowGraph?.id, graphs[0].id);
+  assert.deepEqual(db.getConfig().savedWorkflowGraphs, saved.savedWorkflowGraphs);
+  assert.deepEqual(db.getConfig().savedCustomNodes, saved.savedCustomNodes);
+  nodes[0].title = '已更新';
+  graphs[0].name = '已更新';
+  db.saveConfig({ savedCustomNodes: nodes, savedWorkflowGraphs: graphs });
+  const reopened = new HubDatabase(file);
+  try {
+    const result = reopened.getConfig();
+    assert.equal(result.savedCustomNodes?.[0].title, '已更新');
+    assert.equal(result.savedWorkflowGraphs?.[0].name, '已更新');
+    const replaced = reopened.saveConfig({ savedCustomNodes: [...nodes.slice(1), node], savedWorkflowGraphs: [...graphs.slice(1), extra] });
+    assert.equal(replaced.savedCustomNodes?.at(-1)?.id, 'extra');
+    assert.equal(replaced.savedWorkflowGraphs?.at(-1)?.id, 'extra');
+  } finally { reopened.close(); }
+});

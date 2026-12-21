@@ -81,9 +81,12 @@ function loadWorkflowGraph(value: unknown): WorkflowGraph | undefined {
   } catch { return undefined; }
 }
 
+const MAX_LIBRARY_NODES = 256;
+const MAX_LIBRARY_GRAPHS = 100;
+
 function loadCustomNodes(value: unknown): WorkflowNode[] {
   const nodes = new Map<string, WorkflowNode>();
-  if (Array.isArray(value)) for (const item of value.slice(0, 256)) {
+  if (Array.isArray(value)) for (const item of value.slice(0, MAX_LIBRARY_NODES)) {
     try { const node = normalizeWorkflowNode(item); nodes.set(node.id, node); }
     catch { /* Recover valid entries from a partially damaged library. */ }
   }
@@ -93,7 +96,7 @@ function loadCustomNodes(value: unknown): WorkflowNode[] {
 function loadWorkflowLibrary(value: unknown): WorkflowGraph[] {
   if (!Array.isArray(value)) return [];
   const entries = new Map<string, WorkflowGraph>();
-  for (const item of value.slice(0, 100)) {
+  for (const item of value.slice(0, MAX_LIBRARY_GRAPHS)) {
     const graph = loadWorkflowGraph(item);
     if (graph && !entries.has(graph.id)) entries.set(graph.id, graph);
   }
@@ -291,6 +294,12 @@ export class HubDatabase {
   }
 
   saveConfig(partial: Partial<AppPersistedConfig>): AppPersistedConfig {
+    // Reject before changing the active workflow or any other setting. The
+    // bounded, tolerant readers are for recovery, never for truncating saves.
+    if ((partial.savedCustomNodes?.length ?? 0) > MAX_LIBRARY_NODES)
+      throw new Error('节点库最多保存 ' + MAX_LIBRARY_NODES + ' 个节点，请移除不需要的节点后重试。');
+    if ((partial.savedWorkflowGraphs?.length ?? 0) > MAX_LIBRARY_GRAPHS)
+      throw new Error('工作流库最多保存 ' + MAX_LIBRARY_GRAPHS + ' 个工作流，请移除不需要的工作流后重试。');
     const current = this.getConfig();
     const mergedSwitches = {
       ...current.defaultSwitches,

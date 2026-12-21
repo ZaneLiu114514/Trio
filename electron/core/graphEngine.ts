@@ -364,7 +364,8 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   const post = retained.filter(node => node.config.postVerifyCommands?.length && !node.bypassed);
   if (record.status === 'passed' && !checks.length &&
     !roundNodes.some(node => !node.bypassed && node.config.postVerifyCommands?.length) &&
-    !deliveries.some(node => node.config.enableFinalAudit || node.config.requireVerification || node.config.postVerifyCommands?.length)) return false;
+    !deliveries.some(node => !node.bypassed &&
+      (node.config.enableFinalAudit || node.config.requireVerification || node.config.postVerifyCommands?.length))) return false;
   for (const node of deliveries) affected.add(node.id);
   for (const id of roundIds.filter(id => affected.has(id))) {
     delete runtime.outputs[id];
@@ -1549,11 +1550,12 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         : waived ? 'waived' : missing.length ? 'skipped' : 'passed';
       record.verificationSummary = [...new Set(checks.filter(item => !item.passed).map(item => item.text))].join('\n').slice(0, 2000)
         || (missing.length ? '本轮没有可用的终端验证记录。' : '终端校验通过。');
-      if (!runtime.finalForced?.includes('verify') && (failed.length || missing.some(node => node.config.requireVerification))) {
+      const required = missing.find(node => !node.bypassed && node.config.requireVerification);
+      if (!runtime.finalForced?.includes('verify') && (failed.length || required)) {
         const sources = checks.filter(item => !item.passed && !item.humanApproved)
           .map(item => item.nodeId).filter(id => nodes.get(id)?.kind === 'shell_verify');
         const retry = [...walk(sources, true)].filter(id => roundIds.includes(id));
-        const target = nodes.get(sources[0]) ?? missing[0] ?? deliveries[0];
+        const target = nodes.get(sources[0]) ?? required ?? deliveries[0];
         wait(target, 'verify', failed.length ? '终端校验失败，等待重试或人工豁免。' : '缺少有效验证记录，等待人工豁免或调整工作流。', retry);
         return;
       }

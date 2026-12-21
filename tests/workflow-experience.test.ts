@@ -2137,3 +2137,34 @@ test('多轮流程任一轮跳过实际校验都禁止授权为 SOP，未配置�
     }
   }
 });
+
+test('被旁路的交付节点不要求额外验证，实际失败或其他严格节点仍阻止交付', async context => {
+  const { app, root, wait } = setup(context);
+  for (const mode of ['bypass', 'strict', 'failed']) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const delivery = graph.nodes.find(n => n.id === 'delivery')!;
+    delivery.bypassed = true;
+    Object.assign(delivery.config, { requireVerification: true, autoMergeOnPass: true });
+    const edge = graph.edges.find(e => e.target === delivery.id)!;
+    if (mode === 'strict') {
+      graph.nodes.push(makeWorkflowNode('delivery_output', 'strict', 0, 0, '交付', { requireVerification: true }));
+      graph.edges.push({ ...edge, id: 'strict-in', target: 'strict' });
+    } else if (mode === 'failed') {
+      graph.nodes.push(makeWorkflowNode('shell_verify', 'check', 0, 0, '验证',
+        { commands: ['node -e "process.exit(4)"'], usePlanVerificationCommands: false }));
+      edge.target = 'check';
+      graph.edges.push({ ...edge, id: 'checked', source: 'check', target: 'delivery' });
+    }
+    const repoPath = path.join(root, 'delivery-' + mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修改标题', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    const row = await wait(id, mode === 'bypass' ? 'ready_to_merge' : 'waiting_human_arbitration');
+    if (mode === 'bypass') assert.equal(row.nodeStates?.delivery.status, 'bypassed');
+    else {
+      assert.equal(row.workflowRuntime?.waiting?.kind, 'verify');
+      assert.equal(row.workflowRuntime?.waiting?.nodeId, mode === 'strict' ? 'strict' : 'check');
+    }
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+  }
+});

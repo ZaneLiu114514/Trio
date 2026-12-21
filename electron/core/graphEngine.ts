@@ -59,6 +59,7 @@ interface EngineServices {
   git: GitWorktreeManager;
   signal: AbortSignal;
   publish: (run: TaskRun) => void;
+  recordInterruptedUsage?: (nodeId: string, calls: number, tokens: number) => void;
   read: () => TaskRun;
   invoke: (turn: DriverTurn) => Promise<{ finalText: string; attempts?: string[]; requestCount?: number; toolTurns?: number; usage?: { totalTokens: number } }>;
   modelName: (id: string) => string;
@@ -450,6 +451,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     let accounted = false;
     const account = (calls: number, tokens: number) => {
       accounted = true;
+      if (svc.signal.aborted && svc.recordInterruptedUsage) {
+        svc.recordInterruptedUsage(node.id, calls, tokens);
+        return;
+      }
       const previous = run.nodeStates![node.id];
       state(node, { calls: (previous?.calls ?? 0) + calls, totalTokens: (previous?.totalTokens ?? 0) + tokens });
     };

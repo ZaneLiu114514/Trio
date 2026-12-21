@@ -1820,6 +1820,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             }
           },
           publish: (snapshot) => { if (!signal.aborted) this.broadcastRun(snapshot); },
+          recordInterruptedUsage: (nodeId, calls, tokens) => {
+            // Apply the last usage delta without restoring a running snapshot after cancellation.
+            const latest = this.db.getRun(runId);
+            const node = latest?.nodeStates?.[nodeId];
+            if (!latest || !node) return;
+            node.calls = (node.calls ?? 0) + calls;
+            node.totalTokens = (node.totalTokens ?? 0) + tokens;
+            this.broadcastRun(latest);
+          },
           read: () => this.mustGetRun(runId),
           invoke: (turn) => this.invokeRunAgent(runId, {
             ...turn, db: this.db, agyBridgeScriptPath: this.agyBridgeScriptPath, onBeforeInvoke: budgetHook,

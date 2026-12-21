@@ -475,6 +475,42 @@ test('终审拒绝后人工放行保留拒绝记录，节点、时间线、审�
   }
 });
 
+test('流式计量到达后暂停只补记用量，恢复后节点与任务累计一致', async context => {
+  const { app, root, db, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(node => node.id === 'coder')!.config.channel = 'model';
+  db.saveConfig({ modelRoutes: { neon: [{ kind: 'api', protocol: 'openai_compatible',
+    baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'fixture' }] } });
+  const usage = { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 };
+  let requests = 0;
+  context.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (++requests > 1) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'done' } }], usage });
+    return new Response(new ReadableStream({
+      start(stream) {
+        const event = { choices: [{ delta: { content: 'partial' } }], usage };
+        stream.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(event) + '\n\n'));
+        init.signal!.addEventListener('abort', () => stream.error(init.signal!.reason), { once: true });
+        setImmediate(() => app.pauseRun(id));
+      },
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'pause'), instruction: '总结',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('model'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false, enableAutoSopRouting: false } });
+  const paused = await wait(id, 'paused');
+  assert.equal(paused.nodeStates?.coder.status, 'pending');
+  assert.deepEqual(paused.activeNodeIds, []);
+  assert.equal(paused.nodeStates?.coder.calls, 1);
+  assert.equal(paused.usageMetrics?.totalTokens, 30);
+  assert.equal(paused.nodeStates?.coder.totalTokens, 30);
+  await app.resumeRun(id);
+  const done = await wait(id, 'completed_merged');
+  assert.equal(requests, 2);
+  assert.equal(done.nodeStates?.coder.calls, 2);
+  assert.equal(done.usageMetrics?.totalTokens, 60);
+  assert.equal(done.nodeStates?.coder.totalTokens, 60);
+});
+
 for (const stopAtBudget of [false, true]) {
   test('按节点归集失败通道用量，覆盖' + (stopAtBudget ? '预算暂停' : '成功切换'), async context => {
     const { app, root, db, wait } = setup(context);

@@ -1205,6 +1205,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       run.currentRoundIndex++;
       svc.publish(run);
     }
+    if (run.rounds.some(round => round.status !== 'passed') || run.rounds.length !== run.plan?.rounds.length)
+      throw new Error('原计划仍有未完成轮次，请从检查点重跑。');
     const reviewSha = await svc.git.commitAll(run.worktreePath, 'chore: snapshot before delivery');
     const { diffPatch, changedFiles } = await svc.git.readDiff(run.worktreePath, run.baselineSha, reviewSha);
     run.finalDiffSha = reviewSha;

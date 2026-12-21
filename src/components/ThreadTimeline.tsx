@@ -159,7 +159,9 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
     ? '方案待确认：输入补充指令…（Enter 加入队列，Ctrl+Shift+Enter 立即反馈并重规划）'
     : isRunning
       ? '任务运行中：输入补充指令…（Enter 加入队列排队执行，Ctrl+Shift+Enter 立即插话转向）'
-      : '基于当前工作区继续追问或补充修改指令…（Enter 发送，支持粘贴截图与 @文件）';
+      : ['paused', 'failed'].includes(run.status) && (!run.plan || run.rounds.some(round => round.status !== 'passed'))
+        ? '发送后继续未完成的计划，补充要求将在原计划之后执行…'
+        : '基于当前工作区继续追问或补充修改指令…（Enter 发送，支持粘贴截图与 @文件）';
   const canRevert =
     run.status === 'completed_merged' && !!run.mergedCommitSha && !!run.mergeParents && !run.revertedCommitSha;
 

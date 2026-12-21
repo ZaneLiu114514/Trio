@@ -188,6 +188,48 @@ test('串联门禁前一项人工放行后不能自动合并、复用或提炼 S
   assert.equal(allCodeGatesPassed(history), true);
 });
 
+test('暂停后发送消息先完成原计划再追加一轮，未完成的旧记录不能合并', async context => {
+  const { app, db, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('planner', 'planner'));
+  graph.edges[0].target = 'planner';
+  graph.edges.push({ id: 'plan-coder', source: 'planner', target: 'coder', sourcePort: 'plan', targetPort: 'plan' });
+  let paused = false;
+  const coded: number[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag === 'stage1_plan') return { finalText: JSON.stringify({ rounds: [
+      { title: 'FIRST', objective: 'one' }, { title: 'SECOND', objective: 'two' }] }) };
+    if (!paused) {
+      paused = true;
+      app.pauseRun(id);
+      throw new DOMException('pause', 'AbortError');
+    }
+    const n = db.getRun(id)!.currentRoundIndex + 1;
+    coded.push(n);
+    fs.writeFileSync(path.join(opts.cwd, 'action-' + n + '.txt'), 'done');
+    return { finalText: 'done' };
+  });
+  const repoPath = path.join(root, 'interruption');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'do both steps', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false, enableAutoSopRouting: false } });
+  const initial = await wait(id, 'paused');
+  assert.deepEqual(initial.rounds.map(r => r.status), ['executing', 'pending']);
+  await app.sendRunMessage(id, { prompt: 'additional notes', mode: 'queue' });
+  const ready = await wait(id, 'ready_to_merge');
+  assert.deepEqual(coded, [1, 2, 3]);
+  assert.deepEqual(ready.rounds.map(r => r.status), ['passed', 'passed', 'passed']);
+  assert.deepEqual(ready.pendingQueue, []);
+  const stale = structuredClone(ready);
+  stale.rounds[0].status = 'pending';
+  db.upsertRun(stale);
+  await assert.rejects(app.mergeRunToMainRepo(id), /未完成/);
+  db.upsertRun(ready);
+  await app.mergeRunToMainRepo(id);
+  assert.deepEqual(fs.readdirSync(repoPath).filter(n => n.startsWith('action-')).sort(),
+    ['action-1.txt', 'action-2.txt', 'action-3.txt']);
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

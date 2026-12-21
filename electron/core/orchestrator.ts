@@ -1024,6 +1024,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const initial = this.mustGetRun(runId);
     if (displayedSha !== undefined && displayedSha !== (initial.finalDiffSha ?? initial.deliveryEvidence?.sha ?? ''))
       throw new Error('显示的交付版本已过期，请重新查看差异。');
+    if (initial.executionMode === 'workflow_graph' && initial.rounds.some(round => round.status !== 'passed'))
+      throw new Error('原计划仍有未完成轮次，请先完成原计划或从检查点重跑。');
     if (initial.executionMode === 'workflow_graph' && initial.status !== 'ready_to_merge') {
       throw new Error('该工作流尚未完成交付验收，不能直接合并。');
     }
@@ -1266,6 +1268,14 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       mode: payload.mode ?? 'queue',
     };
 
+    if (['paused', 'failed', 'cancelled'].includes(run.status) &&
+        (!run.plan || run.currentRoundIndex < run.plan.rounds.length || run.rounds.some(round => round.status !== 'passed'))) {
+      if (run.status === 'cancelled') throw new Error('任务已取消，请从检查点重跑或新建任务。');
+      this.setRunQueue(runId, [...this.getRunQueue(runId), item]);
+      this.broadcastRun(run);
+      await this.pipelineStops.get(runId);
+      return this.resumeRun(runId);
+    }
     if (FOLLOW_UP_STATUSES.has(run.status) && !this.startingFollowUps.has(runId)) {
       return this.startIncrementalFollowUpRound(run, item);
     }
@@ -3441,7 +3451,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   async publishPullRequest(runId: string, confirm: (detail: string) => Promise<boolean>): Promise<PrBundleResult | null> {
     const run = this.mustGetRun(runId);
     const sha = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.mergeParents?.taskSha;
-    if (run.practice || !sha || !['ready_to_merge', 'completed_merged'].includes(run.status))
+    if (run.practice || !sha || !['ready_to_merge', 'completed_merged'].includes(run.status) ||
+        (run.executionMode === 'workflow_graph' && run.rounds.some(round => round.status !== 'passed')))
       throw new Error('请先完成任务并核对交付版本。');
     if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId))
       throw new Error('任务正在更新，请稍后重试。');

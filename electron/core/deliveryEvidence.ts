@@ -14,18 +14,72 @@ function checkPath(file: string) {
     || /(?:Tests?|Specs?)\.[^.]+$/.test(name) || /^test.*\.py$/i.test(name);
 }
 
-// Also protect directly invoked checks with project-specific names. Only take
-// the script operand, never source files mentioned in -e, --check or other args.
 function scriptKey(file: string) {
   const key = path.posix.normalize(file.replace(/\\/g, '/'));
   return process.platform === 'win32' || process.platform === 'darwin' ? key.toLowerCase() : key;
 }
 
-function acceptanceScript(command: string) {
-  const call = /^\s*(?:node|python(?:3(?:\.\d+)?)?|bash|sh|ruby|php|pwsh|powershell)(?:\.exe)?\s+(?:(?:--test|-File)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/i.exec(command);
-  const file = call?.[1] ?? call?.[2] ?? call?.[3];
-  if (!file || file.startsWith('-')) return;
-  return scriptKey(file);
+// Read literal script operands without evaluating shell code. Only the entry
+// script is a check, not its data arguments or a syntax check's source file.
+function scriptReferences(command: string, files: Set<string>, tasks: Set<string>) {
+  const tokens = command.match(/(?:[^\s"';&|]+|"[^"]*"|'[^']*')+|[;&|]+/g) ?? [];
+  let words: string[] = [];
+  for (const token of [...tokens, ';']) {
+    if (!/^[;&|]+$/.test(token)) {
+      words.push(token.replace(/["']/g, ''));
+      continue;
+    }
+    if (!words.length) continue;
+    const [entry, ...args] = words;
+    words = [];
+    const exe = path.posix.basename(entry.replace(/\\/g, '/')).replace(/\.(exe|cmd)$/i, '').toLowerCase();
+    if (['npm', 'yarn', 'pnpm'].includes(exe)) {
+      const [action, name] = args.filter(item => !item.startsWith('-'));
+      if (action === 'test' || (exe === 'npm' && action === 't')) tasks.add('test');
+      else if (action === 'run' || action === 'run-script') { if (name) tasks.add(name); }
+      else if (exe !== 'npm' && action) tasks.add(action);
+      continue;
+    }
+    if (!/^(?:node|python(?:3(?:\.\d+)?)?|py|bash|sh|ruby|php|pwsh|powershell|tsx|ts-node|bun|deno)$/.test(exe)) {
+      files.add(scriptKey(entry));
+      continue;
+    }
+    let multiple = false;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (['-e', '-c', '-p', '--check', '--eval', '--print', '-Command'].includes(arg)) break;
+      if (arg === '--test') multiple = true;
+      if (/^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(arg)) {
+        if (args[i + 1]) files.add(scriptKey(args[++i]));
+        continue;
+      }
+      if (/^(?:-X|-W|--test-name-pattern|--test-reporter|-ExecutionPolicy)$/i.test(arg)) {
+        i++;
+        continue;
+      }
+      if (arg.startsWith('-')) continue;
+      files.add(scriptKey(arg));
+      if (!multiple) break;
+    }
+  }
+}
+
+async function acceptanceScripts(command: string, cwd: string, sha: string) {
+  const files = new Set<string>(), tasks = new Set<string>();
+  scriptReferences(command, files, tasks);
+  if (!tasks.size) return files;
+  // Use only the committed manifest, never a local edit. A Set also terminates
+  // cycles in package scripts while visiting nested run commands.
+  const raw = await runGit(['show', sha + ':package.json'], cwd).catch(() => '');
+  let scripts: Record<string, unknown> | undefined;
+  try { scripts = JSON.parse(raw.replace(/^\uFEFF/, '')).scripts; } catch { return files; }
+  for (const task of tasks) {
+    for (const name of ['pre' + task, task, 'post' + task]) {
+      const definition = scripts?.[name];
+      if (typeof definition === 'string') scriptReferences(definition, files, tasks);
+    }
+  }
+  return files;
 }
 
 export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, signal: AbortSignal,
@@ -48,8 +102,8 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
   const cwd = run.worktreePath;
   const sha = await runGit(['rev-parse', 'HEAD'], cwd);
   const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
-  const script = acceptanceScript(run.acceptance?.command ?? '');
-  const changedChecks = changes.split('\0').filter(file => checkPath(file) || (script && scriptKey(file) === script));
+  const scripts = await acceptanceScripts(run.acceptance?.command ?? '', cwd, sha);
+  const changedChecks = changes.split('\0').filter(file => checkPath(file) || scripts.has(scriptKey(file)));
   const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',
     decision: run.acceptance?.criteria ? 'pending' : 'not_required' };
   if (!run.acceptance?.command) return evidence;

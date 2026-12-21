@@ -224,7 +224,7 @@ async function testSchemeBParallelFullLoop(): Promise<void> {
     console.log('[E2E] PASS: Scheme B full loop (Plan consensus -> Parallel Neon∥Astra + on-demand DeepSeek -> Reject -> Rework -> Tri-Party PASS -> Final Audit -> Merge)');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -296,7 +296,7 @@ async function testSchemeACommanderWithHotSwap(): Promise<void> {
     console.log('[E2E] PASS: Scheme A full loop + runtime DeepSeek hot-swap + auto-merge');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -396,7 +396,7 @@ async function testDshFileBlockMaterializationAndSandboxGuard(): Promise<void> {
 
     console.log('[E2E] PASS: DeepSeek dsh <file> block materialization & path-traversal sandbox guard verified');
   } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -471,7 +471,7 @@ async function testCustomModelsAndExpandedThinkingLevels(): Promise<void> {
     console.log('[E2E] PASS: DeepSeek v4.1-flash-1017 default + custom model persistence + max/ultra/custom thinking verified');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -717,7 +717,7 @@ async function testUniversalSopCrystallizationSkillMdAndBudget(): Promise<void> 
     console.log('[E2E] PASS: Paperclip Per-Run Agent Call Budget circuit breaker (2/2 -> paused) verified');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -973,7 +973,7 @@ async function testFiveStage1BackendEnhancements(): Promise<void> {
     console.log('[E2E] PASS: SOP Cron Scheduler tickNow() dispatch + timestamp persistence verified');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -1209,7 +1209,7 @@ async function testSshSftpLoopbackAndSecretRef(): Promise<void> {
     console.log('[E2E] PASS: Real ssh2.Server loopback ($HUB_SECRET_1 ssh_exec + sftp_upload + sftp_download)');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -1291,7 +1291,7 @@ async function testCrashRecoveryAndWorktreeCleaner(): Promise<void> {
     console.log('[E2E] PASS: recoverInterruptedRunsOnStartup() + cleanupFinishedWorktrees() verified');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -1654,7 +1654,7 @@ async function testQqBridgeOneBotAndSandboxTool(): Promise<void> {
     console.log('[E2E] PASS: qqBridge OneBot multi-media routing + qq_send_to_phone sandbox tool verified');
   } finally {
     await new Promise<void>((resolve) => mockServer.close(() => resolve()));
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -1775,7 +1775,7 @@ rl.on('line', (line) => {
   } finally {
     mgr.closeAll();
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2043,7 +2043,7 @@ async function testStageConfigAndPresets(): Promise<void> {
     console.log('[E2E] PASS: Four presets, plan-only session, Stage 1B dependency and SQLite migration');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2128,7 +2128,7 @@ async function testOnDemandDeepseekTool(): Promise<void> {
     console.log('[E2E] PASS: DeepSeek declaration, dispatch guard, live switch isolation and commander/direct Stage 2 delegation');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2261,7 +2261,7 @@ async function testStage1PlanConsensus(): Promise<void> {
     console.log('[E2E] PASS: Stage 1B reject, revise and re-audit before implementation; SQLite persistence and baseline rerun');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2355,7 +2355,7 @@ async function testPlanAuditHumanArbitration(): Promise<void> {
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2402,7 +2402,7 @@ function testRemoteReplyNotificationSettingsPersistence(): void {
     console.log('[E2E] PASS: QQ remote reply checkbox and notification settings persist across SQLite reloads');
   } finally {
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2606,7 +2606,7 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
   } finally {
     remote.stop();
     db.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2692,7 +2692,7 @@ async function testMilestoneFiveOneBotAndPassivePolling(): Promise<void> {
   } finally {
     remote.stop();
     db.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2804,7 +2804,7 @@ async function testQqInboundSnapshotDeltasAndSimulation(): Promise<void> {
   } finally {
     remote.stop();
     db.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -2939,7 +2939,7 @@ async function testClaudeCliAndSdkFallback(): Promise<void> {
     console.log('[E2E] PASS: Claude CLI stdin, read-only flags, reported usage, and missing-binary SDK fallback');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3046,7 +3046,7 @@ async function testAnthropicMessagesToolLoop(): Promise<void> {
     console.log('[E2E] PASS: Anthropic /v1/messages SSE, signed thinking replay, tool loop, and exact usage');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3160,7 +3160,7 @@ async function testTriPartyAudit(): Promise<void> {
     console.log('[E2E] PASS: Legacy SQLite run and settings migration preserves credentials and enables the Claude slot');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3293,7 +3293,7 @@ async function testLiveMessageQueueAndSteer(): Promise<void> {
     console.log('[E2E] PASS: Queue drains after Stage 4 with a fresh audit and at the plan-only approval gate');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3345,7 +3345,7 @@ async function testDesktopToastSmokeNoOp(): Promise<void> {
     assert.deepEqual(fs.readdirSync(root), []);
     console.log('[E2E] PASS: DesktopToastManager smoke mode skips OS notification, registration, and tray calls');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3382,7 +3382,7 @@ function testDesktopToastSettingsPersistence(): void {
     console.log('[E2E] PASS: Desktop toast defaults on for legacy SQLite rows and persists independently of QQ push');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3559,7 +3559,7 @@ async function testWorkflowCatalogAndLocalModels(): Promise<void> {
       assert.equal(fs.existsSync(path.join(root, 'repo', 'local.txt')), false);
       assert.ok(db.listEvents(created.id).some(event => event.kind === 'tool_call' && event.modelName === writer.displayName));
       assert.equal(requests.filter(request => request.payload.model === 'local-writer').length, 2);
-    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+    } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
     console.log('[E2E] PASS: Workflow routing, catalog, local discovery, key isolation, no cloud failover and portable node bindings');
   } finally { server.close(); db.close(); }
 }
@@ -3647,7 +3647,7 @@ async function testWorkflowSop(): Promise<void> {
     console.log('[E2E] PASS: Graph SOP capture, approval, scoped match, real graph review, independent acceptance and revocation');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -3718,7 +3718,7 @@ async function testIndependentDelivery(): Promise<void> {
     console.log('[E2E] PASS: Locked delivery criteria, clean checkout, evidence drift, rework, waivers and merge protection');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -4001,7 +4001,7 @@ async function testExecutableWorkflowGraphs(): Promise<void> {
     console.log('[E2E] PASS: Graph plan approval, four concurrent reviewers, rework, tool node, bypass, imported shell trust, queue drain, arbitration, and parallel Git worktrees');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -4049,7 +4049,7 @@ async function testGraphFinalAuditSteerAndQueue(): Promise<void> {
     console.log('[E2E] PASS: Workflow graph mode, coder, verification and delivery survive final-audit steer and queue drain');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -4122,7 +4122,7 @@ async function testGraphCommanderBypassAndFollowUps(): Promise<void> {
     console.log('[E2E] PASS: Bypassed commander forwards its plan, direct coder bypass passes through, and graph follow-ups re-run after readiness and merge');
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 

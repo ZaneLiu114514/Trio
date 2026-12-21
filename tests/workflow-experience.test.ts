@@ -3749,6 +3749,9 @@ test('运行检查模块的方法不能绕过已有验收脚本核对', async co
   const { app, root, gitMgr, db } = setup(context);
   for (const [mode, command] of [
     ['direct', 'node -e "require(\'./tools/verify.js\').run()"'],
+    ['destructure', 'node -e "const {run}=require(\'./tools/verify.js\');run()"'],
+    ['spaces', 'node -e "require (\'./tools/verify.js\').run()"'],
+    ['static-esm', 'node --input-type=module -e "import {run} from \'./tools/verify.js\'; run()"'],
     ['variable', 'node -e "const v=require(\'./tools/verify.js\');v.run()"'],
     ['promise', 'node -e "import(\'./tools/verify.js\').then(v=>v.run())"'],
     ['wrapper', 'node driver.js'],

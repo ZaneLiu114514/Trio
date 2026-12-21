@@ -55,7 +55,9 @@ function scriptReferences(command: string, directory: string, files: Set<string>
   let words: string[] = [];
   for (const token of [...tokens, ';']) {
     if (!/^[;&|]+$/.test(token)) {
-      words.push(token.replace(/["']/g, ''));
+      // Preserve JS string boundaries inside a shell-quoted Node expression.
+      const expression = /^(?:-e|-p|--eval|--print)$/.test(words.at(-1) ?? '') || /^(?:--eval|--print)=/.test(token);
+      words.push(expression ? token.replace(/^((?:--(?:eval|print)=)?)(['"])(.*)\2$/, '$1$3') : token.replace(/["']/g, ''));
       continue;
     }
     if (!words.length) continue;
@@ -131,12 +133,16 @@ function scriptReferences(command: string, directory: string, files: Set<string>
           if (name) enqueue(directory, name, []);
           break;
         }
-        if (/^(?:-e|--eval)(?:=|$)/.test(arg)) {
-          // Match direct loads, calls and assignments, including async imports.
-          // A comparison involving a business module is not a script entry.
+        if (/^(?:-e|-p|--eval|--print)(?:=|$)/.test(arg)) {
+          // Read the quoted module specifier itself. A binding may be a name,
+          // destructuring pattern, or a static ESM import. A value compared
+          // directly in the expression is usually business data, not a check.
           const source = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[i + 1];
-          const loads = /(?:^|[;\n])\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?(?:require|import)\(\s*(\.{1,2}\/[^()]+?)\s*\)(?=\s*(?:[;(]|$|\.[\w$]+\s*\())/g;
-          for (const [, file] of source?.matchAll(loads) ?? []) operand(file);
+          const loads = /\b(?:require|import)\s*\(\s*(['"`])(\.{1,2}\/[^'"`\r\n]+?)\1\s*\)(?!\s*(?:[!=]=|[<>]))/g;
+          const imports = /\b(?:from|import)\s*(['"])(\.{1,2}\/[^'"\r\n]+?)\1/g;
+          for (const pattern of [loads, imports]) {
+            for (const [, , file] of source?.matchAll(pattern) ?? []) operand(file);
+          }
           break;
         }
       }

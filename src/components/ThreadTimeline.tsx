@@ -216,7 +216,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
       ? '任务运行中：输入补充指令…（Enter 加入队列排队执行，Ctrl+Shift+Enter 立即插话转向）'
       : '基于当前工作区继续追问或补充修改指令…（Enter 发送，支持粘贴截图与 @文件）';
   const canRevert =
-    run.status === 'completed_merged' && Boolean(run.mergedCommitSha) && !run.revertedCommitSha;
+    run.status === 'completed_merged' && !!run.mergedCommitSha && !!run.mergeParents && !run.revertedCommitSha;
 
   const handleSendFollowUp = async (mode: MidRunSendMode) => {
     const prompt = followUpPrompt.trim();

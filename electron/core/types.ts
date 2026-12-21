@@ -490,6 +490,7 @@ export interface TaskRun {
   finalChangedFiles?: string[];
   finalAudit?: FinalAuditReport;
   mergedCommitSha?: string;
+  mergeParents?: { sourceBranch: string; sourceSha: string; taskSha: string };
   revertedCommitSha?: string;
   checkpoints: StageCheckpoint[];
   /** Multimodal image attachments & explicit @pinned file context */

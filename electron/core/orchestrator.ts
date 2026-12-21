@@ -1019,7 +1019,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   }
 
   private async mergeSandbox(run: TaskRun): Promise<TaskRun> {
-    const sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
+    let sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
     if (run.acceptance && (run.deliveryEvidence?.sha !== sha || run.deliveryEvidence.decision === 'pending')) {
       return this.requestFreshAcceptance(run);
     }
@@ -1031,12 +1031,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         }
       }
       return this.gitMgr.mergeBackToMainRepo(
-        run.repoPath, run.integrationBranch, 'feat(ai-hub): ' + run.instruction.slice(0, 72), run.sourceBranch,
+        run.repoPath, run.integrationBranch, 'feat(ai-hub): ' + run.instruction.slice(0, 72), run.sourceBranch, sha,
       );
     };
-    let mergedSha: string;
+    let merged: Awaited<ReturnType<GitWorktreeManager['mergeBackToMainRepo']>>;
     try {
-      mergedSha = await merge();
+      merged = await merge();
     } catch (error) {
       if (!(error instanceof MainMergeConflict)) throw error;
       const upstream = await runGit(['rev-parse', 'refs/heads/' + run.sourceBranch], run.repoPath);
@@ -1082,15 +1082,23 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.finalDiffPatch = diff.diffPatch;
       run.finalChangedFiles = diff.changedFiles;
       if (run.acceptance) return this.requestFreshAcceptance(run);
+      sha = await runGit(['rev-parse', 'HEAD'], run.worktreePath);
       this.broadcastRun(run);
       this.emitTelemetry(run, 'executor_lead', 'phase', '沙箱变基完成，重新合并主仓库',
         '已更新最终变更，共 ' + diff.changedFiles.length + ' 个文件。');
-      mergedSha = await merge();
+      merged = await merge();
     }
-    run.mergedCommitSha = mergedSha;
+    run.mergedCommitSha = merged?.sha;
+    run.mergeParents = merged?.parents;
     run.revertedCommitSha = undefined;
     run.status = 'completed_merged';
     run.activeStageSlot = undefined;
+    if (!merged) {
+      run.statusMessage = '任务分支已在主仓库中，本次未生成合并提交。';
+      this.broadcastRun(run);
+      return run;
+    }
+    const mergedSha = merged.sha;
     run.statusMessage = `已成功合入主仓库分支 ${run.sourceBranch} (${mergedSha.slice(0, 8)})`;
     this.emitTelemetry(
       run,
@@ -1137,10 +1145,23 @@ export class ControlPlaneOrchestrator extends EventEmitter {
    */
   async revertMergedRun(runId: string): Promise<TaskRun> {
     const run = this.mustGetRun(runId);
-    if (!run.mergedCommitSha) {
-      throw new Error('该任务尚未合并回主分支，无法执行安全撤销。');
+    if (run.status !== 'completed_merged' || run.revertedCommitSha || !run.mergedCommitSha ||
+        !run.mergeParents || run.mergeParents.sourceBranch !== run.sourceBranch) {
+      throw new Error('没有可核对的本次合并记录，或任务已撤销。请检查 Git 历史。');
     }
-    const revertedSha = await this.gitMgr.revertMergedCommit(run.repoPath, run.mergedCommitSha);
+    const realRepo = fs.realpathSync(run.repoPath);
+    const key = process.platform === 'win32' ? realRepo.toLowerCase() : realRepo;
+    if (this.mergingRepos.has(key) || this.editingSandboxes.has(runId))
+      throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
+    this.mergingRepos.add(key);
+    this.editingSandboxes.add(runId);
+    let revertedSha: string;
+    try {
+      revertedSha = await this.gitMgr.revertMergedCommit(run.repoPath, run.mergedCommitSha, run.mergeParents);
+    } finally {
+      this.mergingRepos.delete(key);
+      this.editingSandboxes.delete(runId);
+    }
     run.revertedCommitSha = revertedSha;
     run.status = 'reverted';
     run.activeStageSlot = undefined;
@@ -1279,6 +1300,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.finalDiffPatch = undefined;
       run.finalChangedFiles = undefined;
       run.mergedCommitSha = undefined;
+      run.mergeParents = undefined;
       run.revertedCommitSha = undefined;
     }
     return wt.headSha;
@@ -3116,7 +3138,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const hasNonOpsRepoChanges = changedFiles.some((f) => !f.startsWith('ops-artifacts/'));
 
     if (isOpsWorkspace || !hasNonOpsRepoChanges || run.switches.autoMergeOnPass) {
-      const sha = await this.gitMgr.commitAll(
+      await this.gitMgr.commitAll(
         run.worktreePath,
         `chore(sop): completed ${sop.name} v${sop.version}`,
       );
@@ -3126,7 +3148,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         await this.mergeRunToMainRepo(run.id);
         signal.throwIfAborted();
       } else {
-        run.mergedCommitSha = sha;
+        run.mergedCommitSha = undefined;
+        run.mergeParents = undefined;
         run.status = 'completed_merged';
         run.activeStageSlot = undefined;
         run.statusMessage = `⚡ SOP「${sop.name} (v${sop.version})」已闭环完成并通过终局审计！`;

@@ -35,6 +35,77 @@ function setup(context: TestContext) {
   return { db, gitMgr, app, wait, root };
 }
 
+for (const mode of ['normal', 'manual', 'sop'] as const) {
+  test('撤销只接受当前分支上由本任务生成的合并提交 ' + mode, async context => {
+    const { db, gitMgr, app, root } = setup(context);
+    const repoPath = path.join(root, 'source');
+    const worktreePath = path.join(root, 'work');
+    fs.mkdirSync(repoPath);
+    const git = (...args: string[]) => runGit(args, repoPath);
+    await git('init', '--initial-branch=main');
+    await git('config', 'user.name', 'Fixture');
+    await git('config', 'user.email', 'fixture@example.invalid');
+    await git('config', 'commit.gpgSign', 'false');
+    fs.writeFileSync(path.join(repoPath, 'original.txt'), 'original');
+    const baselineSha = await gitMgr.commitAll(repoPath, 'test(git): 添加已有文件');
+    await git('worktree', 'add', '-b', 'task', worktreePath, 'HEAD');
+    if (mode !== 'sop') {
+      fs.writeFileSync(path.join(worktreePath, 'task.txt'), 'task');
+      await gitMgr.commitAll(worktreePath, 'test(git): 添加任务文件');
+    }
+    if (mode === 'manual') {
+      await git('merge', '--no-ff', '-m', 'test(git): 手动合并', 'task');
+      fs.writeFileSync(path.join(repoPath, 'later.txt'), 'keep');
+      await gitMgr.commitAll(repoPath, 'test(git): 提交无关文件');
+    }
+    const before = await git('rev-parse', 'HEAD');
+    db.upsertRun({ id: mode, createdAt: new Date().toISOString(), repoPath, worktreePath, baselineSha,
+      updatedAt: new Date().toISOString(), topology: 'scheme_a', statusMessage: '', stageConfig: db.getConfig().defaultStageConfig,
+      integrationBranch: 'task', sourceBranch: 'main', instruction: '检查', status: 'ready_to_merge',
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false }, roleBindings: createDefaultRoleBindings(),
+      executionMode: mode === 'sop' ? 'deepseek_sop' : 'workflow_graph', matchedSopId: 'fixture',
+      rounds: [], checkpoints: [], currentRoundIndex: 0 });
+    if (mode === 'sop') {
+      context.mock.method(db, 'getSopPlaybook', () => ({ id: 'fixture', name: '检查', version: 1, evolutionStage: 'stable',
+        steps: [{ title: '检查', action: '只读' }], occurrenceCount: 1, pitfallsAndGuards: [] }));
+      context.mock.method(db, 'upsertSopPlaybook', (s: unknown) => s);
+      context.mock.method(app as any, 'invokeRunAgent', async () => ({
+        finalText: JSON.stringify({ approved: true, passed: true, executiveSummary: 'OK' }),
+      }));
+      await app['driveDeepseekSopPipeline'](mode, new AbortController().signal, false, () => {}, () => {});
+    } else await app.mergeRunToMainRepo(mode);
+    const run = db.getRun(mode)!;
+    assert.equal(run.status, 'completed_merged');
+    if (mode !== 'normal') {
+      assert.equal(run.mergedCommitSha, undefined);
+      assert.equal(run.mergeParents, undefined);
+      await assert.rejects(app.revertMergedRun(mode), /合并记录/);
+      assert.equal(await git('rev-parse', 'HEAD'), before);
+      if (mode === 'manual') assert.ok(fs.existsSync(path.join(repoPath, 'later.txt')));
+    } else {
+      assert.equal(run.mergeParents?.sourceSha, before);
+      db.upsertRun({ ...run, mergeParents: undefined });
+      await assert.rejects(app.revertMergedRun(mode), /合并记录/);
+      db.upsertRun(run);
+      await git('switch', '-c', 'other');
+      await assert.rejects(app.revertMergedRun(mode), /原合并分支/);
+      assert.equal(await git('rev-parse', 'HEAD'), run.mergedCommitSha);
+      await git('switch', 'main');
+      fs.writeFileSync(path.join(repoPath, 'later.txt'), 'keep');
+      await assert.rejects(app.revertMergedRun(mode), /未提交/);
+      await gitMgr.commitAll(repoPath, 'test(git): 保留后续改动');
+      const reverted = app.revertMergedRun(mode);
+      await assert.rejects(app.revertMergedRun(mode), /正在处理/);
+      assert.equal((await reverted).status, 'reverted');
+      await assert.rejects(app.revertMergedRun(mode), /已撤销/);
+      assert.ok(!fs.existsSync(path.join(repoPath, 'task.txt')));
+      assert.ok(fs.existsSync(path.join(repoPath, 'later.txt')));
+    }
+    assert.ok(fs.existsSync(path.join(repoPath, 'original.txt')));
+    assert.equal(await git('status', '--porcelain'), '');
+  });
+}
+
 test('同名旧版 SOP 不跨项目自动绑定，只有当前项目已授权的版本可用', context => {
   const { db, root } = setup(context);
   const name = '项目列表分页回归检查';

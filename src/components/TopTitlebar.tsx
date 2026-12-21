@@ -53,7 +53,7 @@ export const TopTitlebar: React.FC<TopTitlebarProps> = ({
   const canRevert =
     activeRun !== null &&
     activeRun.status === 'completed_merged' &&
-    Boolean(activeRun.mergedCommitSha) &&
+    Boolean(activeRun.mergedCommitSha && activeRun.mergeParents) &&
     !activeRun.revertedCommitSha;
   const hasAttention =
     activeRun !== null &&

@@ -501,17 +501,21 @@ export class GitWorktreeManager {
     repoPath: string,
     integrationBranch: string,
     summary: string,
-    sourceBranch?: string,
-  ): Promise<string> {
+    sourceBranch: string,
+    expectedTaskSha: string,
+  ) {
     const checkedOut = await runGit(['symbolic-ref', '--short', 'HEAD'], repoPath);
-    if (sourceBranch && checkedOut !== sourceBranch) {
+    if (!sourceBranch || checkedOut !== sourceBranch) {
       throw new Error('请先在主仓库检出源分支 ' + sourceBranch + '。');
     }
     if (await runGit(['status', '--porcelain'], repoPath) || await this.hasGitState(repoPath, 'MERGE_HEAD')) {
       throw new Error('主仓库有未提交内容或正在合并，请先处理后重试。');
     }
+    const sourceSha = await runGit(['rev-parse', 'HEAD'], repoPath);
+    const taskSha = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath);
+    if (taskSha !== expectedTaskSha) throw new Error('任务分支已变化，请核对沙箱后重新合并。');
     try {
-      await runGit(['merge', '--no-ff', '-m', summary, integrationBranch], repoPath);
+      await runGit(['merge', '--no-ff', '-m', summary, taskSha], repoPath);
     } catch (error) {
       if (await this.hasGitState(repoPath, 'MERGE_HEAD')) {
         let conflicts: string[] = [];
@@ -524,7 +528,12 @@ export class GitWorktreeManager {
       }
       throw error;
     }
-    return runGit(['rev-parse', 'HEAD'], repoPath);
+    const sha = await runGit(['rev-parse', 'HEAD'], repoPath);
+    // An already integrated branch returns success without creating a commit.
+    if (sha === sourceSha) return;
+    if (await runGit(['show', '-s', '--format=%P', sha], repoPath) !== sourceSha + ' ' + taskSha)
+      throw new Error('无法确认本次合并的父提交，请检查主仓库历史。');
+    return { sha, parents: { sourceBranch: checkedOut, sourceSha, taskSha } };
   }
 
   private async hasGitState(worktreePath: string, name: string): Promise<boolean> {
@@ -609,23 +618,24 @@ export class GitWorktreeManager {
     return this.captureDiffAgainst(worktreePath, baseline);
   }
 
-  /**
-   * Safely reverts a previously merged commit in the user's primary repository
-   * (automatically handling both merge commits via `-m 1` and regular commits).
-   */
-  async revertMergedCommit(repoPath: string, mergedSha: string): Promise<string> {
-    let isMergeCommit = false;
+  async revertMergedCommit(repoPath: string, mergedSha: string,
+    parents: { sourceBranch: string; sourceSha: string; taskSha: string }): Promise<string> {
+    if (!parents || ![mergedSha, parents.sourceSha, parents.taskSha].every(sha => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)))
+      throw new Error('缺少可核对的合并记录。');
+    if (await runGit(['symbolic-ref', '--quiet', 'HEAD'], repoPath) !== 'refs/heads/' + parents.sourceBranch)
+      throw new Error('请先在主仓库检出原合并分支 ' + parents.sourceBranch + '。');
+    if (await runGit(['status', '--porcelain'], repoPath) ||
+        (await Promise.all(['MERGE_HEAD', 'REVERT_HEAD', 'CHERRY_PICK_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer']
+          .map(name => this.hasGitState(repoPath, name)))).some(Boolean))
+      throw new Error('主仓库有未提交内容或未结束的 Git 操作，请先处理后重试。');
+    if (await runGit(['show', '-s', '--format=%P', mergedSha], repoPath) !== parents.sourceSha + ' ' + parents.taskSha ||
+        await runGit(['merge-base', mergedSha, 'HEAD'], repoPath) !== mergedSha)
+      throw new Error('无法确认此任务的合并提交属于当前分支，已停止撤销。');
     try {
-      await runGit(['rev-parse', '--verify', `${mergedSha}^2`], repoPath);
-      isMergeCommit = true;
-    } catch {
-      isMergeCommit = false;
-    }
-
-    if (isMergeCommit) {
       await runGit(['revert', '-m', '1', '--no-edit', mergedSha], repoPath);
-    } else {
-      await runGit(['revert', '--no-edit', mergedSha], repoPath);
+    } catch (error) {
+      if (await this.hasGitState(repoPath, 'REVERT_HEAD')) await runGit(['revert', '--abort'], repoPath);
+      throw error;
     }
     return (await runGit(['rev-parse', 'HEAD'], repoPath)).trim();
   }

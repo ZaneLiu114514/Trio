@@ -712,8 +712,11 @@ test('图节点发布和并行旧快照都不能回退运行中调整的调用�
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';
   const controller = new AbortController();
+  await runGit(['init', '-b', 'task'], root);
+  await runGit(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'baseline'], root);
+  const baselineSha = await runGit(['rev-parse', 'HEAD'], root);
   db.upsertRun({ id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), repoPath: root,
-    worktreePath: root, sourceBranch: 'main', integrationBranch: 'task', baselineSha: '', topology: 'scheme_a',
+    worktreePath: root, sourceBranch: 'main', integrationBranch: 'task', baselineSha, topology: 'scheme_a',
     instruction: '计算文档行数', status: 'planning', statusMessage: '', stageConfig: db.getConfig().defaultStageConfig,
     switches: { ...DEFAULT_AUTOMATION_SWITCHES, maxAgentCallsPerRun: 36 }, roleBindings: createDefaultRoleBindings(),
     agentCallCount: 7, executionMode: 'workflow_graph', workflowGraph: structuredClone(BUILTIN_WORKFLOW_TEMPLATES[0]),

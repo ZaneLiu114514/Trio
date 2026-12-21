@@ -392,7 +392,7 @@ export class QqInboundRemoteController {
         const active = orchestrator.listRemoteRuns([...ACTIVE, ...WAITING, 'ready_to_merge'], 5);
         const runs = active.length ? active : orchestrator.listRemoteRuns(undefined, 3);
         response = result(true, runs.length ? runs.map((run) =>
-          [runTitle(run), STATUS_LABELS[run.status] || run.status, run.activeStageSlot,
+          [runTitle(run), run.status === 'completed_merged' && !run.mergedCommitSha ? '已完成' : STATUS_LABELS[run.status] || run.status, run.activeStageSlot,
             run.currentRoundIndex ? '第 ' + run.currentRoundIndex + ' 轮' : undefined, run.id]
             .filter(Boolean).join(' · '),
         ).join('\n') : '暂无任务。');

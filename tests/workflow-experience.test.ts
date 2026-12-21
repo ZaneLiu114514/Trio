@@ -1150,3 +1150,17 @@ test('无交叉复核的导出列出实际改动、校验豁免、验收失败�
   assert.match(prMarkdown, /Acceptance command\*\*: failed/);
   assert.match(prMarkdown, /Acceptance decision\*\*: waived/);
 });
+
+test('零改动结束的时间线不宣称已合并', async context => {
+  const { app, root, wait } = setup(context);
+  context.mock.method(app as any, 'invokeRunAgent', async () => ({ finalText: '无需改动' }));
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'empty'), instruction: '确认内容',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const run = await wait(id, 'completed_merged');
+  const [{ html }] = await renderDeliveryViews(run);
+  assert.equal(run.mergedCommitSha, undefined);
+  assert.match(html, /已完成，无文件变更/);
+  assert.doesNotMatch(html, /已成功合并回|已合并/);
+});

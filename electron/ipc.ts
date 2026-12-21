@@ -260,11 +260,12 @@ export function registerIpcHandlers(params: {
     if (terminalToastStatuses.has(run.status)) {
       const ready = run.status === 'ready_to_merge';
       const failed = run.status === 'failed';
+      const complete = run.mergedCommitSha ? '任务已完成并合入主分支' : '任务已完成';
       dispatchDesktopToast({
         id: randomUUID(),
         runId: run.id,
         kind: failed ? 'error' : 'success',
-        title: failed ? '任务执行异常中断' : ready ? '交付已就绪 · 待合并' : '任务已完成并合入主分支',
+        title: failed ? '任务执行异常中断' : ready ? '交付已就绪 · 待合并' : complete,
         body: ready
           ? run.instruction.slice(0, 90)
           : ((failed ? run.errorMessage : undefined) || run.statusMessage || run.instruction).slice(0, 120),
@@ -296,7 +297,7 @@ export function registerIpcHandlers(params: {
 
     const statusLabel =
       run.status === 'completed_merged'
-        ? '任务已完成并合并'
+        ? run.mergedCommitSha ? '任务已完成并合并' : '任务已完成'
         : run.status === 'ready_to_merge'
           ? '交付就绪，待合并确认'
           : '任务执行异常中断';

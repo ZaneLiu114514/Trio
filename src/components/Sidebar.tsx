@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { getRepoBasename, RUN_STATUS_META } from '../constants/ui';
+import { getRepoBasename, runStatusMeta } from '../constants/ui';
 import type { CliToolStatus, TaskRun } from '../types/ipc';
 
 interface SidebarProps {
@@ -79,7 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [envOpen]);
 
   const renderRun = (run: TaskRun) => {
-    const st = RUN_STATUS_META[run.status] || RUN_STATUS_META.queued;
+    const st = runStatusMeta(run);
     const isSelected = run.id === selectedRunId;
     const repoName = run.repoName || getRepoBasename(run.repoPath);
     const workflowName = run.workflowGraph?.name;

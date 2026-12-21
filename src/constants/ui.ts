@@ -68,6 +68,11 @@ export function activeReviewReports(review: DualCrossReviewResult): SingleReview
   );
 }
 
+export function runStatusMeta(run: { status: RunStatus; mergedCommitSha?: string }) {
+  const meta = RUN_STATUS_META[run.status] || RUN_STATUS_META.queued;
+  return run.status === 'completed_merged' && !run.mergedCommitSha ? { ...meta, label: '已完成' } : meta;
+}
+
 export const RUN_STATUS_META: Record<
   RunStatus,
   { label: string; dot: string; pulse?: boolean }

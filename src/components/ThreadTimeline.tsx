@@ -38,7 +38,7 @@ import {
   REVIEWER_BADGES,
   REVIEWER_BY_SLOT,
   InspectorTab,
-  RUN_STATUS_META,
+  runStatusMeta,
   SLOT_SHORT_LABELS,
 } from '../constants/ui';
 import type { AiHubApi, ImageAttachment, MidRunSendMode, TaskRun, TelemetryEvent } from '../types/ipc';
@@ -136,7 +136,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
     followUpCtx.closeAutocomplete();
   }, [run.id]);
 
-  const st = RUN_STATUS_META[run.status] || RUN_STATUS_META.queued;
+  const st = runStatusMeta(run);
   const repoName = getRepoBasename(run.repoPath);
 
   useEffect(() => {
@@ -680,7 +680,8 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                 <span>
                   {run.executionMode === 'deepseek_sop'
                     ? `SOP「${run.matchedSopName || '自动化流程'}」已闭环完成`
-                    : `已成功合并回 ${run.sourceBranch}`}
+                    : run.mergedCommitSha ? `已成功合并回 ${run.sourceBranch}`
+                      : run.finalChangedFiles?.length === 0 ? '已完成，无文件变更' : '任务已完成'}
                 </span>
                 {run.mergedCommitSha && (
                   <span className="font-mono-code text-[11px] text-zinc-500">

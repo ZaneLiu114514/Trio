@@ -1,7 +1,7 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditWaived, supportsWorkflowSop } from './workflowCatalog.ts';
-import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
+import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
@@ -1083,6 +1083,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         if (state) Object.assign(state, { status: 'pending', summary: '交付内容已变化，旧签发失效。' });
       }
     }
+    if (invalidateWorkspaceChecks(run, sha)) {
+      this.broadcastRun(run);
+      return run;
+    }
     if (run.acceptance) return this.requestFreshAcceptance(run);
     run.status = 'ready_to_merge';
     run.activeStageSlot = undefined;
@@ -1198,14 +1202,17 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       latest.finalDiffPatch = diff.diffPatch;
       latest.finalChangedFiles = diff.changedFiles;
       latest.deliveryEvidence = undefined;
-      const round = latest.rounds.at(-1);
+      const round = latest.rounds[latest.currentRoundIndex] ?? latest.rounds.at(-1);
       if (round) {
         const roundDiff = await this.gitMgr.captureDiffAgainst(latest.worktreePath, round.baseCommitSha);
         round.diffPreview = roundDiff.diffPatch;
         round.changedFiles = roundDiff.changedFiles;
       }
       if (latest.status === 'ready_to_merge') await this.refreshDelivery(latest, sha);
-      else this.broadcastRun(latest);
+      else {
+        invalidateWorkspaceChecks(latest, sha);
+        this.broadcastRun(latest);
+      }
       return { ok: true, run: latest };
     } finally {
       this.editingSandboxes.delete(runId);
@@ -1798,7 +1805,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     try {
       let run = this.mustGetRun(runId);
-
+      if (run.worktreePath) {
+        await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
+        signal.throwIfAborted();
+        run = this.mustGetRun(runId);
+      }
       if (run.executionMode === 'workflow_graph') {
         checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests);
         await executeWorkflowGraphRun(run, {

@@ -969,3 +969,70 @@ test('剔除拒绝未展示的本地修改、暂存和无关草稿，不覆盖�
   assert.equal(fs.readFileSync(path.join(tree, target), 'utf8'), 'local');
   assert.equal(await runGit(['rev-parse', 'HEAD'], tree), run.finalDiffSha);
 });
+
+test('暂停后切换沙箱分支或改动提交不能继续写入，剔除后重验并阻止错误自动合并', async context => {
+  const { app, root, db, wait, gitMgr } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.edges = graph.edges.filter(edge => edge.target !== 'delivery');
+  const link = (source: string, target: string, sourcePort = 'workspace', targetPort = sourcePort) =>
+    graph.edges.push({ id: 'link' + graph.edges.length, source, target, sourcePort, targetPort });
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', {
+    commands: ['node -e "if(!require(\'fs\').existsSync(\'sample.txt\'))process.exit(9)"'], usePlanVerificationCommands: false,
+  }));
+  link('coder', 'verify');
+  for (const [review, gate, source] of [['r1', 'gate1', 'verify'], ['r2', 'gate2', 'gate1']]) {
+    graph.nodes.push(makeWorkflowNode('reviewer', review, 0, 0, review,
+      { auditFocus: review === 'r1' ? 'architecture' : 'algorithm' }),
+      makeWorkflowNode('code_consensus_gate', gate, 0, 0, gate, { maxReworkLoops: 1 }));
+    link(source, review);
+    link(source, gate);
+    link(review, gate, 'verdict', 'verdicts');
+  }
+  link('gate2', 'delivery');
+  graph.nodes.find(n => n.id === 'delivery')!.config.autoMergeOnPass = true;
+  const repoPath = path.join(root, 'gates');
+  let reviews = 0;
+  let writes = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag.startsWith('cross_review')) {
+      if (++reviews === 2) {
+        app.pauseRun(id);
+        throw new DOMException('pause', 'AbortError');
+      }
+      return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+    }
+    if (++writes === 1) fs.writeFileSync(path.join(opts.cwd, 'sample.txt'), 'GOOD');
+    fs.writeFileSync(path.join(opts.cwd, 'page.txt'), 'requires sample.txt');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'modify code', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: true, requirePlanApproval: false, enableAutoSopRouting: false },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+  const paused = await wait(id, 'paused');
+  const tree = paused.worktreePath;
+  const git = (...args: string[]) => runGit(args, tree);
+  const original = await git('rev-parse', 'HEAD');
+  await git('switch', '-c', 'manual-work');
+  fs.writeFileSync(path.join(tree, 'draft.txt'), 'local draft');
+  await app.resumeRun(id);
+  assert.match((await wait(id, 'failed')).statusMessage, /分支/);
+  assert.equal(await git('rev-parse', 'HEAD'), original);
+  await git('switch', paused.integrationBranch);
+  await app.resumeRun(id);
+  assert.match((await wait(id, 'failed')).statusMessage, /内容已经变化/);
+  const manual = await gitMgr.commitAll(tree, 'test(git): 保留手工草稿');
+  await app.resumeRun(id);
+  assert.match((await wait(id, 'failed')).statusMessage, /内容已经变化/);
+  assert.equal(reviews, 2);
+  await git('branch', 'draft-copy', manual);
+  await git('reset', '--hard', original);
+  await app.discardRunFile(id, 'sample.txt', original);
+  assert.equal(db.getRun(id)!.nodeStates?.verify.status, 'pending');
+  await app.resumeRun(id);
+  const result = await wait(id, 'waiting_human_arbitration');
+  assert.ok(result.nodeStates!.verify.attempt! > 1);
+  assert.equal(result.nodeStates!.verify.status, 'failed');
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), paused.baselineSha);
+  assert.ok(!fs.existsSync(path.join(repoPath, 'page.txt')));
+});

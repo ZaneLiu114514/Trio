@@ -51,6 +51,8 @@ export interface WorkflowRuntime {
   deliveryReviewSha?: string;
   /** Integrated writer output awaiting this round's verification. Never a delivery or a passed checkpoint. */
   intermediateSha?: string;
+  /** Repeat checks attached to retained writers without invoking the writers again. */
+  pendingPostChecks?: string[];
 }
 
 type ModelTurn = Pick<RoleTurnOptions, 'systemPrompt' | 'userPrompt'>;
@@ -181,6 +183,7 @@ function resetRound(runtime: WorkflowRuntime, ids: Iterable<string>, roundIndex:
   runtime.guidance = undefined;
   runtime.deliveryReviewSha = undefined;
   runtime.intermediateSha = undefined;
+  runtime.pendingPostChecks = undefined;
   runtime.finalForced = [];
   runtime.roundIndex = roundIndex;
 }
@@ -309,6 +312,57 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string) {
   run.errorMessage = undefined;
   run.status = 'queued';
   run.statusMessage = `局部重跑 · 复用 ${reused.length} 个节点，重新执行 ${invalidated.length} 个节点`;
+}
+
+/** A deliberate change to a known sandbox version invalidates every consumer of the old evidence. */
+export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
+  const runtime = run.workflowRuntime;
+  if (!run.workflowGraph || !runtime || runtime.roundIndex < 0) return false;
+  const record = run.rounds[runtime.roundIndex];
+  if (!record) return false;
+  const { roundNodes, roundIds, deliveries, walk } = workflowPhases(run.workflowGraph);
+  const checks = roundNodes.filter(node => ['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(node)));
+  const affected = walk(checks.map(node => node.id), true);
+  const retained = roundNodes.filter(node => !affected.has(node.id) && runtime.outputs[node.id]);
+  const post = retained.filter(node => node.config.postVerifyCommands?.length && !node.bypassed);
+  if (record.status === 'passed' && !checks.length && !post.length &&
+    !deliveries.some(node => node.config.enableFinalAudit || node.config.postVerifyCommands?.length)) return false;
+  for (const node of deliveries) affected.add(node.id);
+  for (const id of roundIds.filter(id => affected.has(id))) {
+    delete runtime.outputs[id];
+    delete runtime.commanderSteps[id];
+    delete runtime.attempts[id];
+    const state = run.nodeStates?.[id];
+    if (state) Object.assign(state, { status: 'pending', summary: '工作区版本已变化，等待重新检查。' });
+  }
+  for (const node of retained) {
+    const output = runtime.outputs[node.id];
+    if (output.workspace) output.workspace = { sha, verifications: [] };
+    delete output.verify_log;
+  }
+  runtime.pendingPostChecks = post.map(node => node.id);
+  runtime.intermediateSha = sha;
+  runtime.cache = undefined;
+  runtime.deliveryReviewSha = undefined;
+  runtime.waiting = undefined;
+  runtime.guidance = undefined;
+  runtime.decision = undefined;
+  runtime.finalForced = [];
+  run.currentRoundIndex = runtime.roundIndex;
+  record.status = 'executing';
+  record.crossReviews = [];
+  record.verificationStatus = undefined;
+  record.verificationSummary = undefined;
+  record.verificationSources = undefined;
+  record.latestCommitSha = undefined;
+  run.checkpoints = run.checkpoints.filter(item => item.stageKey !== `round_${record.roundIndex}_done`);
+  run.sopSuggestion = undefined;
+  run.sopCandidateId = undefined;
+  run.deliveryEvidence = undefined;
+  run.finalAudit = undefined;
+  run.status = 'paused';
+  run.statusMessage = '沙箱版本已变化，旧复核和校验已失效。点击继续，重新检查当前内容。';
+  return true;
 }
 
 export function restartWorkflowExecution(run: TaskRun, replan: boolean): void {
@@ -1203,6 +1257,22 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     svc.publish(run);
   }
 
+  // A resumed pipeline must never snapshot someone else's changes or trust checks for another revision.
+  async function requireVersion(expected: string) {
+    const [head, changes] = await Promise.all([
+      runGit(['rev-parse', 'HEAD'], run.worktreePath),
+      runGit(['status', '--porcelain', '--untracked-files=all'], run.worktreePath),
+    ]);
+    if (head !== expected || changes)
+      throw new Error('沙箱提交或工作区内容已经变化。请保留本地改动并恢复任务版本后继续，原验证结果不能用于新内容。');
+  }
+  if (runtime.roundIndex === run.currentRoundIndex && activeRound()) {
+    await requireVersion(runtime.intermediateSha ?? activeRound().baseCommitSha);
+    for (const id of runtime.pendingPostChecks ?? []) {
+      await postVerify(nodes.get(id)!, out[id], run.worktreePath);
+      runtime.pendingPostChecks = runtime.pendingPostChecks!.filter(item => item !== id);
+    }
+  }
   await resumeDecision();
   if (!await schedule(preNodes)) return;
   if (!run.rounds.length) {
@@ -1247,6 +1317,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         wait(target, 'verify', failed.length ? '终端校验失败，等待重试或人工豁免。' : '缺少有效验证记录，等待人工豁免或调整工作流。', retry);
         return;
       }
+      if (checks.length || record.crossReviews.length)
+        await requireVersion(runtime.intermediateSha ?? record.baseCommitSha);
       const sha = await svc.git.commitAll(run.worktreePath, `feat: workflow round ${record.roundIndex}`);
       record.status = 'passed';
       record.latestCommitSha = sha;

@@ -27,6 +27,29 @@ function request(root: string): DriverInvokeContext {
   };
 }
 
+test('SDK 仅接受成功退出且有完成信号的回复，异常退出仍可观察到部分文本', async context => {
+  const root = folder(context);
+  const ctx = request(root);
+  ctx.credentials = { ...ctx.credentials, pythonPath: process.execPath, antigravityMode: 'sdk' };
+  const script = path.join(root, 'bridge.cjs');
+  const deltas: string[] = [];
+  ctx.onDelta = text => deltas.push(text);
+  const invoke = (done: boolean, code: number) => {
+    fs.writeFileSync(script, [
+      'require("node:fs").readFileSync(0);',
+      'console.log(JSON.stringify({type:"delta",text:"partial"}));',
+      done ? 'console.log(JSON.stringify({type:"done",final_text:"complete"}));' : '',
+      'process.exitCode=' + code,
+    ].join('\n'));
+    return runAntigravityBridgeDriver(ctx, script);
+  };
+  await assert.rejects(invoke(false, 1), /未收到完整结果/);
+  await assert.rejects(invoke(true, 1), /未收到完整结果/);
+  await assert.rejects(invoke(false, 0), /未收到完整结果/);
+  assert.equal((await invoke(true, 0)).finalText, 'complete');
+  assert.deepEqual(deltas, Array(4).fill('partial'));
+});
+
 test('explicit CLI, invalid path, SDK override and environment probe', async context => {
   const { credentials } = request(folder(context));
   assert.equal(selectAgyCli(credentials), process.execPath);

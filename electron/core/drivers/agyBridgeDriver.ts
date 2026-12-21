@@ -41,7 +41,7 @@ export async function runAntigravityBridgeDriver(
     });
 
     let finalText = '';
-    let stderrBuf = '';
+    let completed = false;
     let bridgeError = '';
 
     const onAbort = () => {
@@ -68,22 +68,22 @@ export async function runAntigravityBridgeDriver(
         } else if (evt.type === 'tool_call') {
           ctx.onToolCall?.(String(evt.name || 'tool'), JSON.stringify(evt.args || {}));
         } else if (evt.type === 'delta' && typeof evt.text === 'string') {
+          if (completed) { bridgeError = '未收到完整结果，SDK 结束后仍发送内容。'; return; }
           usage.text(evt.text);
-          finalText += evt.text;
           ctx.onDelta?.(evt.text);
         } else if (evt.type === 'done' && typeof evt.final_text === 'string') {
+          if (completed) { bridgeError = '未收到完整结果，SDK 重复发送结束事件。'; return; }
+          completed = true;
           finalText = evt.final_text;
-        } else if (evt.type === 'error' && typeof evt.message === 'string') {
-          bridgeError = evt.message;
+        } else if (evt.type === 'error') {
+          bridgeError = typeof evt.message === 'string' && evt.message || '未收到完整结果，SDK 报告错误。';
         }
       } catch {
-        finalText += `${trimmed}\n`;
+        // Ignore non-protocol status lines. Only a done event can deliver a result.
       }
     });
 
-    child.stderr.on('data', (d) => {
-      stderrBuf += d.toString();
-    });
+    child.stderr.resume();
 
     child.stdin.on('error', error => {
       if ((error as NodeJS.ErrnoException).code !== 'EPIPE') reject(error);
@@ -97,8 +97,8 @@ export async function runAntigravityBridgeDriver(
 
     child.on('close', (code) => {
       ctx.signal?.removeEventListener('abort', onAbort);
-      if (bridgeError || (code !== 0 && (ctx.connectivityTest || !finalText.trim()))) {
-        reject(new Error(bridgeError || `Antigravity Bridge 退出码 ${code}: ${stderrBuf.slice(-1500)}`));
+      if (bridgeError || code !== 0 || !completed || !finalText.trim()) {
+        reject(new Error(bridgeError || `未收到完整结果，Antigravity SDK 退出码 ${code}，请检查完成事件。`));
         return;
       }
       usage.estimate(ctx.systemPrompt + '\n' + ctx.userPrompt, finalText);
@@ -149,7 +149,7 @@ async function runCustomTemplateCli(ctx: DriverInvokeContext): Promise<DriverInv
     child.stdin.write(combined, 'utf-8');
     child.stdin.end();
     child.on('close', (code) => {
-      if (code !== 0 && !out.trim()) {
+      if (code !== 0) {
         reject(new Error(`Custom CLI failed (exit ${code}): ${err}`));
         return;
       }

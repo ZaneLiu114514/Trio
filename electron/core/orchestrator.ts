@@ -2899,6 +2899,22 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   ): Promise<boolean> {
     let run = this.mustGetRun(runId);
     let sop = this.requireAuthorizedSop(run);
+    // Recheck between steps and provider retries. The user may change the
+    // playbook while the current turn is in flight.
+    const invokeAuthorized = async (options: RoleTurnOptions) => {
+      signal.throwIfAborted();
+      this.requireAuthorizedSop(run);
+      const result = await this.invokeRunAgent(runId, {
+        ...options,
+        onBeforeInvoke: slot => {
+          this.requireAuthorizedSop(run);
+          budgetHook(slot);
+        },
+      });
+      signal.throwIfAborted();
+      this.requireAuthorizedSop(run);
+      return result;
+    };
 
     // Track SOP usage count
     sop = this.db.upsertSopPlaybook({
@@ -2952,7 +2968,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
       let lastErr: Error | null = null;
       try {
-        const res = await this.invokeRunAgent(runId, {
+        const res = await invokeAuthorized({
           db: this.db,
           agyBridgeScriptPath: this.agyBridgeScriptPath,
           slotId: 'auto_chore',
@@ -2967,7 +2983,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           attachments: run.attachments,
           extraEnv: secretEnv,
           enableAutoFailover: run.switches.enableAutoFailover !== false,
-          onBeforeInvoke: budgetHook,
           onFailover: (fromDesc, toDesc, errMsg) =>
             failoverHook('auto_chore', fromDesc, toDesc, errMsg),
           signal,
@@ -2984,6 +2999,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
       if (lastErr) {
         hadEscalation = true;
+        sop = this.requireAuthorizedSop(run);
         sop = this.db.upsertSopPlaybook({
           ...sop,
           stats: {
@@ -3007,7 +3023,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         this.broadcastRun(run);
 
         const plannerSpec = this.db.resolveModelSpec(run.roleBindings.planner.modelSpecId);
-        const diagRes = await this.invokeRunAgent(runId, {
+        const diagRes = await invokeAuthorized({
           db: this.db,
           agyBridgeScriptPath: this.agyBridgeScriptPath,
           slotId: 'planner',
@@ -3020,7 +3036,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           allowShellCommands: false,
           extraEnv: secretEnv,
           enableAutoFailover: run.switches.enableAutoFailover !== false,
-          onBeforeInvoke: budgetHook,
           onFailover: (fromDesc, toDesc, errMsg) =>
             failoverHook('planner', fromDesc, toDesc, errMsg),
           signal,
@@ -3039,7 +3054,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         run.statusMessage = `${neonSpec.displayName} 正在按 Carbon 诊断方案修复并恢复执行...`;
         this.broadcastRun(run);
 
-        const recoverRes = await this.invokeRunAgent(runId, {
+        const recoverRes = await invokeAuthorized({
           db: this.db,
           agyBridgeScriptPath: this.agyBridgeScriptPath,
           slotId: 'executor_lead',
@@ -3052,7 +3067,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           allowShellCommands: true,
           extraEnv: secretEnv,
           enableAutoFailover: run.switches.enableAutoFailover !== false,
-          onBeforeInvoke: budgetHook,
           onFailover: (fromDesc, toDesc, errMsg) =>
             failoverHook('executor_lead', fromDesc, toDesc, errMsg),
           signal,
@@ -3110,7 +3124,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
               ? `MISSING_ARTIFACT: 以下前置产物文件缺失或为空: ${missingArtifacts.join(', ')}`
               : `ALL_ARTIFACTS_OK: ${verifiedArtifacts.join(', ')}`;
 
-        const preAuditRes = await this.invokeRunAgent(runId, {
+        const preAuditRes = await invokeAuthorized({
           db: this.db,
           agyBridgeScriptPath: this.agyBridgeScriptPath,
           slotId: 'auditor_algo_core',
@@ -3126,7 +3140,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           allowShellCommands: false,
           ephemeralCleanRoom: true,
           enableAutoFailover: run.switches.enableAutoFailover !== false,
-          onBeforeInvoke: budgetHook,
           onFailover: (fromDesc, toDesc, errMsg) =>
             failoverHook('auditor_algo_core', fromDesc, toDesc, errMsg),
           signal,
@@ -3180,7 +3193,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.statusMessage = `⚡ ${choreSpec.displayName} 正在执行已放行的高危/不可逆收尾步骤...`;
       this.broadcastRun(run);
 
-      const destructiveRes = await this.invokeRunAgent(runId, {
+      const destructiveRes = await invokeAuthorized({
         db: this.db,
         agyBridgeScriptPath: this.agyBridgeScriptPath,
         slotId: 'auto_chore',
@@ -3196,7 +3209,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         allowShellCommands: true,
         extraEnv: secretEnv,
         enableAutoFailover: run.switches.enableAutoFailover !== false,
-        onBeforeInvoke: budgetHook,
         onFailover: (fromDesc, toDesc, errMsg) =>
           failoverHook('auto_chore', fromDesc, toDesc, errMsg),
         signal,
@@ -3234,7 +3246,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     signal.throwIfAborted();
     const [carbonPost, astraPost] = await Promise.allSettled([
-      this.invokeRunAgent(runId, {
+      invokeAuthorized({
         db: this.db,
         agyBridgeScriptPath: this.agyBridgeScriptPath,
         slotId: 'reviewer_arch',
@@ -3247,12 +3259,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         allowShellCommands: false,
         ephemeralCleanRoom: true,
         enableAutoFailover: run.switches.enableAutoFailover !== false,
-        onBeforeInvoke: budgetHook,
         onFailover: (fromDesc, toDesc, errMsg) =>
           failoverHook('reviewer_arch', fromDesc, toDesc, errMsg),
         signal,
       }),
-      this.invokeRunAgent(runId, {
+      invokeAuthorized({
         db: this.db,
         agyBridgeScriptPath: this.agyBridgeScriptPath,
         slotId: 'auditor_algo_core',
@@ -3266,7 +3277,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         allowShellCommands: false,
         ephemeralCleanRoom: true,
         enableAutoFailover: run.switches.enableAutoFailover !== false,
-        onBeforeInvoke: budgetHook,
         onFailover: (fromDesc, toDesc, errMsg) =>
           failoverHook('auditor_algo_core', fromDesc, toDesc, errMsg),
         signal,
@@ -3314,7 +3324,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       this.emit('attention_needed', { runId, title: 'SOP 终审未通过', body: run.statusMessage });
       return false;
     }
-    const latestSop = this.db.getSopPlaybook(sop.id) || sop;
+    const latestSop = this.requireAuthorizedSop(run);
     this.db.upsertSopPlaybook({
       ...latestSop,
       stats: {
@@ -3347,6 +3357,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       signal.throwIfAborted();
       if (this.getRunQueue(runId).length && await this.dequeueNextQueuedMessageIntoRound(runId, signal)) return true;
       if (!isOpsWorkspace && hasNonOpsRepoChanges) {
+        this.requireAuthorizedSop(run);
         this.broadcastRun(run);
         if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return false;
         signal.throwIfAborted();

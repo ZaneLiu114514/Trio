@@ -2326,3 +2326,40 @@ test('已暂停的 SOP 被删除、撤权或更新后禁止继续，不合成替
     assert.deepEqual(db.listSopPlaybooks(), before);
   }
 });
+
+test('定时 SOP 运行中删除或撤权后停止派发，不回写旧剧本和授权', async context => {
+  const { app, root, db, wait } = setup(context);
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const { SopDiagnosisRequested } = await import('../electron/core/deliveryFailure.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  for (const mode of ['delete', 'revoke', 'diagnosis']) {
+    const now = new Date('2026-12-22T02:00:00Z');
+    const sop = db.upsertSopPlaybook({
+      ...parseSkillMarkdownToSop('---\nname: scheduled-' + mode + '\n---\n## 标准步骤\n1. 核对: 标记内容'),
+      authorizedForDeepseek: true,
+      schedule: { enabled: true, intervalMinutes: 1, defaultInstruction: '执行示例', targetRepoPath: path.join(root, mode) },
+    });
+    const calls: string[] = [];
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string }) => {
+      calls.push(opts.purposeTag);
+      if (calls.length === 1) {
+        if (mode === 'delete') db.deleteSopPlaybook(sop.id);
+        else db.upsertSopPlaybook({ ...db.getSopPlaybook(sop.id)!, authorizedForDeepseek: false });
+        if (mode === 'diagnosis') throw new SopDiagnosisRequested('test');
+      }
+      return { finalText: '{"approved":true,"passed":true,"executiveSummary":"ok"}' };
+    });
+    const [id] = await scheduler.tickNow(now);
+    assert.ok(id);
+    const stopped = await wait(id, 'failed');
+    assert.match(stopped.statusMessage, /SOP.*撤销|SOP.*删除/);
+    assert.deepEqual(calls, ['sop_execute_non_destructive']);
+    const latest = db.getSopPlaybook(sop.id);
+    if (mode === 'delete') assert.equal(latest, null);
+    else assert.equal(latest?.authorizedForDeepseek, false);
+    assert.deepEqual(await scheduler.tickNow(new Date(now.getTime() + 61_000)), []);
+    agent.mock.restore();
+  }
+});

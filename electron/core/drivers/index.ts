@@ -174,8 +174,6 @@ async function dispatchSingleBinding(
     return runApiHarnessDriver({ ...baseCtx, localTools: spec.localTools }, spec.preferredApiProtocol, spec.vendor);
   }
   const invoke = (ctx: DriverInvokeContext) => {
-    ctx.signal?.throwIfAborted();
-    ctx.beforeRequest?.();
     return dispatchCli(spec, ctx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
   };
   if (spec.preferredCliDriver === 'codex_cli' && !permitsTerminal(baseCtx)) {
@@ -189,8 +187,10 @@ async function dispatchSingleBinding(
 }
 
 export async function dispatchCli(spec: ModelSpec, baseCtx: DriverInvokeContext, bridgePath: string, overridden = false) {
+  baseCtx.signal?.throwIfAborted();
   if (baseCtx.attachments?.length && spec.preferredCliDriver !== 'codex_cli')
     throw new Error('此通道无法传递图片附件，请切换到支持图片的通道。');
+  baseCtx.beforeRequest?.();
   if (spec.preferredCliDriver === 'codex_cli') {
     // Let the CLI use its own login. API keys entered for a fallback must stay on that API.
     return runCodexCliDriver({ ...baseCtx, credentials: { ...baseCtx.credentials, openaiApiKey: '' } });

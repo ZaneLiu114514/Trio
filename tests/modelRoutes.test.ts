@@ -99,6 +99,24 @@ test('Codex 关闭终端后仍可通过 Trio 读取当前项目，不向只读�
   assert.equal(spent, 2);
 });
 
+test('带图时本地跳过不兼容的 CLI，最后一次预算仍可用于 API', async context => {
+  const { opts, save, api, calls, log } = await fixture(context);
+  const dataUrl = ['data','image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='].join(':');
+  opts.attachments = [{ id: 'dot', name: 'dot.png', mimeType: 'image/png', dataUrl }];
+  let used = 0;
+  opts.onBeforeInvoke = () => { if (used >= 1) throw Error('budget'); used++; };
+  save({ kind: 'cli' });
+  await assert.rejects(invokeRoleAgent(opts), /图片附件/);
+  assert.equal(used, 0);
+  save({ kind: 'cli' }, api('image'));
+  const result = await invokeRoleAgent(opts);
+  assert.equal(result.requestCount, 1);
+  assert.equal(used, 1);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.messages[1].content[1].image_url.url, dataUrl);
+  assert.equal(existsSync(log), false);
+});
+
 test('Neon classification and execution share CLI → 429 → native API with separate credentials', async context => {
   const { calls, opts, classify, log, dbFile, config, db } = await fixture(context);
   const reopened = new HubDatabase(dbFile);

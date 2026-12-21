@@ -3683,3 +3683,64 @@ test('包管理器允许选项独立取值时仍核对原验收入口', async co
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), fix ? run.mergedCommitSha : base);
   }
 });
+
+test('引号内的敏感配置不进入分类、执行请求或 SQLite，命令中的明文也会被拦截', async context => {
+  const { createServer } = await import('node:http');
+  const { db, root, app } = setup(context);
+  const bodies: string[] = [];
+  const server = createServer(async (req,res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    bodies.push(body);
+    const content = bodies.length === 1 ? JSON.stringify({id:'quick_edit', risk:'low',confidence:0.99}) : 'done';
+    res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',content}}]}));
+  });
+  await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const config = db.getConfig();
+  const route = {kind:'api' as const, protocol:'openai_compatible' as const,
+    baseUrl:'http://127.0.0.1:' + address.port + '/v1', apiKey:'fixture-only'};
+  db.saveConfig({ modelRoutes:Object.fromEntries(db.getAllModels().map(model => [model.id, [route]])), routingModelId:'neon',
+    defaultSwitches:{...config.defaultSwitches, requirePlanApproval:false} });
+  const values = ['fiction a','fiction-b','fiction-c','fiction-d','fiction-e'];
+  const instruction = '修改按钮文案 password="' + values[0] + '" token=' + values[1] + ' {"api_key":"' + values[2] + '"}';
+  const params = { instruction, repoPath:path.join(root,'fixture'), topology:'scheme_a' as const,
+    roleBindings:createDefaultRoleBindings(), autoRoute:{fileCount:1}, switches:{
+      ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval:false, autoMergeOnPass:false } };
+  const {id} = await app.createAndStartRun({ ...params,
+    acceptance:{criteria:'私有条件 密码：“'+values[3]+'”', command:'', privateCriteria:true} });
+  await app['pipelineStops'].get(id);
+  const run = db.getRun(id)!;
+  assert.equal(run.routingDecision?.source, 'model');
+  assert.equal(bodies.length, 2);
+  assert.equal(run.maskedSecretsCount,4);
+  for (const body of bodies) {
+    assert.match(body,/HUB_SECRET_/);
+    assert.doesNotMatch(body,/fiction|私有条件/);
+  }
+  assert.doesNotMatch(JSON.stringify(run),/fiction/);
+  await assert.rejects(app.createAndStartRun({ ...params, acceptance:{
+    criteria:'',command:'echo password="' + values[4] + '"'} }),/明文凭据/);
+  assert.equal(bodies.length, 2);
+});
+
+test('多种引号、空格和重复凭据保留引用并在追问中脱敏', async context => {
+  const { SecretVault } = await import('../electron/core/sopEngine.ts');
+  const vault = new SecretVault();
+  const data = ['fixture one, two', 'fixture;three', 'fixture"four', 'fixture-five', 'fixture-six'];
+  const source = ['password = "' + data[0] + '"', "密钥：‘" + data[1] + "’", JSON.stringify({ apiKey:data[2] }),
+    "access_token='" + data[3] + "'", 'Authorization: Bearer ' + data[4], '密码：“' + data[0] + '”'].join(' ');
+  const result = vault.extractAndMask('run', source);
+  assert.equal(result.secretCount, data.length);
+  assert.deepEqual(Object.values(vault.getEnvForRun('run')), data);
+  assert.doesNotMatch(result.maskedText, /fixture/);
+  assert.equal(vault.extractAndMask('run', result.maskedText).maskedText, result.maskedText);
+  assert.equal(vault.scrubText('run', data.join(' ')), result.envKeys.map(key => '$' + key).join(' '));
+  const { app, run, wait } = await quickTask(context);
+  await app.submitFollowUp(run.id, { prompt:'更新说明 ' + source });
+  const follow = await wait(run.id, 'ready_to_merge');
+  assert.equal(follow.maskedSecretsCount, data.length);
+  assert.doesNotMatch(follow.followUps!.at(-1)!.prompt, /fixture/);
+});

@@ -178,8 +178,8 @@ export class SecretVault {
     }
 
     const registerSecret = (rawVal: string): string => {
-      const cleaned = rawVal.trim();
-      if (!cleaned || cleaned.startsWith('$HUB_SECRET_')) {
+      const cleaned = rawVal;
+      if (!cleaned || /^\$HUB_SECRET_\d+$/.test(cleaned)) {
         return rawVal;
       }
       const existing = valueToKey.get(cleaned);
@@ -193,30 +193,35 @@ export class SecretVault {
       return `$${envKey}`;
     };
 
-    let masked = text;
-
-    // 1. Chinese password / secret / token phrases
-    masked = masked.replace(
-      /(密码\s*[:：=是为]?\s*|密钥\s*[:：=是为]?\s*)([^\s,，;；"'`()（）]+)/g,
-      (_full, prefix: string, val: string) => `${prefix}${registerSecret(val)}`,
-    );
-
-    // 2. password / passwd / token / api_key / secret
-    masked = masked.replace(
-      /(\b(?:password|passwd|token|api[_-]?key|secret)\s*[:=\s]\s*)([^\s,，;；"'`()（）]+)/gi,
-      (_full, prefix: string, val: string) => `${prefix}${registerSecret(val)}`,
-    );
-
-    // 3. pass[:=\s]+<value> (skipping normal English prose words)
-    masked = masked.replace(
-      /(\bpass\s*[:=\s]\s*)([^\s,，;；"'`()（）]+)/gi,
-      (full, prefix: string, val: string) => {
-        if (PASS_STOPWORDS.has(val.toLowerCase())) {
-          return full;
+    // Parse the key and the complete value together. A value can contain
+    // spaces, separators, escaped quotes or labels of its own.
+    const label = /(?:\b(?:[a-z0-9]+[_-])*(?:password|passwd|token|api[_-]?key|secret|pass)\b["'`”’]?(?:[ \t]*[:=：][ \t]*|[ \t]+)|(?:密码|密钥)["'`”’]?[ \t]*[:：=是为]?[ \t]*|\bBearer[ \t]+)/gi;
+    const quotes: Record<string, string> = { '"':'"', "'":"'", '`':'`', '“':'”', '‘':'’' };
+    let masked = '';
+    let cursor = 0;
+    for (let match; (match = label.exec(text)) !== null;) {
+      const prefix = match[0];
+      const start = label.lastIndex;
+      const closing = quotes[text[start]];
+      let end = start;
+      if (closing) {
+        end++;
+        while (end < text.length && text[end] !== closing && !/[\n\r]/.test(text[end])) {
+          if (text[end] === '\\' && end + 1 < text.length) end++;
+          end++;
         }
-        return `${prefix}${registerSecret(val)}`;
-      },
-    );
+      } else {
+        while (end < text.length && !/[\s,，;；"'`“”‘’()（）}\]]/.test(text[end])) end++;
+      }
+      const valueStart = start + (closing ? 1 : 0);
+      const value = text.slice(valueStart, end);
+      label.lastIndex = end + (closing && text[end] === closing ? 1 : 0);
+      if (!value || (/^pass\b/i.test(prefix) && !closing && PASS_STOPWORDS.has(value.toLowerCase()))) continue;
+      const raw = closing ? value.replaceAll('\\' + closing, closing) : value;
+      masked += text.slice(cursor, valueStart) + registerSecret(raw);
+      cursor = end;
+    }
+    masked += text.slice(cursor);
 
     if (runMap.size > 0) {
       this.secretsByRun.set(runId, runMap);

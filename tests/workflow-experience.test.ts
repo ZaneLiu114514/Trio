@@ -2695,3 +2695,46 @@ test('轻改及追问保存各轮实际提交差异，全量与单轮可区分',
   assert.ok(!legacy.buttons.has('round2.txt'));
   assert.ok(legacy.buttons.has('全量'));
 });
+
+test('并行后置校验交付已验证的新增文件，隔离忽略产物并遵守写入范围', async context => {
+  const { app, root, db } = setup(context);
+  const { runShellVerification } = await import('../electron/core/gitWorktree.ts');
+  for (const mode of ['normal', 'ignored', 'restricted']) {
+    const repoPath = path.join(root, mode);
+    fs.mkdirSync(repoPath);
+    if (mode === 'ignored') fs.writeFileSync(path.join(repoPath, '.gitignore'), 'generated.js\n');
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const first = graph.nodes.find(n => n.id === 'coder')!;
+    first.config.userPromptTemplate = 'GENERATE';
+    first.config.postVerifyCommands = ['node generate.js'];
+    if (mode === 'restricted') first.config.allowedWritePrefixes = ['generate.js'];
+    graph.nodes.push(makeWorkflowNode('coder', 'app', 0, 0, '应用', {
+      userPromptTemplate: 'CONSUME', postVerifyCommands: ['node app.js'] }));
+    graph.edges.push({ ...graph.edges.find(e => e.target === 'coder')!, id: 'app-input', target: 'app' },
+      { ...graph.edges.find(e => e.target === 'delivery')!, id: 'app-output', source: 'app' });
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+    const mock = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string; userPrompt: string }) => {
+      if (opts.userPrompt.includes('GENERATE')) fs.writeFileSync(path.join(opts.cwd, 'generate.js'),
+        "require('fs').writeFileSync('generated.js', 'exports.version = 123')");
+      else fs.writeFileSync(path.join(opts.cwd, 'app.js'), "console.log(require('./generated.js').version)");
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '更新程序', topology: 'scheme_a', workflowGraph: graph,
+      roleBindings: createDefaultRoleBindings('dry_run_sim'), acceptance: { criteria: '', compareBaseline: false, command: 'node --check app.js' },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    mock.mock.restore();
+    const done = db.getRun(id)!;
+    if (mode === 'normal') {
+      assert.equal(done.status, 'completed_merged');
+      const check = await runShellVerification(['node app.js'], repoPath);
+      assert.equal(check.passed, true);
+      assert.match(check.combinedOutput, /123/);
+      assert.ok(done.finalChangedFiles!.includes('generated.js'));
+    } else {
+      assert.equal(done.status, 'failed');
+      assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), done.baselineSha);
+      assert.equal(await runGit(['rev-parse', 'HEAD'], done.worktreePath), done.baselineSha);
+    }
+  }
+});

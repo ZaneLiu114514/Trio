@@ -1162,8 +1162,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const base = runtime.intermediateSha ?? activeRound().baseCommitSha;
     await requireVersion(base);
     const children: Array<{ branchName: string; worktreePath: string }> = [];
-    const create = async (label: string) => {
-      const child = await svc.git.createChildWorktree(run.repoPath, run.id, label + '-' + crypto.randomUUID().slice(0, 8), base);
+    const create = async (label: string, sha = base) => {
+      const child = await svc.git.createChildWorktree(run.repoPath, run.id, label + '-' + crypto.randomUUID().slice(0, 8), sha);
       children.push(child);
       return child;
     };
@@ -1197,10 +1197,18 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         integratedSha = await runGit(['rev-parse', 'HEAD'], staging.worktreePath);
         for (const { node, output } of outputs) {
           if (!node.config.postVerifyCommands?.length) continue;
-          await postVerify(node, output, staging.worktreePath);
-          if (await runGit(['status', '--porcelain', '--untracked-files=no'], staging.worktreePath) ||
-              await runGit(['rev-parse', 'HEAD'], staging.worktreePath) !== integratedSha)
+          // Only committed output may be visible to a sibling. Ignored artifacts stay local to this check.
+          const check = await create('post', integratedSha);
+          const cwd = check.worktreePath;
+          await postVerify(node, output, cwd);
+          const changes = await runGit(['status', '--porcelain', '--untracked-files=all', '-z'], cwd);
+          if (changes.split('\0').some(entry => entry && !entry.startsWith('?? ')) ||
+              await runGit(['rev-parse', 'HEAD'], cwd) !== integratedSha)
             throw new Error(node.title + ' 后置校验改变了受跟踪文件，结果无效。');
+          if (changes) {
+            await checkScope(cwd, integratedSha, writePolicy(node, true));
+            integratedSha = await svc.git.commitAll(cwd, 'chore: record parallel verification outputs');
+          }
         }
       }
       await svc.git.applyWorkflowOutput(run.repoPath, run.worktreePath, run.integrationBranch, base, integratedSha, svc.signal);

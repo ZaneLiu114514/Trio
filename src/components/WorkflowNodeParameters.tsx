@@ -112,8 +112,10 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
       {['coder', 'advisor', 'tool_agent', 'commander'].includes(kind) && <>
         {([['writable', '允许写入', kind !== 'advisor'], ['allowShellCommands', '允许模型执行终端命令', ['coder', 'commander'].includes(kind)],
           ['isolatedWorktree', '隔离 Git 工作树', false]] as const).map(([key, name, fallback]) =>
-          <label className="wf-check" key={key}><input type="checkbox" checked={c[key] ?? fallback}
-            onChange={(e) => change({ [key]: e.target.checked })} />{name}</label>)}
+          key === 'isolatedWorktree' && kind === 'coder'
+            ? <label className="wf-check" key={key}><input type="checkbox" disabled checked />隔离 Git 工作树（编码时始终启用）</label>
+            : <label className="wf-check" key={key}><input type="checkbox" checked={c[key] ?? fallback}
+              onChange={(e) => change({ [key]: e.target.checked })} />{name}</label>)}
         {(['allowedWritePrefixes', 'blockedWritePrefixes'] as const).map((key) => <label key={key} className="wf-stacked">
           {key === 'allowedWritePrefixes' ? '允许写入路径' : '禁止写入路径'}<textarea rows={2} placeholder="每行一个仓库相对路径"
             value={c[key]?.join('\n') ?? ''} onChange={(e) => change({ [key]: e.target.value.split('\n') })} /></label>)}

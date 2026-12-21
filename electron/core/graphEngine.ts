@@ -1590,6 +1590,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       }
       const sha = runtime.intermediateSha ?? record.baseCommitSha;
       await requireVersion(sha);
+      // Gate snapshots may be absent or describe an earlier revision of this round.
+      const snapshot = await svc.git.readDiff(run.worktreePath, record.baseCommitSha, sha);
+      record.changedFiles = snapshot.changedFiles;
+      record.diffPreview = snapshot.diffPatch;
       const nextRound = run.rounds[run.currentRoundIndex + 1];
       if (nextRound) nextRound.baseCommitSha = sha;
       record.status = 'passed';

@@ -250,7 +250,8 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
   const reviewReports = activeReview ? activeReviewReports(activeReview) : [];
 
-  const showFull = diffMode === 'full' || (!activeReview && activeRound?.diffPreview == null);
+  const showFull = diffMode === 'full' || !activeRound;
+  const missingRoundDiff = !showFull && !activeReview && activeRound?.diffPreview == null;
   const showRoundPreview = selectedAttemptIdx < 0 && activeRound?.diffPreview != null;
   const displayedDiff = showFull
     ? run?.finalDiffPatch ?? ''
@@ -327,6 +328,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 type="button"
                 onClick={() => {
                   setSelectedRoundIdx(idx);
+                  if (activeTab === 'diff') setDiffMode('round');
                   setSelectedAttemptIdx(-1);
                   setSelectedFile(null);
                 }}
@@ -449,7 +451,9 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             )}
 
             <div className="flex-1 overflow-auto bg-[#0a0a0c]">
-              <UnifiedDiffViewer patch={displayedDiff} filterFile={activeFile} />
+              {missingRoundDiff
+                ? <p className="p-4 text-xs text-zinc-400">本轮暂无差异记录。{run?.finalDiffPatch != null && '请切换到「全量」查看交付变更。'}</p>
+                : <UnifiedDiffViewer patch={displayedDiff} filterFile={activeFile} />}
             </div>
 
             {activeReview?.verificationOutput && (

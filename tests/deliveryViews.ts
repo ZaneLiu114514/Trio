@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { TaskRun } from '../electron/core/types.ts';
 
 // Bundle the renderer in memory with a JSX factory that records actual button callbacks.
-export async function renderDeliveryViews(run: TaskRun) {
+export async function renderDeliveryViews(run: TaskRun, activeTab: 'audit' | 'diff' = 'audit') {
   const require = createRequire(import.meta.url);
   const bundle = await build({
     stdin: {
@@ -32,7 +32,7 @@ export async function renderDeliveryViews(run: TaskRun) {
     const mod = { exports: {} as Record<string, React.ComponentType<Record<string, unknown>>> };
     load(mod, mod.exports, require, captureElement, Fragment);
     const html = renderToStaticMarkup(createElement(mod.exports[name], { run, events: [], workflowName: 'Test',
-      activeTab: 'audit', repoPath: run.repoPath, graph: run.workflowGraph, maxAgentCallsPerRun: 8 }));
+      activeTab, repoPath: run.repoPath, graph: run.workflowGraph, maxAgentCallsPerRun: 8 }));
     return { html, buttons };
   });
 }

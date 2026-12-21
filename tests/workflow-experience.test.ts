@@ -2659,3 +2659,39 @@ test('导出按门禁列出每位同角色审计员，放行后保留拒绝且�
   db.upsertRun(ready);
   assert.match((await app.exportPrBundle(id)).prMarkdown, /Carbon: PASS \(0 findings\)/);
 });
+
+test('轻改及追问保存各轮实际提交差异，全量与单轮可区分', async context => {
+  const { app, root, wait, gitMgr } = setup(context);
+  let calls = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    calls++;
+    fs.writeFileSync(path.join(opts.cwd, 'round' + calls + '.txt'), 'BODY_' + calls);
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'rounds'), instruction: '先改一个文件',
+    topology: 'scheme_a', workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  await wait(id, 'ready_to_merge');
+  await app.submitFollowUp(id, { prompt: '再改另一个文件' });
+  const ready = await wait(id, 'ready_to_merge');
+  assert.equal(ready.rounds.length, 2);
+  assert.deepEqual(ready.finalChangedFiles, ['round1.txt', 'round2.txt']);
+  for (const round of ready.rounds) {
+    const expected = await gitMgr.readDiff(ready.worktreePath, round.baseCommitSha, round.latestCommitSha);
+    assert.deepEqual(round.changedFiles, ['round' + round.roundIndex + '.txt']);
+    assert.equal(round.diffPreview, expected.diffPatch);
+    const [, view] = await renderDeliveryViews({ ...ready, rounds: [round] }, 'diff');
+    assert.ok(view.buttons.has('round' + round.roundIndex + '.txt'));
+    assert.ok(view.html.includes('BODY_' + round.roundIndex));
+    assert.ok(!view.html.includes('BODY_' + (3 - round.roundIndex)));
+  }
+  const old = structuredClone(ready);
+  old.rounds[0].diffPreview = undefined;
+  old.rounds[0].changedFiles = undefined;
+  const [, legacy] = await renderDeliveryViews(old, 'diff');
+  assert.match(legacy.html, /本轮暂无差异记录/);
+  assert.ok(!legacy.html.includes('BODY_'));
+  assert.ok(!legacy.buttons.has('round2.txt'));
+  assert.ok(legacy.buttons.has('全量'));
+});

@@ -1490,11 +1490,13 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     }
   }
 
+  let freshBaselineSha: string | undefined;
   if (run.acceptance?.compareBaseline && run.acceptanceBaseline?.sha !== run.baselineSha) {
     run.status = 'planning';
     run.statusMessage = '先在原始提交上运行你的验收命令，记录修复前的结果…';
     svc.publish(run);
     run.acceptanceBaseline = await runAcceptanceCheck(run, svc.git, svc.signal, svc.scrub, run.baselineSha);
+    freshBaselineSha = run.baselineSha;
     svc.signal.throwIfAborted();
     svc.publish(run);
   }
@@ -1679,7 +1681,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         run.statusMessage = '正在执行你在启动前指定的验收命令…';
         svc.publish(run);
       }
-      run.deliveryEvidence = await collectDeliveryEvidence(run, svc.git, svc.signal, svc.scrub);
+      run.deliveryEvidence = await collectDeliveryEvidence(run, svc.git, svc.signal, svc.scrub, freshBaselineSha);
+      freshBaselineSha = undefined;
       svc.signal.throwIfAborted();
       if (run.deliveryEvidence.sha !== deliverySha || await runGit(['rev-parse', 'HEAD'], run.worktreePath) !== deliverySha
         || await runGit(['status', '--porcelain'], run.worktreePath)) {

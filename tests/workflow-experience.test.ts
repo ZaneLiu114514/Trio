@@ -2470,3 +2470,31 @@ test('已有 Node 测试的断言更改不能证明回归修复，业务名称�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), changeTest ? base : run.mergedCommitSha);
   }
 });
+
+test('重新验收须在新环境复测原版，旧的缺依赖失败不能触发自动合并', async context => {
+  const { app, root, wait } = setup(context);
+  const repoPath = path.join(root, 'baseline-retry');
+  const helper = path.join(root, 'helper.cjs');
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'checked', source: 'verify', target: 'delivery' });
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '校验',
+    { commands: ['git diff --check'], usePlanVerificationCommands: false }));
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '调整标题', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    acceptance: { criteria: '', command: 'node "' + helper + '"', compareBaseline: true },
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+  const before = await wait(id, 'waiting_human_arbitration');
+  assert.equal(before.acceptanceBaseline?.status, 'failed');
+  assert.equal(before.deliveryEvidence?.commandStatus, 'failed');
+  fs.writeFileSync(helper, "console.log('now present')");
+  await app.resolveHumanArbitration(id, 'retry_more_loops', '');
+  const after = await wait(id, 'waiting_human_arbitration');
+  assert.equal(after.deliveryEvidence?.baseline?.status, 'passed');
+  assert.equal(after.acceptanceBaseline?.status, 'passed');
+  assert.equal(after.deliveryEvidence?.commandStatus, 'blocked');
+  assert.match(after.deliveryEvidence!.output!, /未在原版复现/);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), before.baselineSha);
+});

@@ -29,7 +29,7 @@ export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, 
 }
 
 export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeManager, signal: AbortSignal,
-  scrub: (value: string) => string): Promise<DeliveryEvidence> {
+  scrub: (value: string) => string, freshBaselineSha?: string): Promise<DeliveryEvidence> {
   const cwd = run.worktreePath;
   const sha = await runGit(['rev-parse', 'HEAD'], cwd);
   const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
@@ -41,6 +41,12 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
     evidence.commandStatus = 'blocked';
     evidence.output = '原有测试或运行配置已修改，未执行预设命令。请核对差异或要求返工。';
   } else {
+    // An unchanged commit does not imply the same installed tools or environment.
+    // Pair a new delivery check with a baseline from this execution only.
+    if (run.acceptance.compareBaseline && freshBaselineSha !== run.baselineSha) {
+      run.acceptanceBaseline = await runAcceptanceCheck(run, git, signal, scrub, run.baselineSha);
+      evidence.baseline = run.acceptanceBaseline;
+    }
     const result = await runAcceptanceCheck(run, git, signal, scrub, sha);
     evidence.commandStatus = result.status === 'passed' ? 'passed' : 'failed';
     evidence.output = result.output;

@@ -3222,7 +3222,13 @@ async function testLiveMessageQueueAndSteer(): Promise<void> {
     const capture = (run: TaskRun) => { if (run.id === steerRun.id) statuses.push(run.status); };
     orchestrator.on('run_updated', capture);
     try {
-      const inFlight = await waitForRunStatus(orchestrator, db, steerRun.id, ['planning']);
+      // Planning starts before the asynchronous Git check and first model request finish.
+      await waitForRunStatus(orchestrator, db, steerRun.id, ['planning']);
+      const deadline = Date.now() + 10_000;
+      while (!db.listEvents(steerRun.id, 100).some(evt => evt.kind === 'thought' && evt.content.includes('(stage1_plan)'))
+        && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 15));
+      const inFlight = db.getRun(steerRun.id)!;
+      assert.equal(inFlight.status, 'planning');
       assert.equal(inFlight.callsBySlot?.planner, 1);
       assert.ok(db.listEvents(steerRun.id, 100).some((event) => event.kind === 'thought' && event.content.includes('(stage1_plan)')));
       const discarded = await orchestrator.sendRunMessage(steerRun.id, { prompt: '删除这条排队消息', mode: 'queue' });

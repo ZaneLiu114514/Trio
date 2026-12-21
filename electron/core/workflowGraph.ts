@@ -207,6 +207,8 @@ export interface WorkflowShareMeta {
 const MAX_NODES = 256;
 const MAX_EDGES = 2048;
 export const MAX_WORKFLOW_SHARE_SIZE = 4 * 1024 * 1024;
+export const MAX_VERIFICATION_COMMANDS = 64;
+export const MAX_VERIFICATION_LENGTH = 4096;
 const ID = /^(?!__proto__$|constructor$|prototype$)[\w.-]{1,96}$/;
 const MODEL_ID = /^[\w][\w./:@+ -]{0,159}$/;
 const CHANNELS = new Set(['model', 'cli_sdk', 'api_harness', 'dry_run_sim']);
@@ -309,7 +311,23 @@ export function normalizeWorkflowNode(value: unknown): WorkflowNode {
     if (source[key] !== undefined && typeof source[key] !== 'boolean') throw new Error('节点权限开关须为布尔值。');
     if (typeof source[key] === 'boolean') config[key] = source[key];
   }
-  for (const key of ['allowedWritePrefixes', 'blockedWritePrefixes', 'postVerifyCommands']) {
+  for (const key of ['commands', 'postVerifyCommands'] as const) {
+    const commands = source[key];
+    if (commands === undefined) continue;
+    const label = key === 'commands' ? '校验命令' : '后置校验命令';
+    if (!Array.isArray(commands) || commands.length > MAX_VERIFICATION_COMMANDS) {
+      throw new Error(`「${node.title}」的${label}须为数组，每组最多 ${MAX_VERIFICATION_COMMANDS} 行。`);
+    }
+    const checked: string[] = [];
+    for (const [index, command] of commands.entries()) {
+      if (typeof command !== 'string' || command.includes('\0') || command.length > MAX_VERIFICATION_LENGTH) {
+        throw new Error(`「${node.title}」的${label}第 ${index + 1} 行须为有效文本，最多 ${MAX_VERIFICATION_LENGTH} 个字符。`);
+      }
+      if (command.trim()) checked.push(command.trim());
+    }
+    if (key === 'postVerifyCommands' || kind === 'shell_verify') config[key] = checked;
+  }
+  for (const key of ['allowedWritePrefixes', 'blockedWritePrefixes']) {
     if (source[key] !== undefined && !Array.isArray(source[key])) throw new Error('路径范围与校验命令须为数组。');
     if (Array.isArray(source[key])) config[key] = [];
   }
@@ -320,7 +338,7 @@ export function normalizeWorkflowNode(value: unknown): WorkflowNode {
     if (LOOP_FIELDS.has(key) && typeof value === 'number' && Number.isFinite(value)) {
       config[key] = Math.max(1, Math.min(12, Math.floor(value)));
     }
-    if (key !== 'customInputs' && Array.isArray(config[key]) && Array.isArray(value)) {
+    if (key.endsWith('WritePrefixes') && Array.isArray(config[key]) && Array.isArray(value)) {
       const entries = value.slice(0, 64).flatMap((item) => {
         const str = safeString(item, 4096)?.trim();
         return str && (!key.endsWith('WritePrefixes') || safePrefix(str)) ? [str] : [];

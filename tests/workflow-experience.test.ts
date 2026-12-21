@@ -2218,3 +2218,39 @@ test('变基冲突按执行节点的本地模型和可写范围分派，禁止�
   assert.throws(() => workflowConflictTurns(run, ['frontend/locked/page.ts']), /可写范围/);
   assert.throws(() => workflowConflictTurns(run, ['root.txt']), /可写范围/);
 });
+
+test('校验与后置命令超限必须拒绝保存、分享、导入和启动，不能截断后执行', async context => {
+  const { app, db, root } = setup(context);
+  const { exportShareableWorkflow, importShareableWorkflow, normalizeWorkflowGraph } =
+    await import('../electron/core/workflowGraph.ts');
+  const last = 'exit 9';
+  const limit = 'a'.repeat(4096 - last.length) + last;
+  for (const key of ['commands', 'postVerifyCommands'] as const) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const check = makeWorkflowNode('shell_verify', 'verify');
+    graph.nodes.push(check);
+    const edge = graph.edges.find(e => e.target === 'delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({ ...edge, id: 'checked', source: 'verify', target: 'delivery' });
+    const valid = [...Array(63).fill('git rev-parse HEAD'), limit];
+    check.config[key] = valid;
+    const saved = db.saveConfig({ activeWorkflowGraph: graph }).activeWorkflowGraph;
+    assert.deepEqual(saved!.nodes.find(n => n.id === 'verify')!.config[key], valid);
+    const bundle = exportShareableWorkflow(graph);
+    for (const input of [bundle.json, bundle.shareCode])
+      assert.deepEqual(importShareableWorkflow(input).graph.nodes.find(n => n.id === 'verify')!.config[key], valid);
+    for (const invalid of [[...valid, last], ['x' + limit], ['echo ok\0exit 9'], [null], 'exit 9']) {
+      check.config[key] = invalid as string[];
+      assert.throws(() => normalizeWorkflowGraph(graph), /校验命令/);
+      assert.throws(() => db.saveConfig({ activeWorkflowGraph: graph }), /校验命令/);
+      assert.throws(() => exportShareableWorkflow(graph), /校验命令/);
+      assert.throws(() => importShareableWorkflow(JSON.stringify({ format: 'trio.workflow.v1', graph })), /校验命令/);
+      const repoPath = path.join(root, 'invalid-' + key);
+      await assert.rejects(app.createAndStartRun({ repoPath, instruction: '更新标题', topology: 'scheme_a',
+        workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES }),
+        /校验命令/);
+      assert.equal(fs.existsSync(repoPath), false);
+    }
+    assert.deepEqual(db.getConfig().activeWorkflowGraph!.nodes.find(n => n.id === 'verify')!.config[key], valid);
+  }
+});

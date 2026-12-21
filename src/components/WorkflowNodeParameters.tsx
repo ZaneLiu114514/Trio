@@ -1,5 +1,6 @@
 import { THINKING_LEVEL_PRESETS } from '../../electron/core/types.ts';
-import { CUSTOM_INPUTS, CUSTOM_INPUT_SOCKETS, EXECUTION_ROLES, WORKFLOW_NODES, WORKFLOW_PORTS, executionKind, getNodeSockets,
+import { CUSTOM_INPUTS, CUSTOM_INPUT_SOCKETS, EXECUTION_ROLES, MAX_VERIFICATION_COMMANDS, MAX_VERIFICATION_LENGTH,
+  WORKFLOW_NODES, WORKFLOW_PORTS, executionKind, getNodeSockets,
   type WorkflowNode, type WorkflowNodeConfig, type WorkflowPortType, type ExecutionRole, type CustomInput } from '../../electron/core/workflowGraph.ts';
 import type { ModelSpec } from '../types/ipc';
 import { NodeAccessPanel } from './NodeAccessPanel';
@@ -90,7 +91,8 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
       {flag('autoMergeOnPass', '通过后自动合并')}
       {flag('requireVerification', '缺少验证时暂停交付')}
       {node.kind === 'shell_verify' && <>
-        <label className="wf-stacked">校验命令<textarea rows={3} placeholder={window.aiHub.platform === 'win32' ? '每行一条 PowerShell 命令' : '每行一条 /bin/sh 命令'}
+        <label className="wf-stacked">校验命令（最多 {MAX_VERIFICATION_COMMANDS} 行，每行 {MAX_VERIFICATION_LENGTH} 字符）
+          <textarea rows={3} placeholder={window.aiHub.platform === 'win32' ? '每行一条 PowerShell 命令' : '每行一条 /bin/sh 命令'}
           value={(c.commands ?? []).join('\n')} onChange={(e) => change({ commands: e.target.value.split('\n') })} /></label>
         {flag('usePlanVerificationCommands', '同时执行方案中的校验命令')}
       </>}
@@ -120,7 +122,8 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
           {key === 'allowedWritePrefixes' ? '允许写入路径' : '禁止写入路径'}<textarea rows={2} placeholder="每行一个仓库相对路径"
             value={c[key]?.join('\n') ?? ''} onChange={(e) => change({ [key]: e.target.value.split('\n') })} /></label>)}
       </>}
-      <label className="wf-stacked">后置校验命令<textarea rows={2} value={c.postVerifyCommands?.join('\n') ?? ''}
+      <label className="wf-stacked">后置校验命令（最多 {MAX_VERIFICATION_COMMANDS} 行，每行 {MAX_VERIFICATION_LENGTH} 字符）
+        <textarea rows={2} value={c.postVerifyCommands?.join('\n') ?? ''}
         onChange={(e) => change({ postVerifyCommands: e.target.value.split('\n') })} /></label>
       {c.untrustedFromImport && <div className="wf-untrusted">外部终端命令已禁用。请审阅并确认。
         <button onClick={() => change({ untrustedFromImport: false })}>信任并启用此校验命令</button></div>}

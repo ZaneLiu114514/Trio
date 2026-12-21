@@ -1401,8 +1401,10 @@ test('方案会审有阻断时保留豁免，正常例行审批仍可自动合�
       acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
     await wait(id, 'waiting_plan_approval');
     if (!approved) {
-      await app.approvePlanAndContinue(id, { replan: true, feedback: 'REPLAN_FEEDBACK' });
-      await wait(id, 'waiting_plan_approval');
+      await app.approvePlanAndContinue(id, { replan: true, feedback: 'REPLAN_FEEDBACK password: ' + 'plan_example' });
+      const revised = await wait(id, 'waiting_plan_approval');
+      assert.ok(!JSON.stringify([revised, plans]).includes('plan_example'));
+      assert.equal(revised.maskedSecretsCount, 1);
       assert.match(plans.at(-1)!, /REPLAN_FEEDBACK/);
     }
     await app.approvePlanAndContinue(id);

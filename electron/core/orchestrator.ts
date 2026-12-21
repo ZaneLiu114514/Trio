@@ -803,7 +803,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const run = this.mustGetRun(runId);
     if (run.status !== 'waiting_plan_approval') return run;
     if (opts?.feedback?.trim()) {
-      run.userPlanFeedback = opts.feedback.trim();
+      run.userPlanFeedback = this.maskMessagePrompt(run, opts.feedback);
     }
     if (opts?.replan) {
       if (run.executionMode === 'workflow_graph') restartWorkflowExecution(run, true);
@@ -871,6 +871,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (run.executionMode === 'deepseek_sop') {
       if (run.status !== 'waiting_human_arbitration') return run;
       this.requireAuthorizedSop(run);
+      if (extraGuidance?.trim()) extraGuidance = this.maskMessagePrompt(run, extraGuidance);
       if (decision === 'force_pass_round') {
         run.status = 'executing_round';
         run.statusMessage = '人工已确认放行高危关机步骤，继续执行收尾与终审...';
@@ -923,6 +924,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     // Retry with extra guidance
     if (extraGuidance?.trim() && activeRound.crossReviews.length > 0) {
+      const guidance = this.maskMessagePrompt(run, extraGuidance);
       const latestRev = activeRound.crossReviews[activeRound.crossReviews.length - 1];
       latestRev.consolidatedActionItems.unshift({
         id: `human-${Date.now()}`,
@@ -931,8 +933,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         category: 'correctness',
         file: '(human-directive)',
         title: '人工裁决补充整改指令',
-        detail: extraGuidance.trim(),
-        suggestedFix: extraGuidance.trim(),
+        detail: guidance,
+        suggestedFix: guidance,
       });
     }
     run.switches.maxReviewLoopsPerRound += 2;

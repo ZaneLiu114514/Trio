@@ -2079,3 +2079,20 @@ test('交付后置命令失败不写入报告或推进分支，可以继续并�
   await app.rerunFromCheckpoint(id, 'baseline');
   await wait(id, 'ready_to_merge');
 });
+
+test('自定义规划不能依赖尚未创建的执行轮次，启动前给出连线提示', async context => {
+  const { app, root } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('coder', 'early'),
+    makeWorkflowNode('custom_agent', 'planning', 0, 0, '规划', { executionRole: 'planner', customInputs: ['task', 'workspace'] }));
+  const input = graph.edges.find(e => e.target === 'coder')!;
+  input.target = 'planning';
+  graph.edges.push({ ...input, id: 'early-in', target: 'early' },
+    { id: 'early-out', source: 'early', sourcePort: 'workspace', target: 'planning', targetPort: 'workspace' },
+    { id: 'plan-out', source: 'planning', sourcePort: 'plan', target: 'coder', targetPort: 'plan' });
+  const repoPath = path.join(root, 'invalid-order');
+  await assert.rejects(app.createAndStartRun({ repoPath, instruction: '更新标题', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES }),
+    /方案阶段/);
+  assert.equal(fs.existsSync(repoPath), false);
+});

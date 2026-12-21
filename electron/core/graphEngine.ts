@@ -151,6 +151,13 @@ export function assertRunnableWorkflow(graph: WorkflowGraph, localModels?: Set<s
       throw new Error(`「${node.title}」的方案审计只能接入方案端口。请另建代码审计节点。`);
     }
   }
+  // Custom input sockets can otherwise pull a round-only worker into planning.
+  for (const node of graph.nodes) {
+    if (node.bypassed || !planIds.has(node.id)) continue;
+    if (isWorker(node) || ['shell_verify', 'code_consensus_gate'].includes(executionKind(node))) {
+      throw new Error(`「${node.title}」需要执行轮次，不能接到方案阶段的上游。请先完成规划，再连接执行和校验节点。`);
+    }
+  }
 }
 
 function defaultSlot(node: WorkflowNode): RoleSlotId {

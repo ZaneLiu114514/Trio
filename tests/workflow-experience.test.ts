@@ -36,6 +36,42 @@ function setup(context: TestContext) {
   return { db, gitMgr, app, wait, root };
 }
 
+async function quickTask(context: TestContext, seed?: (repo: string) => void) {
+  const tools = setup(context);
+  const repoPath = path.join(tools.root, 'source');
+  fs.mkdirSync(repoPath);
+  seed?.(repoPath);
+  const task = await tools.app.createAndStartRun({
+    repoPath, instruction: '修改按钮颜色', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false },
+  });
+  const run = await tools.wait(task.id, 'ready_to_merge');
+  return { ...tools, repoPath, run };
+}
+
+test('清理只回收已完成且干净的工作树，保留超过 500 条的待合并记录', async context => {
+  const { db, app, run, repoPath, gitMgr } = await quickTask(context);
+  const file = path.join(run.worktreePath, 'pending.txt');
+  fs.writeFileSync(file, 'pending');
+  const dirty = await gitMgr.createRunSandbox(repoPath, 'dirty-task');
+  const clean = await gitMgr.createRunSandbox(repoPath, 'clean-task');
+  fs.writeFileSync(path.join(dirty.worktreePath, 'keep.txt'), 'pending');
+  for (let n = 0; n < 500; n++) {
+    db.upsertRun({ ...run, id: 'later-' + n, createdAt: new Date(Date.now() + n + 1000).toISOString(),
+      status: 'completed_merged' });
+  }
+  for (const [id, tree] of [['dirty-task', dirty], ['clean-task', clean]] as const)
+    db.upsertRun({ ...run, ...tree, id, status: 'completed_merged' });
+  const result = await app.cleanupFinishedWorktrees();
+  assert.equal(result.removedCount, 1);
+  assert.equal(result.skippedCount, 1);
+  assert.ok(!fs.existsSync(clean.worktreePath));
+  assert.equal(fs.readFileSync(path.join(dirty.worktreePath, 'keep.txt'), 'utf8'), 'pending');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'pending');
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';
@@ -178,6 +214,8 @@ test('新手练习只接触练习仓库，展示真实差异与独立命令，�
   const created = await app.startPractice();
   const run = await wait(created.id, 'waiting_human_arbitration');
   assert.ok(run.practice);
+  assert.equal((await app.cleanupFinishedWorktrees()).removedCount, 0);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], run.worktreePath), run.deliveryEvidence?.sha);
   assert.equal(run.workflowRuntime?.waiting?.kind, 'acceptance');
   assert.equal(run.deliveryEvidence?.commandStatus, 'passed');
   assert.equal(run.deliveryEvidence?.baseline?.status, 'failed');

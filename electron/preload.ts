@@ -176,7 +176,7 @@ const api = {
   importSopSkill: (markdown: string): Promise<SopPlaybook> =>
     ipcRenderer.invoke('hub:import-sop-skill', markdown),
 
-  cleanupWorktrees: (): Promise<{ removedCount: number; freedBytes: number }> =>
+  cleanupWorktrees: (): Promise<{ removedCount: number; freedBytes: number; skippedCount: number }> =>
     ipcRenderer.invoke('hub:cleanup-worktrees'),
   sendQqPayload: (payload: {
     message?: string;

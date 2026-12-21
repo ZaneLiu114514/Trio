@@ -981,6 +981,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   }
 
   async resumeRun(runId: string): Promise<TaskRun> {
+    if (this.editingSandboxes.has(runId)) throw new Error('沙箱正在处理其他变更，请稍后重试。');
     if (this.activeAborts.get(runId)?.signal.aborted) await this.pipelineStops.get(runId);
     const run = this.mustGetRun(runId);
     if (run.status === 'waiting_plan_approval' ||
@@ -3220,47 +3221,38 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return { recoveredCount: recoveredIds.length, runIds: recoveredIds };
   }
 
-  /**
-   * Removes isolated worktree folders belonging to terminal (completed_merged / reverted / cancelled)
-   * or deleted runs and runs `git worktree prune`.
-   */
-  async cleanupFinishedWorktrees(): Promise<{ removedCount: number; freedBytes: number }> {
+  async cleanupFinishedWorktrees() {
     const baseDir = this.gitMgr.getWorktreesBaseDir();
-    if (!fs.existsSync(baseDir)) {
-      return { removedCount: 0, freedBytes: 0 };
-    }
-
-    const runs = this.db.listRuns(500);
-    const runMap = new Map<string, TaskRun>();
-    const repoPaths = new Set<string>();
-    for (const r of runs) {
-      runMap.set(r.id, r);
-      if (r.repoPath) repoPaths.add(r.repoPath);
-    }
-    const opsPath = this.gitMgr.getOpsWorkspacePath();
-    if (fs.existsSync(path.join(opsPath, '.git'))) {
-      repoPaths.add(opsPath);
-    }
-
-    const terminalStatuses = new Set<RunStatus>(['completed_merged', 'reverted', 'cancelled']);
-    const removableDirs: Array<{ dirName: string; repoPath?: string }> = [];
-
+    let removedCount = 0, freedBytes = 0, skippedCount = 0;
+    const repos = this.db.listRepositoryPaths().map(repo => {
+      try { return fs.realpathSync(repo); } catch { return path.resolve(repo); }
+    });
     for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const dirName = entry.name;
-      if (dirName === 'ops-workspace' || dirName === 'pr-bundles') continue;
-
-      const existingRun = runMap.get(dirName);
-      if (!existingRun || terminalStatuses.has(existingRun.status)) {
-        if (!existingRun && this.activeAborts.has(dirName)) continue;
-        removableDirs.push({
-          dirName,
-          repoPath: existingRun?.repoPath,
-        });
+      if (!entry.isDirectory() || ['ops-workspace', 'pr-bundles'].includes(entry.name)) continue;
+      const id = entry.name;
+      const run = this.db.getRun(id);
+      // A directory missing from history is not proof that it belongs to a finished task.
+      if (!run || !['completed_merged', 'reverted', 'cancelled'].includes(run.status)
+        || this.activeAborts.has(id) || this.pipelineStops.has(id) || this.startingFollowUps.has(id)
+        || this.editingSandboxes.has(id) || this.getRunQueue(id).length) continue;
+      this.editingSandboxes.add(id);
+      try {
+        const folder = fs.realpathSync(path.join(baseDir, id));
+        if (repos.some(repo => {
+          const rel = path.relative(folder, repo);
+          return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+        })) { skippedCount++; continue; }
+        const bytes = await this.gitMgr.cleanupFinishedSandbox(run);
+        if (bytes === undefined) { skippedCount++; continue; }
+        removedCount++;
+        freedBytes += bytes;
+      } catch {
+        skippedCount++;
+      } finally {
+        this.editingSandboxes.delete(id);
       }
     }
-
-    return this.gitMgr.cleanupWorktreeFolders(removableDirs, Array.from(repoPaths));
+    return { removedCount, freedBytes, skippedCount };
   }
 
   /**

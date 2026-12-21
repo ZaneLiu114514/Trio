@@ -165,10 +165,16 @@ export class GitWorktreeManager {
     return opsDir;
   }
 
-  async cleanupWorktreeFolders(
-    removableDirs: Array<{ dirName: string; repoPath?: string }>,
-    repoPathsToPrune: string[],
-  ): Promise<{ removedCount: number; freedBytes: number }> {
+  async cleanupFinishedSandbox(run: {
+    id: string; worktreePath: string; repoPath: string; integrationBranch: string;
+  }): Promise<number | undefined> {
+    const folder = path.join(this.worktreesBaseDir, run.id);
+    const tree = path.join(folder, 'integration');
+    if (path.resolve(run.worktreePath) !== path.resolve(tree)) return;
+    const entries = fs.readdirSync(folder, { withFileTypes: true });
+    if (entries.length !== 1 || !entries[0].isDirectory() || entries[0].name !== 'integration') return;
+    if (!fs.lstatSync(path.join(tree, '.git'), { throwIfNoEntry: false })?.isFile()) return;
+
     const calcDirSize = (dirPath: string): number => {
       let total = 0;
       let entries: fs.Dirent[];
@@ -192,52 +198,15 @@ export class GitWorktreeManager {
       return total;
     };
 
-    let removedCount = 0;
-    let freedBytes = 0;
-    const pruneSet = new Set<string>(repoPathsToPrune.filter((p) => Boolean(p && fs.existsSync(p))));
-
-    for (const item of removableDirs) {
-      if (!item.dirName || item.dirName === 'ops-workspace' || item.dirName === 'pr-bundles') {
-        continue;
-      }
-      const targetDir = path.join(this.worktreesBaseDir, item.dirName);
-      if (!fs.existsSync(targetDir)) continue;
-
-      const bytes = calcDirSize(targetDir);
-      if (item.repoPath && fs.existsSync(item.repoPath)) {
-        pruneSet.add(item.repoPath);
-        try {
-          const subEntries = fs.readdirSync(targetDir, { withFileTypes: true });
-          for (const sub of subEntries) {
-            if (sub.isDirectory()) {
-              const subPath = path.join(targetDir, sub.name);
-              await runGit(['worktree', 'remove', '--force', subPath], item.repoPath).catch(() => {});
-            }
-          }
-        } catch {
-          // fall through to fs.rmSync
-        }
-      }
-
-      try {
-        fs.rmSync(targetDir, { recursive: true, force: true });
-        removedCount += 1;
-        freedBytes += bytes;
-      } catch {
-        // ignore locked folders
-      }
-    }
-
-    for (const repoPath of pruneSet) {
-      await runGit(['worktree', 'prune'], repoPath).catch(() => {});
-    }
-
-    return { removedCount, freedBytes };
+    // Let Git verify ownership and cleanliness again at removal. Never fall back to recursive deletion.
+    if (await runGit(['symbolic-ref', '--quiet', 'HEAD'], tree) !== 'refs/heads/' + run.integrationBranch) return;
+    if (await runGit(['status', '--porcelain', '--untracked-files=normal'], tree)) return;
+    const bytes = calcDirSize(tree);
+    await runGit(['worktree', 'remove', tree], run.repoPath);
+    try { fs.rmdirSync(folder); } catch { /* Never remove new contents that appeared during cleanup. */ }
+    return bytes;
   }
 
-  /**
-   * Ensures target directory is a valid Git repository with at least one commit.
-   */
   async ensureGitRepository(repoPath: string): Promise<{ branch: string; headSha: string }> {
     if (!fs.existsSync(repoPath)) {
       fs.mkdirSync(repoPath, { recursive: true });

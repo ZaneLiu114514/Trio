@@ -1281,10 +1281,10 @@ async function testCrashRecoveryAndWorktreeCleaner(): Promise<void> {
     fs.writeFileSync(path.join(opsDir, 'keep.txt'), 'keep-me', 'utf-8');
 
     const cleaned = await orchestrator.cleanupFinishedWorktrees();
-    assert.equal(cleaned.removedCount, 2, 'Should remove completed run worktree + orphan folder');
-    assert.ok(cleaned.freedBytes >= 4096, 'freedBytes must reflect removed files');
+    assert.equal(cleaned.removedCount, 1, 'Only the clean, completed worktree is owned by this run');
+    assert.ok(cleaned.freedBytes > 0);
     assert.equal(fs.existsSync(path.join(wtDir, completedRun.id)), false);
-    assert.equal(fs.existsSync(orphanDir), false);
+    assert.equal(fs.statSync(path.join(orphanDir, 'blob.bin')).size, 4096);
     assert.equal(fs.existsSync(path.join(wtDir, stuckRunId)), true, 'Paused run worktree must be kept');
     assert.equal(fs.existsSync(path.join(opsDir, 'keep.txt')), true, 'ops-workspace must never be deleted');
 

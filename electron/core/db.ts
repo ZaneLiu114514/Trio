@@ -410,6 +410,11 @@ export class HubDatabase {
     return rows.map((r) => this.normalizeRun(JSON.parse(r.payload_json) as TaskRun));
   }
 
+  listRepositoryPaths(): string[] {
+    const rows = this.db.prepare('SELECT DISTINCT repo_path FROM task_runs').all() as { repo_path: string }[];
+    return rows.map(row => row.repo_path);
+  }
+
   deleteRun(runId: string): void {
     this.db.prepare('DELETE FROM telemetry_events WHERE run_id = ?').run(runId);
     this.db.prepare('DELETE FROM task_runs WHERE id = ?').run(runId);

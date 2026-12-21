@@ -201,6 +201,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cleanupResult, setCleanupResult] = useState<{
     removedCount: number;
     freedBytes: number;
+    skippedCount: number;
   } | null>(null);
   const [cleanupError, setCleanupError] = useState<string | null>(null);
 
@@ -1602,7 +1603,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       回收已完成 / 已撤销 / 已取消任务的隔离沙箱目录
                     </div>
                     <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                      不会影响正在运行或待合并的任务沙箱与主分支代码
+                      仅清理归属明确的干净工作树，保留待合并任务和练习源仓库
                     </div>
                   </div>
                   <button
@@ -1626,6 +1627,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span>
                       已清理 {cleanupResult.removedCount} 个沙箱目录，释放空间{' '}
                       {formatBytes(cleanupResult.freedBytes)}
+                      {cleanupResult.skippedCount > 0 && '，另有 ' + cleanupResult.skippedCount + ' 个目录存在改动或无法确认，已保留'}
                     </span>
                   </div>
                 )}

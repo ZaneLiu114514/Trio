@@ -255,7 +255,7 @@ export interface AiHubApi {
   exportSopSkill: (sopId: string) => Promise<string>;
   importSopSkill: (markdown: string) => Promise<SopPlaybook>;
 
-  cleanupWorktrees: () => Promise<{ removedCount: number; freedBytes: number }>;
+  cleanupWorktrees: () => Promise<{ removedCount: number; freedBytes: number; skippedCount: number }>;
   sendQqPayload: (payload: {
     message?: string;
     filePaths?: string[];

@@ -3794,3 +3794,43 @@ test('运行检查模块的方法不能绕过已有验收脚本核对', async co
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), fix ? run.mergedCommitSha : base);
   }
 });
+
+test('自动安排先核对 Git 根目录和首次导入意愿，拒绝启动时不请求模型', async context => {
+  const { root, db } = setup(context);
+  const repo = path.join(root, 'repo');
+  const nested = path.join(repo, 'ui');
+  const plain = path.join(root, 'plain');
+  fs.mkdirSync(nested, {recursive:true});
+  fs.mkdirSync(plain);
+  fs.writeFileSync(path.join(plain,'sample.txt'), 'local');
+  await runGit(['init', '-b', 'main'], repo);
+  let consent = false;
+  let prompts = 0;
+  const gitMgr = new GitWorktreeManager(path.join(root,'worktrees'), async () => { prompts++; return consent; });
+  const app = new ControlPlaneOrchestrator({db,gitMgr,agyBridgeScriptPath:''});
+  const config = db.getConfig();
+  const route = {kind:'api' as const, protocol:'openai_compatible' as const, baseUrl:'http://127.0.0.1:1/v1',apiKey:'fixture-only'};
+  db.saveConfig({modelRoutes:Object.fromEntries(db.getAllModels().map(model => [model.id,[route]])), routingModelId:'neon',
+    defaultSwitches:{...config.defaultSwitches,requirePlanApproval:false}});
+  let count = 0;
+  context.mock.method(globalThis, 'fetch', async () => {
+    const content = ++count === 1 ? JSON.stringify({id:'quick_edit',risk:'low',confidence:0.99}) : 'done';
+    return Response.json({choices:[{message:{role:'assistant', content}}]});
+  });
+  const start = (repoPath: string) => app.createAndStartRun({repoPath, instruction:'修改按钮文案', topology:'scheme_a',
+    roleBindings:createDefaultRoleBindings(), autoRoute:{fileCount:1},
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:false}});
+  await assert.rejects(start(repo), /首次提交/);
+  await assert.rejects(start(nested), /仓库根目录/);
+  await assert.rejects(start(plain), /未导入/);
+  assert.equal(db.listRuns(10).length,0);
+  assert.equal(fs.existsSync(path.join(plain,'.git')),false);
+  assert.equal(count,0);
+  assert.equal(prompts,1);
+  consent = true;
+  const {id} = await start(plain);
+  await app['pipelineStops'].get(id);
+  assert.equal(db.getRun(id)?.routingDecision?.source,'model');
+  assert.equal(prompts,2);
+  assert.equal(count,2);
+});

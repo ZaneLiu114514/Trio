@@ -289,11 +289,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const compareBaseline = Boolean(command) && params.acceptance?.compareBaseline === true;
     if (command.length > 2000 || /[\r\n\0]/.test(command) || criteria.length > 2000) throw new Error('验收条件或命令过长，命令仅支持单行。');
     if ((command || criteria) && !params.autoRoute && !params.workflowGraph) throw new Error('预设验收需要节点工作流。');
-    // Automatic routing can make a paid model request before creating the worktree.
-    const selectedRoot = params.repoPath?.trim();
-    if (params.autoRoute && !params.workflowGraph && selectedRoot && fs.existsSync(path.join(selectedRoot, '.git'))) {
-      await this.gitMgr.existingSource(selectedRoot);
-    }
+
     const { maskedText } = secretVault.extractAndMask(runId, rawInstruction);
     const maskedCriteria = secretVault.extractAndMask(runId, criteria).maskedText;
     const { maskedText: safeCommand } = secretVault.extractAndMask(runId, command);
@@ -305,6 +301,19 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const task = [rawInstruction, privateCriteria ? undefined : criteria].filter(Boolean).join('\n');
     const config = this.db.getConfig();
     const local = config.customModels.filter(model => model.vendor === 'local');
+    const hasExplicitRepo = Boolean(params.repoPath && params.repoPath.trim());
+    const effectiveRepoPath = hasExplicitRepo
+      ? params.repoPath!.trim()
+      : this.gitMgr.getOpsWorkspacePath();
+    // Routing can spend a model call. Check the repository (including
+    // subdirectories and consent to the initial import) before that request.
+    // Sandbox creation checks the current branch again after routing.
+    if (params.autoRoute && !params.workflowGraph) {
+      await this.gitMgr.ensureGitRepository(effectiveRepoPath).catch(error => {
+        secretVault.clearRun(runId);
+        throw error;
+      });
+    }
     const routed = params.autoRoute && !params.workflowGraph ? await selectWorkflow({
       instruction: task, fileCount: params.autoRoute.fileCount, pinnedFiles: params.pinnedFiles,
       attachments: params.attachments?.length, budget: params.switches.maxAgentCallsPerRun,
@@ -316,10 +325,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const workflowGraph = selected ? normalizeWorkflowGraph(selected) : undefined;
     if (workflowGraph) assertRunnableWorkflow(workflowGraph, new Set(local.map(model => model.id)));
 
-    const hasExplicitRepo = Boolean(params.repoPath && params.repoPath.trim());
-    const effectiveRepoPath = hasExplicitRepo
-      ? params.repoPath!.trim()
-      : this.gitMgr.getOpsWorkspacePath();
     let nodeMcpDigests: TaskRun['nodeMcpDigests'];
     try {
       if (workflowGraph) nodeMcpDigests = checkNodeAccess(this.db,

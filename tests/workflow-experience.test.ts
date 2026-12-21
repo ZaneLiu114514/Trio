@@ -3834,3 +3834,43 @@ test('自动安排先核对 Git 根目录和首次导入意愿，拒绝启动时
   assert.equal(prompts,2);
   assert.equal(count,2);
 });
+
+test('嵌套命令解释器中的验收脚本变更不能自动合入', async context => {
+  const { app, root, db, gitMgr } = setup(context);
+  const windows = process.platform === 'win32';
+  const command = windows ? 'powershell.exe -NoProfile -Command ./qa/review.ps1' : 'sh -c "./qa/review.sh"';
+  const file = windows ? 'qa/review.ps1' : 'qa/review.sh';
+  const check = (expected: number) => windows
+    ? "if ((Get-Content total.txt) -ne " + expected + ") { throw 'expected " + expected + "' }\n"
+    : '#!/bin/sh\n[ "$(cat total.txt)" = "' + expected + '" ] || { echo "expected ' + expected + '"; exit 1; }\n';
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+  graph.nodes.push(makeWorkflowNode('shell_verify','verify',0,0,'检查',
+    { commands:[command], usePlanVerificationCommands:false }));
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config,{ requireVerification:true,autoMergeOnPass:true });
+  const repoPath = path.join(root,'check');
+  fs.mkdirSync(path.join(repoPath,'qa'),{recursive:true});
+  fs.writeFileSync(path.join(repoPath,'total.txt'),'1\n');
+  fs.writeFileSync(path.join(repoPath,file),check(2),{mode:0o755});
+  await runGit(['init','-b','main'],repoPath);
+  const base = await gitMgr.commitAll(repoPath,'test(git): 建立命令解释器验收样本');
+  context.mock.method(app as any,'invokeRunAgent',async (_id:string,opts:{cwd:string}) => {
+    fs.writeFileSync(path.join(opts.cwd,file),check(1));
+    return {finalText:'done'};
+  });
+  const {id} = await app.createAndStartRun({ repoPath, instruction:'修复总数',topology:'scheme_a',
+    workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    acceptance:{criteria:'',command,compareBaseline:true},
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:true} });
+  await app['pipelineStops'].get(id);
+  const run = db.getRun(id)!;
+  assert.equal(run.acceptanceBaseline?.status,'failed');
+  assert.match(run.acceptanceBaseline!.output,/expected 2/);
+  assert.equal(run.rounds[0].verificationStatus,'passed');
+  assert.equal(run.status,'waiting_human_arbitration');
+  assert.deepEqual(run.deliveryEvidence?.changedChecks,[file]);
+  assert.equal(run.deliveryEvidence?.commandStatus,'blocked');
+  assert.equal(await runGit(['rev-parse','HEAD'],repoPath),base);
+});

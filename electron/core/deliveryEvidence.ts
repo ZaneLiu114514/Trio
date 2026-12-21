@@ -49,21 +49,22 @@ function packageTask(exe: string, args: string[], directory: string, enqueue: Sc
 }
 
 // Read literal script operands without evaluating any shell expressions.
-function scriptReferences(command: string, directory: string, files: Set<string>, enqueue: ScriptTask) {
+function scriptReferences(command: string, directory: string, files: Set<string>, enqueue: ScriptTask, depth = 0) {
   const tokens = command.match(/(?:[^\s"';&|]+|"[^"]*"|'[^']*')+|[;&|]+/g) ?? [];
   const add = (file: string) => files.add(scriptKey(relativeTo(directory, file)));
   let words: string[] = [];
   for (const token of [...tokens, ';']) {
     if (!/^[;&|]+$/.test(token)) {
       // Preserve JS string boundaries inside a shell-quoted Node expression.
-      const expression = /^(?:-e|-p|--eval|--print)$/.test(words.at(-1) ?? '') || /^(?:--eval|--print)=/.test(token);
+      const expression = /^(?:-e|-p|--eval|--print|-(?:[a-z]*c|command)|\/c|\/k)$/i.test(words.at(-1) ?? '')
+        || /^(?:--eval|--print)=/.test(token);
       words.push(expression ? token.replace(/^((?:--(?:eval|print)=)?)(['"])(.*)\2$/, '$1$3') : token.replace(/["']/g, ''));
       continue;
     }
     if (!words.length) continue;
     // Strip environment assignments and simple cross-platform launchers.
     while (words.length > 1 && (/^[a-z_]\w*=/i.test(words[0]) ||
-      /^(?:env|cross-env|call|exec|command)$/i.test(words[0]))) words.shift();
+      /^(?:env|cross-env|call|exec|command|source|\.)$/i.test(words[0]))) words.shift();
     const [entry, ...args] = words;
     words = [];
     const exe = path.posix.basename(entry.replace(/\\/g, '/')).replace(/\.(exe|cmd)$/i, '').toLowerCase();
@@ -74,6 +75,15 @@ function scriptReferences(command: string, directory: string, files: Set<string>
     if (['npm', 'yarn', 'pnpm'].includes(exe)) {
       packageTask(exe, args, directory, enqueue);
       continue;
+    }
+    // A shell passed a command string runs another command line. Inspect
+    // that string with the same rules, without running it or expanding variables.
+    const flag = /^(?:powershell|pwsh)$/.test(exe) ? /^[-/](?:c|co|com|comm|comma|comman|command)$/i
+      : exe === 'cmd' ? /^\/[ck]$/i : /^(?:bash|sh|dash|zsh|ksh)$/.test(exe) ? /^-[a-z]*c$/ : undefined;
+    const nested = flag ? args.findIndex(arg => flag.test(arg)) : -1;
+    if (nested >= 0 && depth < 12) {
+      const inner = args.slice(nested + 1).join(' ');
+      if (inner) scriptReferences(inner, directory, files, enqueue, depth + 1);
     }
     // Test runners can receive multiple file/directory patterns. Preserve the
     // patterns even when the host shell expands them only at execution time.

@@ -1464,3 +1464,53 @@ test('修改通道上游模型后拒绝复用旧节点，运行快照不含通�
   await assert.rejects(app.rerunWorkflowNode(id, 'coder'), /缓存已失效/);
   assert.equal(db.getRun(id)?.status, 'ready_to_merge');
 });
+
+test('最后检查点重跑保留有效轮次，后续编辑和剔除必须重验', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const command = "node -e \"if(require('fs').readFileSync('sample.txt','utf8')!=='GOOD')process.exit(9)\"";
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', { commands: [command], usePlanVerificationCommands: false }));
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verify-delivery', source: 'verify', target: 'delivery' });
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config,
+    { enableFinalAudit: true, finalAuditorModelSpecId: 'astra', requireVerification: true });
+  let writes = 0, reviews = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (_: string, opts: { cwd: string; purposeTag: string }) => {
+    if (opts.purposeTag === 'final_audit_astra') {
+      reviews++;
+      return { finalText: JSON.stringify({ passed: true, executiveSummary: 'ok', residualRisks: [] }) };
+    }
+    writes++;
+    fs.writeFileSync(path.join(opts.cwd, 'sample.txt'), 'GOOD');
+    fs.writeFileSync(path.join(opts.cwd, 'keep.txt'), 'keep');
+    return { finalText: 'done' };
+  });
+  for (const mode of ['edit', 'discard']) {
+    writes = reviews = 0;
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: 'modify sample', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    await wait(id, 'ready_to_merge');
+    await app.rerunFromCheckpoint(id, 'round_1_done');
+    const replay = await wait(id, 'ready_to_merge');
+    assert.equal(replay.workflowRuntime?.roundIndex, 0);
+    assert.equal(replay.nodeStates?.verify.status, 'passed');
+    assert.equal(reviews, 2);
+    if (mode === 'edit') {
+      fs.writeFileSync(path.join(replay.worktreePath, 'sample.txt'), 'BAD');
+      assert.equal((await app.mergeRunToMainRepo(id, replay.finalDiffSha)).status, 'paused');
+    } else {
+      assert.equal((await app.discardRunFile(id, 'sample.txt', replay.finalDiffSha)).run.status, 'paused');
+    }
+    await assert.rejects(app.mergeRunToMainRepo(id), /未完成/);
+    await app.resumeRun(id);
+    const row = await wait(id, 'waiting_human_arbitration');
+    assert.equal(row.workflowRuntime?.waiting?.kind, 'verify');
+    assert.equal(row.rounds[0].verificationStatus, 'failed');
+    assert.equal(writes, 1);
+    assert.equal(row.finalAudit, undefined);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+  }
+});

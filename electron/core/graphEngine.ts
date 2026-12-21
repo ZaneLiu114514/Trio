@@ -334,7 +334,9 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string, mod
 /** A deliberate change to a known sandbox version invalidates every consumer of the old evidence. */
 export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   const runtime = run.workflowRuntime;
-  if (!run.workflowGraph || !runtime || runtime.roundIndex < 0) return false;
+  if (!run.workflowGraph || !runtime || !run.rounds.length) return false;
+  // Old final-checkpoint replays could persist a one-past-the-end runtime index.
+  if (run.currentRoundIndex === run.rounds.length) runtime.roundIndex = run.rounds.length - 1;
   const record = run.rounds[runtime.roundIndex];
   if (!record) return false;
   const { roundNodes, roundIds, deliveries, walk } = workflowPhases(run.workflowGraph);
@@ -342,8 +344,9 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   const affected = walk(checks.map(node => node.id), true);
   const retained = roundNodes.filter(node => !affected.has(node.id) && runtime.outputs[node.id]);
   const post = retained.filter(node => node.config.postVerifyCommands?.length && !node.bypassed);
-  if (record.status === 'passed' && !checks.length && !post.length &&
-    !deliveries.some(node => node.config.enableFinalAudit || node.config.postVerifyCommands?.length)) return false;
+  if (record.status === 'passed' && !checks.length &&
+    !roundNodes.some(node => !node.bypassed && node.config.postVerifyCommands?.length) &&
+    !deliveries.some(node => node.config.enableFinalAudit || node.config.requireVerification || node.config.postVerifyCommands?.length)) return false;
   for (const node of deliveries) affected.add(node.id);
   for (const id of roundIds.filter(id => affected.has(id))) {
     delete runtime.outputs[id];
@@ -396,7 +399,25 @@ export function restartWorkflowExecution(run: TaskRun, replan: boolean): void {
     run.nodeStates = undefined;
     return;
   }
-  const { roundIds } = workflowPhases(run.workflowGraph);
+  const { roundIds, deliveries } = workflowPhases(run.workflowGraph);
+  if (run.rounds.length && run.currentRoundIndex === run.rounds.length) {
+    // The last checkpoint has no next round. Keep the writer outputs and evidence for this
+    // checkpoint so later edits can re-run checks without regenerating files.
+    const runtime = run.workflowRuntime;
+    runtime.roundIndex = run.rounds.length - 1;
+    runtime.deliveryReviewSha = undefined;
+    runtime.finalAudits = undefined;
+    runtime.cache = undefined;
+    runtime.waiting = undefined;
+    runtime.decision = undefined;
+    runtime.guidance = undefined;
+    for (const node of deliveries) {
+      delete runtime.outputs[node.id];
+      runtime.finalForced = runtime.finalForced?.filter(id => id !== node.id);
+      if (run.nodeStates) delete run.nodeStates[node.id];
+    }
+    return;
+  }
   resetRound(run.workflowRuntime, roundIds, run.currentRoundIndex);
   for (const id of roundIds) if (run.nodeStates) delete run.nodeStates[id];
 }

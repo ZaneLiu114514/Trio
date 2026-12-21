@@ -89,7 +89,13 @@ function verifyDelivery(opts: RoleTurnOptions, result: DriverInvokeResult) {
       throw new Error('SOP 审计回复缺少有效结构');
   }
   if (/^(stage1_plan_audit_|cross_review_)(carbon|astra|claude)$/.test(tag)) {
-    const verdict = extractJsonObject<{ approved?: boolean; passed?: boolean; findings?: unknown[] }>(result.finalText, {});
+    const verdict = extractJsonObject<{ approved?: boolean; passed?: boolean; findings?: unknown[];
+      workflowToolCalls?: { name?: string; task?: string }[] }>(result.finalText, {});
+    // The graph consumes these requests before asking for the final review verdict.
+    const requests = verdict?.workflowToolCalls;
+    if (Array.isArray(requests) && requests.length && opts.workflowToolDelegates && requests.every(call =>
+      typeof call?.name === 'string' && Object.hasOwn(opts.workflowToolDelegates!, call.name) &&
+      typeof call.task === 'string' && call.task.trim())) return;
     if (typeof (verdict?.approved ?? verdict?.passed) !== 'boolean' || !Array.isArray(verdict.findings) ||
         verdict.findings.some(finding => !finding || typeof finding !== 'object' || Array.isArray(finding))) {
       throw new Error('审查回复缺少有效结构');

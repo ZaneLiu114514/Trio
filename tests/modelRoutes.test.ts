@@ -275,3 +275,25 @@ test('legacy API bindings migrate once and aliases use the saved model preferenc
   assert.equal(db.getConfig().modelRoutes?.astra, undefined);
   assert.equal(db.resolveModelSpec('sol').id, 'astra');
 });
+
+test('审核通道的结构校验允许中间委派请求，最终结论仍须有效', async context => {
+  const { opts, save } = await fixture(context);
+  save({ kind: 'cli' });
+  const reply = (data: object) => writeFileSync(opts.agyBridgeScriptPath,
+    "require('node:fs').readFileSync(0); console.log(" + JSON.stringify(JSON.stringify({
+      type: 'done', final_text: JSON.stringify(data),
+    })) + ");");
+  const call = (purposeTag: string, connected: boolean) => invokeRoleAgent({ ...opts, purposeTag,
+    workflowToolDelegates: connected ? { query_docs: async () => 'ok' } : undefined,
+    onDeliveryFailure: async () => 'pause' });
+  for (const tag of ['stage1_plan_audit_astra', 'cross_review_carbon']) {
+    const request = { workflowToolCalls: [{ name: 'query_docs', task: '核对' }] };
+    reply(request);
+    assert.deepEqual(JSON.parse((await call(tag, true)).finalText), request);
+    await assert.rejects(call(tag, false), /审查回复缺少有效结构/);
+    reply({ summary: 'incomplete' });
+    await assert.rejects(call(tag, true), /审查回复缺少有效结构/);
+    reply({ approved: true, findings: [] });
+    assert.equal(JSON.parse((await call(tag, true)).finalText).approved, true);
+  }
+});

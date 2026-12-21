@@ -1,4 +1,4 @@
-import { describeSkillFiles } from './skillFiles.ts';
+import { describeSkillFiles, validSkillScript } from './skillFiles.ts';
 import type { AutomationSwitches, ChannelMode, RoleBinding, RoleSlotId, SessionStageConfig, WorkflowTopology } from './types.ts';
 import { normalizeModelBinding } from './modelAliases.ts';
 
@@ -265,7 +265,7 @@ function normalizeNodeAccess(source: Record<string, unknown>): WorkflowNodeConfi
       ids.add(id);
       if (scripts === undefined) return { id, digest };
       if (!Array.isArray(scripts) || scripts.length > 64 || scripts.some(file =>
-        typeof file !== 'string' || !file.startsWith('scripts/') || file.length > 180 || file.includes('..') || /[\\\x00-\x1f]/.test(file)))
+        typeof file !== 'string' || !validSkillScript(file)))
         throw new Error('节点 Skill 脚本列表无效。');
       return { id, digest, scripts: [...new Set<string>(scripts)] };
     });

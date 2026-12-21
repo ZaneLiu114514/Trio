@@ -29,6 +29,10 @@ export function validFile(name: string) {
       !/^(?:con|nul|prn|aux|com[0-9]|lpt[0-9]|conversation-notes|credentials|secrets?)(?:\.|$)/i.test(part));
 }
 
+export function validSkillScript(name: string): boolean {
+  return validFile(name) && script.test(name);
+}
+
 export function validateFiles(input: unknown): SkillFile[] {
   if (!Array.isArray(input) || !input.length || input.length > 100) throw new Error('技能目录需包含 1 至 100 个支持的文件。');
   const seen = new Set<string>();

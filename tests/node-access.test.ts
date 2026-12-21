@@ -933,3 +933,28 @@ test('工作流与节点的两种分享格式均移除中文、passwd 及转义�
   delete attached.config.allowMcpTools;
   assert.throws(() => exportShareableNode(attached, {includeResources:true}, [],collectShareResources(db,[attached])), /凭据/);
 });
+
+test('合法连续点文件名可试跑、绑定并通过两种分享格式复用', async t => {
+  const {db} = local(t);
+  const file = 'scripts/标记..v2.cjs';
+  const skill = importSkillPackage(db,[{path:'SKILL.md',text:'# Named script'},
+    {path:file,text:'console.log(process.argv[2])'}]);
+  const binding = {...ref(skill),scripts:[file]};
+  assert.equal(await runSkill(db,binding,file,['合成 参数']),'合成 参数');
+  const node = graphWith([binding]).nodes[1];
+  delete node.config.mcpBindings;
+  delete node.config.allowMcpTools;
+  db.saveConfig({savedCustomNodes:[node]});
+  assert.deepEqual(db.getConfig().savedCustomNodes?.[0]?.config.skillRefs,[binding]);
+  const bundle = exportShareableNode(node,{includeResources:true},[],collectShareResources(db,[node]));
+  for (const raw of [bundle.json,bundle.shareCode]) {
+    const {db:target} = local(t);
+    const data = importShareableNode(raw);
+    const restored = applySharedResources(target,data.node,data.resources!,data.bindings!);
+    const imported = restored.config.skillRefs![0];
+    assert.deepEqual(imported.scripts,[file]);
+    assert.equal(await runSkill(target,imported,file,['重新运行']),'重新运行');
+  }
+  for (const name of ['scripts/../test.cjs','scripts/./test.cjs','scripts//test.cjs','scripts/readme.md'])
+    assert.throws(() => normalizeWorkflowNode({...node,config:{skillRefs:[{...binding,scripts:[name]}]}}),/脚本/);
+});

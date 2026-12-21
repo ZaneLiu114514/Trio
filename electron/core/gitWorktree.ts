@@ -265,6 +265,12 @@ export class GitWorktreeManager {
     return bytes;
   }
 
+  async currentSourceBranch(repoPath: string): Promise<string> {
+    const ref = await runGit(['symbolic-ref', '--quiet', 'HEAD'], repoPath).catch(() => '');
+    if (!ref.startsWith('refs/heads/')) throw new Error('当前项目未检出本地分支。请先创建或切换到要接收改动的本地分支。');
+    return ref.slice('refs/heads/'.length);
+  }
+
   async ensureGitRepository(repoPath: string): Promise<{ branch: string; headSha: string }> {
     if (!fs.existsSync(repoPath)) {
       fs.mkdirSync(repoPath, { recursive: true });
@@ -286,6 +292,7 @@ export class GitWorktreeManager {
       await runGit(['config', 'core.longpaths', 'true'], repoPath);
     }
 
+    const branch = await this.currentSourceBranch(repoPath);
     // Ensure local git user identity exists for commits if global config lacks one
     await runGit(['config', 'user.name'], repoPath).catch(async () => {
       await runGit(['config', 'user.name', 'AI-Hub-Orchestrator'], repoPath);
@@ -304,19 +311,6 @@ export class GitWorktreeManager {
       await runGit(['add', '-A'], repoPath);
       await runGit(['commit', '--allow-empty', '-m', 'chore: initialize repository baseline'], repoPath);
       headSha = (await runGit(['rev-parse', 'HEAD'], repoPath)).trim();
-    }
-
-    let branch = 'main';
-    try {
-      const b = (await runGit(['symbolic-ref', '--short', 'HEAD'], repoPath)).trim();
-      if (b) branch = b;
-    } catch {
-      // Fallback via rev-parse --abbrev-ref
-      try {
-        branch = (await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoPath)).trim() || 'HEAD';
-      } catch {
-        branch = 'HEAD';
-      }
     }
 
     return { branch, headSha };
@@ -580,7 +574,7 @@ export class GitWorktreeManager {
     sourceBranch: string,
     expectedTaskSha: string,
   ) {
-    const checkedOut = await runGit(['symbolic-ref', '--short', 'HEAD'], repoPath);
+    const checkedOut = await this.currentSourceBranch(repoPath);
     if (!sourceBranch || checkedOut !== sourceBranch) {
       throw new Error('请先在主仓库检出源分支 ' + sourceBranch + '。');
     }

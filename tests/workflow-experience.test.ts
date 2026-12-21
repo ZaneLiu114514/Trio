@@ -2032,3 +2032,27 @@ test('复核后置命令生成新文件后重新执行终端校验，失败则�
   assert.equal(row.workflowRuntime?.outputs.verify.verify_log?.[0].passed, false);
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
 });
+
+test('启动前拒绝分离的 HEAD，分支与标签同名时仍能合并和撤销', async context => {
+  const { app, root, gitMgr, wait } = setup(context);
+  const repoPath = path.join(root, 'detached');
+  const { branch, headSha } = await gitMgr.ensureGitRepository(repoPath);
+  await runGit(['checkout', '--detach', headSha], repoPath);
+  const create = () => app.createAndStartRun({ repoPath, instruction: '修改文案', topology: 'scheme_a',
+    workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const attempt = await create().then(run => run.id, error => String(error));
+  if (!attempt.includes('本地分支')) await app['pipelineStops'].get(attempt);
+  assert.match(attempt, /本地分支/);
+  assert.equal((await runGit(['worktree', 'list', '--porcelain'], repoPath)).split('worktree ').length, 2);
+  await runGit(['checkout', branch], repoPath);
+  await runGit(['tag', branch], repoPath);
+  const task = await create();
+  const ready = await wait(task.id, 'ready_to_merge');
+  assert.equal(ready.sourceBranch, branch);
+  const merged = await app.mergeRunToMainRepo(task.id);
+  assert.equal(merged.status, 'completed_merged');
+  await app.revertMergedRun(task.id);
+  assert.equal(await runGit(['rev-parse', 'refs/tags/' + branch], repoPath), headSha);
+});

@@ -286,6 +286,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const compareBaseline = Boolean(command) && params.acceptance?.compareBaseline === true;
     if (command.length > 2000 || /[\r\n\0]/.test(command) || criteria.length > 2000) throw new Error('验收条件或命令过长，命令仅支持单行。');
     if ((command || criteria) && !params.autoRoute && !params.workflowGraph) throw new Error('预设验收需要节点工作流。');
+    // Automatic routing can make a paid model request before creating the worktree.
+    const selectedRoot = params.repoPath?.trim();
+    if (params.autoRoute && !params.workflowGraph && selectedRoot && fs.existsSync(path.join(selectedRoot, '.git'))) {
+      await this.gitMgr.currentSourceBranch(selectedRoot);
+    }
     const { maskedText } = secretVault.extractAndMask(runId, rawInstruction);
     const maskedCriteria = secretVault.extractAndMask(runId, criteria).maskedText;
     const { maskedText: safeCommand } = secretVault.extractAndMask(runId, command);
@@ -353,7 +358,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     } else if (!workflowGraph && autoSopEnabled) {
       matchedSop = matchAuthorizedSop(this.db, maskedText);
     }
-    const sandbox = await this.gitMgr.createRunSandbox(effectiveRepoPath, runId);
+    const sandbox = await this.gitMgr.createRunSandbox(effectiveRepoPath, runId).catch(error => {
+      secretVault.clearRun(runId);
+      throw error;
+    });
 
     // Remember user's preferred defaults (preserve existing lastRepoPath if ops run had blank repo)
     const { defaultRoleBindings } = practice ? { defaultRoleBindings: params.roleBindings } : this.db.saveConfig({

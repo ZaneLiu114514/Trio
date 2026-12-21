@@ -331,7 +331,7 @@ function nodeCache(run: TaskRun, sha: string, modelKey?: string): WorkflowRuntim
   }
   const key = digest([2, modelKey, run.id, run.repoPath, run.baselineSha, sha, run.instruction, run.userPlanFeedback,
     run.followUps, run.attachments, run.pinnedFiles, run.acceptance, run.acceptanceBaseline, run.roleBindings,
-    run.switches, run.sopExecution, run.matchedSopId, graph, run.plan, runtime.roundIndex,
+    run.switches, run.sopExecution, run.sopExecution ? run.matchedSopId : undefined, graph, run.plan, runtime.roundIndex,
     ...(run.nodeMcpDigests ? [run.nodeMcpDigests] : [])]);
   return { sha, key, outputs, targets };
 }

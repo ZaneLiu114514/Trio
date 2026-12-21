@@ -2279,3 +2279,24 @@ test('终端校验保留重复命令，第二次失败不能自动合并', async
   assert.match(run.workflowRuntime!.outputs.verify.verify_log![0].text, /exit=0[\s\S]+exit=8/);
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), run.baselineSha);
 });
+
+test('交付后提炼 SOP 不改变执行输入，原任务可以局部重跑且不误用新授权', async context => {
+  const { app, root, db, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'sop-replay'), instruction: '修改按钮颜色',
+    topology: 'scheme_a', workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const ready = await wait(id, 'ready_to_merge');
+  assert.ok(ready.workflowRuntime?.cache?.targets.coder);
+  const { sop, run } = app.promoteRunToSop(id, { name: '按钮颜色调整', checks: [] });
+  assert.equal(sop.authorizedForDeepseek, true);
+  assert.equal(canLearnWorkflowSop(run), false);
+  await app.rerunWorkflowNode(id, 'coder');
+  const replayed = await wait(id, 'ready_to_merge');
+  assert.equal(replayed.workflowRuntime?.replay?.nodeId, 'coder');
+  assert.equal(replayed.sopExecution, undefined);
+  assert.equal(replayed.matchedSopId, undefined);
+  assert.equal(replayed.capturedSopId, sop.id);
+  assert.equal(db.hasActiveSopRun(sop.id, ['ready_to_merge']), false);
+  assert.equal(db.getSopPlaybook(sop.id)?.authorizedForDeepseek, true);
+});

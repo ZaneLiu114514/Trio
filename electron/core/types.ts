@@ -514,6 +514,8 @@ export interface TaskRun {
   activeNodeIds?: string[];
   workflowRuntime?: WorkflowRuntime;
   sopCandidateId?: string;
+  /** SOP saved from the completed workflow, not an input to execution. */
+  capturedSopId?: string;
   sopExecution?: Pick<SopPlaybook, 'version' | 'steps' | 'pitfallsAndGuards'> & {
     nodeId: string;
     modelName: string;

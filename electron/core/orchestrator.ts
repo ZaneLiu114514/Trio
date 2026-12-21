@@ -517,8 +517,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (run.sopSuggestion) {
       run.sopSuggestion = { ...run.sopSuggestion, sopId: sop.id, dismissed: true };
     }
-    run.matchedSopId = sop.id;
-    run.matchedSopName = sop.name;
+    if (graph) {
+      // Capturing the result does not retroactively change what the coder ran.
+      run.capturedSopId = sop.id;
+    } else {
+      run.matchedSopId = sop.id;
+      run.matchedSopName = sop.name;
+    }
     this.emitTelemetry(
       run,
       'auto_chore',
@@ -556,7 +561,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
   upgradeSopVersion(runId: string, note?: string): { sop: SopPlaybook; run: TaskRun } {
     const run = this.mustGetRun(runId);
-    const existing = run.matchedSopId ? this.db.getSopPlaybook(run.matchedSopId) : null;
+    const sopId = run.matchedSopId ?? run.capturedSopId;
+    const existing = sopId ? this.db.getSopPlaybook(sopId) : null;
     const baseSop = existing || synthesizeSopFromRun(run, true);
     const nextVersion = baseSop.version + 1;
     const recoveryNote =

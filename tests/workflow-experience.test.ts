@@ -783,6 +783,7 @@ for (const mode of ['normal', 'manual', 'sop'] as const) {
       rounds: [], checkpoints: [], currentRoundIndex: 0 });
     if (mode === 'sop') {
       context.mock.method(db, 'getSopPlaybook', () => ({ id: 'fixture', name: '检查', version: 1, evolutionStage: 'stable',
+        authorizedForDeepseek: true, ignoredByUser: false,
         steps: [{ title: '检查', action: '只读' }], occurrenceCount: 1, pitfallsAndGuards: [] }));
       context.mock.method(db, 'upsertSopPlaybook', (s: unknown) => s);
       context.mock.method(app as any, 'invokeRunAgent', async () => ({

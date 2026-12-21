@@ -18,7 +18,7 @@ import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 function setup(context: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-experience-'));
   const db = new HubDatabase(':memory:');
-  const gitMgr = new GitWorktreeManager(path.join(root, 'worktrees'));
+  const gitMgr = new GitWorktreeManager(path.join(root, 'worktrees'), async dir => dir.startsWith(root + path.sep));
   const app = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
   context.after(() => {
     db.close();
@@ -1193,6 +1193,7 @@ test('项目误选 Git 子目录时不初始化父仓，旧记录也不能覆盖
   await assert.rejects(runGit(['rev-parse', '--verify', 'HEAD'], repo));
   assert.equal(await runGit(['diff', '--cached', '--name-only'], repo), '');
   assert.equal(fs.existsSync(path.join(nested, '.gitignore')), false);
+  await gitMgr.commitAll(repo, 'test(git): 提交父仓忽略规则');
   const task = await gitMgr.createRunSandbox(repo, 'whole-repo');
   const tree = task.worktreePath;
   fs.writeFileSync(path.join(tree, 'sample-cache.txt'), 'incoming data');
@@ -2979,4 +2980,60 @@ test('多次审批插话的文字、图片和引用文件同步累加，基线�
     ({ files: indices, texts: indices, images: indices.map(i => 'i' + i) })));
   assert.deepEqual(reset.attachments, [image(0)]);
   assert.deepEqual(reset.pinnedFiles, ['ref0.txt']);
+});
+
+test('已有 Git 仓库没有首次提交时不收录暂存、草稿或私有配置', async context => {
+  const { root, gitMgr, app } = setup(context);
+  const repoPath = path.join(root, 'unborn');
+  fs.mkdirSync(repoPath);
+  const git = (...args: string[]) => runGit(args, repoPath);
+  await git('init', '-b', 'main');
+  const source = path.join(repoPath, 'main.js');
+  fs.writeFileSync(source, 'staged');
+  await git('add', 'main.js');
+  fs.writeFileSync(source, 'local draft');
+  fs.writeFileSync(path.join(repoPath, '.gitignore'), 'dist/\n');
+  fs.writeFileSync(path.join(repoPath, '.env'), 'SAMPLE=offline\n');
+  fs.writeFileSync(path.join(repoPath, 'notes.txt'), 'local');
+  const status = await git('status', '--porcelain');
+  const config = await git('config', '--local', '--list');
+  await assert.rejects(gitMgr.createRunSandbox(repoPath, 'first-run'), /首次提交/);
+  await assert.rejects(app.createAndStartRun({ repoPath, instruction:'修改首页', topology:'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES,
+    autoRoute: { fileCount: 1 } }), /首次提交/);
+  assert.equal(await git('status', '--porcelain'), status);
+  assert.equal(await git('config', '--local', '--list'), config);
+  assert.equal(await git('show', ':main.js'), 'staged');
+  assert.equal(fs.readFileSync(source, 'utf8'), 'local draft');
+  assert.equal(await git('for-each-ref', '--format=%(refname)'), '');
+  await assert.rejects(git('rev-parse', '--verify', 'HEAD'));
+});
+
+test('导入已有普通目录需要确认，保留忽略规则和本地环境文件', async context => {
+  const { root } = setup(context);
+  const repo = path.join(root, 'new-project');
+  const trees = path.join(root, 'empty-trees');
+  fs.mkdirSync(path.join(repo, 'nested'), {recursive:true});
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'dist/\n');
+  fs.writeFileSync(path.join(repo, 'app.js'), 'initial');
+  fs.writeFileSync(path.join(repo, '.env'), 'SAMPLE=local');
+  fs.writeFileSync(path.join(repo, 'nested/.env.local'), 'SAMPLE=private');
+  let prompts = 0;
+  let consent = false;
+  const mgr = new GitWorktreeManager(trees, async dir => {
+    assert.equal(dir, repo);
+    prompts++;
+    return consent;
+  });
+  await assert.rejects(new GitWorktreeManager(trees).createRunSandbox(repo, 'unattended'), /未导入/);
+  await assert.rejects(mgr.createRunSandbox(repo, 'cancelled'), /未导入/);
+  assert.equal(fs.existsSync(path.join(repo, '.git')), false);
+  consent = true;
+  const task = await mgr.createRunSandbox(repo, 'approved');
+  assert.equal(await runGit(['ls-files'], task.worktreePath), '.gitignore\napp.js');
+  assert.equal(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8'), 'dist/\n');
+  assert.equal(fs.readFileSync(path.join(repo, '.env'), 'utf8'), 'SAMPLE=local');
+  assert.equal(fs.readFileSync(path.join(repo, 'nested/.env.local'), 'utf8'), 'SAMPLE=private');
+  await mgr.ensureGitRepository(repo);
+  assert.equal(prompts, 2);
 });

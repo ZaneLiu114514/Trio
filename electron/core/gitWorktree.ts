@@ -161,9 +161,11 @@ function validatedWorktreeFile(worktreePath: string, relativePath: string): { ab
 
 export class GitWorktreeManager {
   private worktreesBaseDir: string;
+  private confirmInitialImport?: (directory: string) => Promise<boolean>;
 
-  constructor(worktreesBaseDir: string) {
+  constructor(worktreesBaseDir: string, confirmInitialImport?: (directory: string) => Promise<boolean>) {
     this.worktreesBaseDir = worktreesBaseDir;
+    this.confirmInitialImport = confirmInitialImport;
     fs.mkdirSync(this.worktreesBaseDir, { recursive: true });
   }
 
@@ -284,6 +286,15 @@ export class GitWorktreeManager {
     return ref.slice('refs/heads/'.length);
   }
 
+  async existingSource(repoPath: string) {
+    await this.assertRepositoryRoot(repoPath);
+    const branch = await this.currentSourceBranch(repoPath);
+    const headSha = await runGit(['rev-parse', '--verify', 'HEAD^{commit}'], repoPath).catch(() => {
+      throw new Error('当前 Git 分支没有可用的提交。请先核对暂存和忽略文件，完成首次提交或切换到已有提交的分支。');
+    });
+    return { branch, headSha };
+  }
+
   async ensureGitRepository(repoPath: string): Promise<{ branch: string; headSha: string }> {
     if (!fs.existsSync(repoPath)) {
       fs.mkdirSync(repoPath, { recursive: true });
@@ -294,39 +305,37 @@ export class GitWorktreeManager {
       return undefined;
     });
     if (inside === 'false') throw new Error('请选择非裸 Git 仓库根目录，不能直接使用 Git 元数据目录。');
-    if (inside === 'true') {
-      await this.assertRepositoryRoot(repoPath);
-    } else {
+    const source = inside === 'true' ? await this.existingSource(repoPath) : undefined;
+    if (!source) {
+      const populated = fs.readdirSync(repoPath).length > 0;
+      if (populated && !await this.confirmInitialImport?.(repoPath))
+        throw new Error('未导入已有文件。请检查忽略规则并完成首次提交，或确认导入后重试。');
+      if (fs.existsSync(path.join(repoPath, '.git'))) throw new Error('项目的 Git 状态已改变，请重新选择。');
       await runGit(['init', '-b', 'main'], repoPath).catch(async () => {
         await runGit(['init'], repoPath);
       });
       await runGit(['config', 'user.name', 'AI-Hub-Orchestrator'], repoPath);
       await runGit(['config', 'user.email', 'ai-hub@local.dev'], repoPath);
       await runGit(['config', 'core.longpaths', 'true'], repoPath);
+      const gitignorePath = path.join(repoPath, '.gitignore');
+      if (!fs.existsSync(gitignorePath)) {
+        fs.writeFileSync(gitignorePath, 'node_modules/\ndist/\n.env\n.env.*\n', { flag: 'wx' });
+      }
+      // An empty project authorizes only the generated ignore file. Never stage
+      // unrelated files arriving during initialization or local environment files.
+      if (populated) await runGit(['add', '-A', '--', '.', ':(glob,exclude,icase)**/.env*'], repoPath);
+      else await runGit(['add', '--', '.gitignore'], repoPath);
+      await runGit(['commit', '--allow-empty', '-m', 'chore: 初始化项目基线'], repoPath);
+      return this.existingSource(repoPath);
     }
 
-    const branch = await this.currentSourceBranch(repoPath);
     // Ensure local git user identity exists for commits if global config lacks one
     await runGit(['config', 'user.name'], repoPath).catch(async () => {
       await runGit(['config', 'user.name', 'AI-Hub-Orchestrator'], repoPath);
       await runGit(['config', 'user.email', 'ai-hub@local.dev'], repoPath);
     });
 
-    let headSha = '';
-    try {
-      headSha = (await runGit(['rev-parse', 'HEAD'], repoPath)).trim();
-    } catch {
-      // Repository has zero commits: create an initial baseline commit
-      const gitignorePath = path.join(repoPath, '.gitignore');
-      if (!fs.existsSync(gitignorePath)) {
-        fs.writeFileSync(gitignorePath, 'node_modules/\ndist/\n.env\n', 'utf-8');
-      }
-      await runGit(['add', '-A'], repoPath);
-      await runGit(['commit', '--allow-empty', '-m', 'chore: initialize repository baseline'], repoPath);
-      headSha = (await runGit(['rev-parse', 'HEAD'], repoPath)).trim();
-    }
-
-    return { branch, headSha };
+    return source;
   }
 
   async createRunSandbox(

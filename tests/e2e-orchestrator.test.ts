@@ -744,7 +744,7 @@ async function testFiveStage1BackendEnhancements(): Promise<void> {
   );
 
   const db = new HubDatabase(dbPath);
-  const gitMgr = new GitWorktreeManager(wtDir);
+  const gitMgr = new GitWorktreeManager(wtDir, async dir => dir === repoPath);
   const orchestrator = new ControlPlaneOrchestrator({
     db,
     gitMgr,
@@ -3651,7 +3651,7 @@ async function testWorkflowSop(): Promise<void> {
 async function testIndependentDelivery(): Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-acceptance-'));
   const db = new HubDatabase(path.join(root, 'state.sqlite'));
-  const gitMgr = new GitWorktreeManager(path.join(root, 'worktrees'));
+  const gitMgr = new GitWorktreeManager(path.join(root, 'worktrees'), async dir => dir.startsWith(root + path.sep));
   const orchestrator = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
   const create = (name: string, criteria: string, command: string, graph?: WorkflowGraph) => orchestrator.createAndStartRun({
     instruction: '修改按钮颜色', repoPath: path.join(root, name), topology: 'scheme_a',

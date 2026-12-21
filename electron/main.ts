@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BrowserWindow, Menu, Tray, app, globalShortcut } from 'electron';
+import { BrowserWindow, Menu, Tray, app, dialog, globalShortcut } from 'electron';
 import { HubDatabase, type AppPersistedConfig } from './core/db.ts';
 import { GitWorktreeManager } from './core/gitWorktree.ts';
 import { mcpManager } from './core/mcpManager.ts';
@@ -219,7 +219,14 @@ function startApplication(): void {
   const worktreesDir = path.join(dataRoot, 'worktrees');
 
   db = new HubDatabase(dbPath);
-  const gitMgr = new GitWorktreeManager(worktreesDir);
+  const gitMgr = new GitWorktreeManager(worktreesDir, async directory => {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning', buttons: ['取消', '初始化并导入'], defaultId: 0, cancelId: 0,
+      message: '此文件夹已有文件，是否创建 Git 仓库并提交？',
+      detail: directory + '\n\nTrio 将把未被 Git 忽略的文件（.env 开头的文件除外）纳入首次本地提交和任务沙箱。请先排除凭据、私有文件及草稿。可取消并自行提交需要的文件。',
+    });
+    return response === 1;
+  });
   const orchestrator = new ControlPlaneOrchestrator({
     db,
     gitMgr,

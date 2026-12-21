@@ -244,6 +244,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     fs.mkdirSync(path.join(repoPath, 'backend'));
     fs.writeFileSync(path.join(repoPath, 'backend/service.ts'),
       'export interface TaskInput { title: string; priority: number; }\nexport function computePriorityScore(items: TaskInput[]): number {\n  return items.reduce((sum, item) => sum + item.priority, 0) / items.length;\n}\n');
+    await runGit(['add', '--', 'backend/service.ts'], repoPath);
+    await runGit(['commit', '-m', 'test(practice): 准备新手练习项目'], repoPath);
     const workflowGraph = structuredClone(SCENARIOS.find(graph => graph.id === 'regression')!);
     workflowGraph.name = '新手体验 · 修复空列表';
     workflowGraph.nodes = workflowGraph.nodes.filter(node => node.kind !== 'tool_agent');
@@ -290,7 +292,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     // Automatic routing can make a paid model request before creating the worktree.
     const selectedRoot = params.repoPath?.trim();
     if (params.autoRoute && !params.workflowGraph && selectedRoot && fs.existsSync(path.join(selectedRoot, '.git'))) {
-      await this.gitMgr.currentSourceBranch(selectedRoot);
+      await this.gitMgr.existingSource(selectedRoot);
     }
     const { maskedText } = secretVault.extractAndMask(runId, rawInstruction);
     const maskedCriteria = secretVault.extractAndMask(runId, criteria).maskedText;

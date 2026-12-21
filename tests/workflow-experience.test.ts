@@ -2381,3 +2381,44 @@ test('待合并时直接追加含脱敏字段的消息要保留计数并禁用�
   assert.ok(!JSON.stringify(changed).includes('demo_placeholder'));
   await assert.rejects(app.rerunWorkflowNode(id, 'coder'), /缓存已失效/);
 });
+
+test('单文件差异区分同名路径及重命名，不受 Git 颜色和路径前缀影响', async context => {
+  const { root, gitMgr } = setup(context);
+  const { build } = await import('esbuild');
+  const { createRequire } = await import('node:module');
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const code = fs.readFileSync('src/components/InspectorDrawer.tsx', 'utf8');
+  const bundle = await build({
+    stdin: { contents: code + '\nexport { UnifiedDiffViewer, diffFileNames };', resolveDir: path.resolve('src/components'), loader: 'tsx' },
+    bundle: true, platform: 'node', format: 'cjs', jsx: 'automatic', write: false, external: ['react', 'react-dom'],
+    logLevel: 'silent',
+  });
+  const mod = { exports: {} as { UnifiedDiffViewer: import('react').ComponentType<{ patch: string; filterFile: string }>;
+    diffFileNames: (patch: string) => string[] } };
+  new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(mod, mod.exports, createRequire(import.meta.url));
+  const repo = path.join(root, 'diff');
+  fs.mkdirSync(path.join(repo, 'version b'), { recursive: true });
+  await runGit(['init', '-b', 'main'], repo);
+  const write = (file: string, value: string) => fs.writeFileSync(path.join(repo, file), value + '\n');
+  write('readme.txt', 'root-before');
+  write('version b/readme.txt', 'nested-before');
+  write('before.txt', 'rename-me');
+  const base = await gitMgr.commitAll(repo, 'test(git): 准备路径样本');
+  write('readme.txt', 'root-after');
+  write('version b/readme.txt', 'nested-after');
+  fs.renameSync(path.join(repo, 'before.txt'), path.join(repo, 'version b/新名称.txt'));
+  const head = await gitMgr.commitAll(repo, 'test(git): 修改同名文档和移动文件');
+  for (const [key, value] of [['diff.noprefix', 'false'], ['diff.noprefix', 'true'], ['color.diff', 'always']]) {
+    await runGit(['config', key, value], repo);
+    const { diffPatch: patch, changedFiles } = await gitMgr.readDiff(repo, base, head);
+    assert.deepEqual(mod.exports.diffFileNames(patch), changedFiles);
+    assert.doesNotMatch(patch, /\x1b\[/);
+    for (const [filterFile, marker] of [['readme.txt', 'root-after'], ['version b/readme.txt', 'nested-after'],
+      ['version b/新名称.txt', 'rename to version b/新名称.txt']]) {
+      const html = renderToStaticMarkup(createElement(mod.exports.UnifiedDiffViewer, { patch, filterFile }));
+      assert.equal(html.split('diff --git ').length - 1, 1);
+      assert.ok(html.includes(marker));
+    }
+  }
+});

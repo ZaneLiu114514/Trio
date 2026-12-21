@@ -404,8 +404,9 @@ export class GitWorktreeManager {
 
   async readDiff(worktreePath: string, baseSha: string, headSha?: string) {
     const range = headSha ? [baseSha, headSha] : [baseSha];
-    const diffPatch = await runGit(['diff', '--find-renames', '--unified=4', ...range], worktreePath);
-    const namesRaw = await runGit(['diff', '--find-renames', '--name-only', '-z', ...range], worktreePath);
+    const args = ['diff', '--find-renames', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
+    const diffPatch = await runGit([...args, '--unified=4', ...range, '--'], worktreePath);
+    const namesRaw = await runGit([...args, '--name-only', '-z', ...range, '--'], worktreePath);
     const changedFiles = namesRaw.split('\0').filter(Boolean);
 
     return { diffPatch, changedFiles };

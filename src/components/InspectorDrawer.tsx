@@ -63,18 +63,33 @@ const nodeStatusLabels: Record<WorkflowNodeRunState['status'], string> = {
   bypassed: '已旁路', waiting: '待确认', reworking: '返工中',
 };
 
-function fileFromDiffHeader(header: string): string {
-  const quoted = header.match(/ ("b\/(?:[^"\\]|\\.)*")$/)?.[1];
-  if (quoted) {
-    try { return (JSON.parse(quoted) as string).slice(2); } catch { return ''; }
+function unquoteGitPath(value: string) {
+  if (!value.startsWith('"')) return value;
+  try { return JSON.parse(value) as string; } catch { return ''; }
+}
+
+// An unquoted path can itself contain " b/". Only renames/copies have
+// different source and destination names; Git supplies their path separately.
+function diffSectionPath(section: string): string {
+  const moved = section.match(/^(?:rename|copy) to (.+)$/m);
+  if (moved) return unquoteGitPath(moved[1]);
+  const header = section.split(/\r?\n/, 1)[0].replace(/^diff --git /, '');
+  const middle = (header.length - 1) / 2;
+  if (Number.isInteger(middle) && header[middle] === ' ') {
+    const left = unquoteGitPath(header.slice(0, middle));
+    const right = unquoteGitPath(header.slice(middle + 1));
+    if (left === right) return right; // Older snapshots without prefixes.
+    if (left.startsWith('a/') && right === 'b/' + left.slice(2)) return right.slice(2);
   }
-  const start = header.lastIndexOf(' b/');
-  return start < 0 ? '' : header.slice(start + 3);
+  return '';
+}
+
+function diffSections(patch: string) {
+  return patch.split(/\r?\n(?=diff --git )/).filter(section => section.startsWith('diff --git '));
 }
 
 function diffFileNames(patch: string): string[] {
-  return patch.split(/\r?\n/).filter((line) => line.startsWith('diff --git '))
-    .map(fileFromDiffHeader).filter(Boolean);
+  return [...new Set(diffSections(patch).map(diffSectionPath).filter(Boolean))];
 }
 
 const UnifiedDiffViewer: React.FC<{ patch: string; filterFile: string | null }> = ({
@@ -82,17 +97,9 @@ const UnifiedDiffViewer: React.FC<{ patch: string; filterFile: string | null }> 
   filterFile,
 }) => {
   const lines = useMemo(() => {
-    const raw = (patch || '').split(/\r?\n/);
-    if (!filterFile) return raw;
-    const out: string[] = [];
-    let include = false;
-    for (const line of raw) {
-      if (line.startsWith('diff --git ')) {
-        include = fileFromDiffHeader(line) === filterFile;
-      }
-      if (include) out.push(line);
-    }
-    return out;
+    if (!filterFile) return (patch || '').split(/\r?\n/);
+    return diffSections(patch).filter(section => diffSectionPath(section) === filterFile)
+      .flatMap(section => section.split(/\r?\n/));
   }, [patch, filterFile]);
 
   if (!patch.trim()) {

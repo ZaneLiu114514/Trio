@@ -1326,6 +1326,7 @@ test('并行分支返工使其他分支的校验和复核失效，失败版本�
     if (opts.userPrompt.includes('WRITE_NOTES')) fs.writeFileSync(path.join(opts.cwd, 'notes.txt'), 'notes');
     else {
       writes++;
+      if (writes === 2) assert.match(opts.userPrompt, /FIX_COLOR/);
       fs.writeFileSync(path.join(opts.cwd, 'color.txt'), writes === 1 ? 'blue' : 'grey');
     }
     return { finalText: 'done' };

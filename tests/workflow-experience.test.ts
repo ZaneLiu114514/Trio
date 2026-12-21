@@ -3247,3 +3247,36 @@ test('npm 子目录与工作区验收保护按实际启动目录解析脚本', a
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), base);
   }
 });
+
+test('剔除唯一文件后完成零改动交付，不合并临时历史或提供撤销', async context => {
+  const { app, root, wait, db } = setup(context);
+  const repoPath = path.join(root, 'last-file');
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    fs.writeFileSync(path.join(opts.cwd, 'scratch.txt'), 'draft');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction:'写草稿', topology:'scheme_a',
+    workflowGraph:structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    switches:{ ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass:false, requirePlanApproval:false } });
+  const ready = await wait(id, 'ready_to_merge');
+  const { run } = await app.discardRunFile(id, 'scratch.txt', ready.finalDiffSha);
+  assert.equal(canLearnWorkflowSop(run), false);
+  assert.throws(() => app.previewWorkflowSop(id), /仅可提炼/);
+  assert.deepEqual(run.finalChangedFiles, []);
+  assert.equal(run.finalDiffPatch, '');
+  assert.equal(run.status, 'completed_merged');
+  assert.equal(run.mergedCommitSha, undefined);
+  assert.equal(run.mergeParents, undefined);
+  const [{ html }] = await renderDeliveryViews(run);
+  assert.match(html, /已完成，无文件变更/);
+  assert.doesNotMatch(html, /合并回主|撤销合并/);
+  await assert.rejects(app.revertMergedRun(id), /没有可核对/);
+  // Earlier versions persisted empty deliveries as ready to merge.
+  db.upsertRun({ ...run, status: 'ready_to_merge' });
+  const reopened = await app.mergeRunToMainRepo(id, run.finalDiffSha);
+  assert.equal(reopened.status, 'completed_merged');
+  assert.equal(reopened.mergedCommitSha, undefined);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), ready.baselineSha);
+  assert.equal(await runGit(['log', '--format=%H', 'HEAD', '--', 'scratch.txt'], repoPath), '');
+});

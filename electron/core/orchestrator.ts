@@ -1164,6 +1164,17 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         if (state) Object.assign(state, { status: 'pending', summary: '交付内容已变化，旧签发失效。' });
       }
     }
+    if (!diff.changedFiles.length && run.status === 'ready_to_merge') {
+      run.status = 'completed_merged';
+      run.activeStageSlot = undefined;
+      run.activeNodeIds = [];
+      run.mergedCommitSha = undefined;
+      run.mergeParents = undefined;
+      run.sopSuggestion = undefined;
+      run.statusMessage = '已完成，无文件变更。未向主分支合入提交。';
+      this.broadcastRun(run);
+      return run;
+    }
     if (invalidateWorkspaceChecks(run, sha)) {
       this.broadcastRun(run);
       return run;
@@ -1179,7 +1190,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   private async mergeSandbox(run: TaskRun): Promise<TaskRun> {
     await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
     const sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
-    if (sha !== (run.finalDiffSha ?? run.deliveryEvidence?.sha) ||
+    if (run.finalChangedFiles?.length === 0 || sha !== (run.finalDiffSha ?? run.deliveryEvidence?.sha) ||
         (run.deliveryEvidence && run.deliveryEvidence.sha !== sha)) return this.refreshDelivery(run, sha);
     if (run.acceptance && (run.deliveryEvidence?.sha !== sha || run.deliveryEvidence.decision === 'pending')) {
       return this.requestFreshAcceptance(run);

@@ -92,6 +92,7 @@ export function hasSkippedChecks(run: TaskRun) {
 }
 
 export function canLearnWorkflowSop(run: TaskRun) {
+  if (run.finalChangedFiles?.length === 0 && (!run.deliveryEvidence || run.deliveryEvidence.sha !== run.finalDiffSha)) return false;
   return !run.practice && !hasSkippedChecks(run) && !hasPlanOverride(run) && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
     && !run.matchedSopId && !run.capturedSopId && !run.followUps?.length && run.finalAudit?.passed !== false && !run.workflowRuntime?.finalForced?.length
     && run.deliveryEvidence?.decision !== 'waived' && run.deliveryEvidence?.decision !== 'pending'

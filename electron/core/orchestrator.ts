@@ -3175,7 +3175,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           summary: preAuditRes.finalText.slice(0, 400),
         });
 
-        const prePassed = parsedPre.approved === true && missingArtifacts.length === 0;
+        const reported = parsedPre.missingArtifacts;
+        const clear = reported === undefined || (Array.isArray(reported) && reported.length === 0);
+        const prePassed = parsedPre.approved === true && clear && missingArtifacts.length === 0;
 
         if (!prePassed) {
           run = this.mustGetRun(runId);
@@ -3188,7 +3190,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             'auditor_algo_core',
             'warning',
             '⚠️ 高危/不可逆步骤前置审计拦截：已阻断后续不可逆操作！',
-            `${parsedPre.summary || '检测到前置产物缺失或校验异常'}\n确定性检查: ${deterministicReport}`,
+            [parsedPre.summary || '检测到前置产物缺失或校验异常',
+              !clear && (Array.isArray(reported) && reported.every(path => typeof path === 'string')
+                ? '审核报告缺失产物：' + reported.join(', ') : '审核返回的缺失产物列表无效。'),
+              '确定性检查: ' + deterministicReport].filter(Boolean).join('\n'),
           );
           this.broadcastRun(run);
           this.emit('attention_needed', {
@@ -3314,6 +3319,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       { approved: false },
     );
     const parsedAstraPost = parseFinalAudit(astraPostRes.finalText);
+    const passed = parsedAstraPost.passed && parsedCarbonPost.approved === true;
+    const details = [
+      { name: carbonSpec.displayName, ok: parsedCarbonPost.approved, summary: parsedCarbonPost.executiveSummary },
+      { name: astraSpec.displayName, ok: parsedAstraPost.passed, summary: parsedAstraPost.executiveSummary },
+    ].map(({ name, ok, summary }) => `${name} ${ok === true ? '通过' : '未通过'}${typeof summary === 'string' && summary.trim() ? ' · ' + summary : ''}`);
 
     run = this.mustGetRun(runId);
     run.finalDiffSha = finalDiffSha;
@@ -3322,16 +3332,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.finalAudit = {
       timestamp: new Date().toISOString(),
       auditorModel: `${carbonSpec.displayName} × ${astraSpec.displayName}`,
-      passed: parsedAstraPost.passed === true && parsedCarbonPost.approved === true,
-      executiveSummary:
-        parsedAstraPost.executiveSummary ||
-        (typeof parsedCarbonPost.executiveSummary === 'string' && parsedCarbonPost.executiveSummary) ||
-        'SOP 全阶段执行与终局双审通过，交付产物完整且收尾状态干净。',
-      algorithmicComplexityVerdict:
-        parsedAstraPost.algorithmicComplexityVerdict || 'SOP 自动化执行零偏离',
-      securityAndConcurrencyVerdict:
-        parsedAstraPost.securityAndConcurrencyVerdict ||
-        '凭据全程内存脱敏，高危步骤经前置审计放行并完成收尾确认',
+      passed,
+      executiveSummary: [passed ? 'SOP 终局双审通过。' : 'SOP 终局双审未通过。', ...details].join('\n'),
+      algorithmicComplexityVerdict: parsedAstraPost.algorithmicComplexityVerdict || '未提供专项结论',
+      securityAndConcurrencyVerdict: parsedAstraPost.securityAndConcurrencyVerdict || '未提供专项结论',
       residualRisks: Array.isArray(parsedAstraPost.residualRisks)
         ? parsedAstraPost.residualRisks
         : [],

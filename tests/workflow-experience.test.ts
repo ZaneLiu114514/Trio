@@ -2882,3 +2882,55 @@ test('并行后置命令新增文件后复验旧结论，失败或持续新增�
     }
   }
 });
+
+test('SOP 审核以缺失产物和拒绝为准，待裁决时不重复派发', async context => {
+  const { app, root, db } = setup(context);
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  for (const mode of ['missing', 'malformed', 'wait', 'reject', 'partial', 'pass']) {
+    const now = new Date('2026-12-22T02:00:00Z');
+    const sop = db.upsertSopPlaybook({
+      ...parseSkillMarkdownToSop('---\nname: report-' + mode + '\n---\n## 标准步骤\n1. 检查: 核对示例\n2. 收尾: 模拟关机'),
+      authorizedForDeepseek: true,
+      schedule: { enabled: true, intervalMinutes: 1, defaultInstruction: '审计示例', targetRepoPath: path.join(root, mode) },
+    });
+    assert.ok(sop.steps.some(step => step.isDestructive));
+    const calls: string[] = [];
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string }) => {
+      calls.push(opts.purposeTag);
+      if (opts.purposeTag === 'sop_pre_destructive_audit') return { finalText: JSON.stringify({
+        approved: mode !== 'wait', summary: 'report', missingArtifacts: mode === 'missing' ? ['summary.txt'] : mode === 'malformed' ? 'report' : [],
+      }) };
+      if (opts.purposeTag === 'sop_post_audit_carbon') return { finalText: JSON.stringify({ approved: mode === 'pass' }) };
+      if (opts.purposeTag === 'sop_post_audit_astra') return { finalText: JSON.stringify({ passed: mode !== 'reject',
+        executiveSummary: mode === 'partial' ? '完成核对' : undefined }) };
+      return { finalText: 'ok' };
+    });
+    const [id] = await scheduler.tickNow(now);
+    await app['pipelineStops'].get(id);
+    const row = db.getRun(id)!;
+    if (['missing', 'malformed', 'wait'].includes(mode)) {
+      assert.ok(!calls.includes('sop_execute_destructive'));
+      assert.equal(row.status, 'waiting_human_arbitration');
+      if (mode === 'missing') assert.ok(db.listEvents(id).some(e => e.content.includes('summary.txt')));
+      const duplicate = await scheduler.tickNow(new Date(now.getTime() + 61_000));
+      for (const runId of duplicate) await app['pipelineStops'].get(runId);
+      assert.deepEqual(duplicate, []);
+    } else {
+      assert.ok(calls.includes('sop_execute_destructive'));
+      assert.equal(row.finalAudit?.passed, mode === 'pass');
+      if (mode !== 'pass') {
+        assert.equal(row.status, 'paused');
+        assert.match(row.finalAudit!.executiveSummary, /未通过/);
+        const [, inspector] = await renderDeliveryViews(row);
+        assert.ok(inspector.html.includes('SOP 终局双审未通过'));
+        assert.match((await app.exportPrBundle(id)).prMarkdown, /FAILED[\s\S]*SOP 终局双审未通过/);
+        assert.doesNotMatch(JSON.stringify(row.finalAudit), /终局双审通过|零偏离|完成收尾确认/);
+      }
+    }
+    db.deleteSopPlaybook(sop.id);
+    agent.mock.restore();
+  }
+});

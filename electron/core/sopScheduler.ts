@@ -22,6 +22,8 @@ const ACTIVE_RUN_STATUSES = new Set<RunStatus>([
   'executing_round',
   'cross_reviewing',
   'final_auditing',
+  'waiting_plan_approval',
+  'waiting_human_arbitration',
 ]);
 
 export class SopScheduler {

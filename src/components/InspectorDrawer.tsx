@@ -352,7 +352,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     ) : (
                       <XCircle className="w-3 h-3 text-rose-400" />
                     )}
-                    #{rev.attempt}
+                    #{rev.attempt}{rev.waived && ' · 人工放行'}
                   </button>
                 ))}
               </div>

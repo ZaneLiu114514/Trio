@@ -1,5 +1,6 @@
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
 import type { DeliveryEvidence, TaskRun } from './types.ts';
+import { allCodeGatesPassed } from './workflowCatalog.ts';
 
 const checkPath = /(^|\/)(?:__tests__|tests?|specs?|\.github\/workflows|\.circleci|testdata|fixtures)\/|(^|\/)(?:test_.*|.*(?:[._-](?:spec|test|tests)|Test|Tests)\.[^.]+|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig(?:\..+)?\.json|conftest\.py|setup\.cfg|requirements[^/]*\.txt|pyproject\.toml|pytest\.ini|tox\.ini|pom\.xml|build\.gradle(?:\.kts)?|Cargo\.toml|Makefile|(?:jest|vitest|playwright|cypress)\.config\..+|\.gitlab-ci\.yml)$/i;
 
@@ -49,5 +50,5 @@ export function canAutoMerge(run: TaskRun) {
   return !run.practice && evidence && evidence.commandStatus === 'passed' && !!run.acceptance?.command && evidence.decision === 'not_required' && !evidence.changedChecks.length
     && evidence.sha === run.rounds.at(-1)?.latestCommitSha
     && !run.workflowRuntime?.finalForced?.length && run.rounds.length > 0
-    && run.rounds.every(record => record.verificationStatus === 'passed' && record.crossReviews.at(-1)?.gatePassed !== false);
+    && run.rounds.every(record => record.status === 'passed' && record.verificationStatus === 'passed' && allCodeGatesPassed(record));
 }

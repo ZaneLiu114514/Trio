@@ -10,8 +10,8 @@ import { GitWorktreeManager, runGit } from '../electron/core/gitWorktree.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import type { RunStatus } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
-import { SCENARIOS } from '../electron/core/workflowCatalog.ts';
-import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG } from '../electron/core/workflowGraph.ts';
+import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop } from '../electron/core/workflowCatalog.ts';
+import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG, makeWorkflowNode } from '../electron/core/workflowGraph.ts';
 import { executeWorkflowGraphRun } from '../electron/core/graphEngine.ts';
 import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 
@@ -112,7 +112,6 @@ test('合并后再追问的基线检查点指向最新主线，重跑保留先�
   assert.deepEqual(repeated.finalChangedFiles, []);
   assert.equal(repeated.baselineSha, tip);
   assert.equal(fs.readFileSync(path.join(repeated.worktreePath, 'independent.txt'), 'utf8'), 'independent');
-  assert.ok(!repeated.finalChangedFiles?.includes('independent.txt'));
   assert.equal(await runGit(['rev-parse', next.integrationBranch], repoPath), next.finalDiffSha);
   assert.notEqual(repeated.integrationBranch, next.integrationBranch);
 });
@@ -136,6 +135,57 @@ test('清理和已合并追问保留被忽略的本地文件，新工作树仍�
   await app.mergeRunToMainRepo(run.id);
   assert.equal((await app.cleanupFinishedWorktrees()).removedCount, 1);
   assert.equal(fs.readFileSync(local, 'utf8'), 'SAMPLE_ONLY=fixture');
+});
+
+test('串联门禁前一项人工放行后不能自动合并、复用或提炼 SOP', async context => {
+  const { app, db, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.edges = graph.edges.filter(edge => edge.target !== 'delivery');
+  const link = (source: string, target: string, sourcePort = 'workspace', targetPort = sourcePort) =>
+    graph.edges.push({ id: 'e' + graph.edges.length, source, target, sourcePort, targetPort });
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify',
+    { commands: ['git rev-parse HEAD'], usePlanVerificationCommands: false }));
+  link('coder', 'verify');
+  for (const [review, gate, source] of [['r1', 'gate1', 'verify'], ['r2', 'gate2', 'gate1']]) {
+    graph.nodes.push(makeWorkflowNode('reviewer', review, 0, 0, review,
+      { auditFocus: review === 'r1' ? 'architecture' : 'algorithm' }),
+      makeWorkflowNode('code_consensus_gate', gate, 0, 0, gate, { maxReworkLoops: 1 }));
+    link(source, review);
+    link(source, gate);
+    link(review, gate, 'verdict', 'verdicts');
+  }
+  link('gate2', 'delivery');
+  graph.nodes.find(n => n.id === 'delivery')!.config.autoMergeOnPass = true;
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag.startsWith('cross_review')) {
+      const approved = opts.purposeTag.includes('astra');
+      return { finalText: JSON.stringify({ approved, summary: 'review', findings: approved ? [] :
+        [{ severity: 'blocker', file: 'sample.txt', detail: 'revise', suggestedFix: 'revise' }] }) };
+    }
+    fs.writeFileSync(path.join(opts.cwd, 'sample.txt'), 'sample');
+    return { finalText: 'done' };
+  });
+  const repoPath = path.join(root, 'gates');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'modify code', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: true, requirePlanApproval: false, enableAutoSopRouting: false },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+  assert.equal((await wait(id, 'waiting_human_arbitration')).workflowRuntime?.waiting?.nodeId, 'gate1');
+  await app.resolveHumanArbitration(id, 'force_pass_round');
+  const row = await wait(id, 'ready_to_merge');
+  assert.equal(row.nodeStates?.gate1.status, 'waived');
+  assert.equal(row.nodeStates?.gate2.status, 'passed');
+  assert.equal(row.deliveryEvidence?.commandStatus, 'passed');
+  assert.equal(fs.existsSync(path.join(repoPath, 'sample.txt')), false);
+  assert.equal(row.workflowRuntime?.cache, undefined);
+  assert.equal(canLearnWorkflowSop(row), false);
+  assert.match((await app.exportPrBundle(id)).prMarkdown, /BLOCKED \(human override\)/);
+  const history = db.getRun(id)!.rounds[0];
+  assert.ok(history.crossReviews.some(review => review.workflowGateId === 'gate1' && review.waived));
+  for (const review of history.crossReviews) delete review.waived;
+  assert.equal(allCodeGatesPassed(history), false);
+  history.crossReviews.push({ ...history.crossReviews[0], gatePassed: true });
+  assert.equal(allCodeGatesPassed(history), true);
 });
 
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {

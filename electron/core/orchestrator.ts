@@ -1,6 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
-import { SCENARIOS, canLearnWorkflowSop, finalAuditWaived, supportsWorkflowSop } from './workflowCatalog.ts';
+import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditWaived, supportsWorkflowSop } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
@@ -1793,7 +1793,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             if (snapshot.sopExecution && !snapshot.sopExecution.recorded && snapshot.matchedSopId) {
               const used = this.db.getSopPlaybook(snapshot.matchedSopId);
               if (used && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'
-                && !snapshot.workflowRuntime?.finalForced?.length && !snapshot.rounds.some(round => round.verificationStatus === 'waived')) {
+                && !snapshot.workflowRuntime?.finalForced?.length && snapshot.rounds.every(round => round.verificationStatus !== 'waived' && allCodeGatesPassed(round))) {
                 this.db.upsertSopPlaybook({ ...used, occurrenceCount: used.occurrenceCount + 1,
                   stats: { ...used.stats, successCount: used.stats.successCount + 1 } });
               }
@@ -3350,7 +3350,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         continue;
       }
       for (const cr of round.crossReviews) {
-        const gate = cr.gatePassed ? 'PASSED' : 'BLOCKED';
+        const gate = cr.waived ? 'BLOCKED (human override)' : cr.gatePassed ? 'PASSED' : 'BLOCKED';
         crossReviewRows.push(
           `| ${title} | #${cr.attempt} | ${cr.changedFiles.length} | ${verdict(cr.carbonReport)} | ${verdict(cr.astraReport)} | ${verdict(cr.claudeReport)} | ${cr.blockingCount} | ${gate} |`,
         );

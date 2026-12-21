@@ -312,6 +312,7 @@ export interface SingleReviewerReport {
 
 export interface DualCrossReviewResult {
   workflowGateId?: string;
+  waived?: boolean;
   workflowReports?: SingleReviewerReport[];
   attempt: number;
   timestamp: string;

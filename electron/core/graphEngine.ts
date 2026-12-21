@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { canAutoMerge, collectDeliveryEvidence, runAcceptanceCheck } from './deliveryEvidence.ts';
+import { allCodeGatesPassed } from './workflowCatalog.ts';
 import type { RoleTurnOptions } from './drivers/index.ts';
 import { assertWriteAllowed, getToolDeclarations, resolveSafePath, type DeepseekToolDelegateFn } from './drivers/sandboxTools.ts';
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
@@ -215,7 +216,7 @@ function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
     || runtime.waiting || runtime.finalForced?.length || run.deliveryEvidence?.decision === 'waived'
     || !run.rounds.length || runtime.roundIndex !== run.rounds.length - 1 || run.currentRoundIndex !== run.rounds.length
     || run.rounds.some(record => record.status !== 'passed' || record.verificationStatus === 'waived'
-      || record.crossReviews.at(-1)?.gatePassed === false)) return;
+      || !allCodeGatesPassed(record))) return;
   const { walk, roundNodes, deliveries, used } = workflowPhases(graph);
   const outputs: Record<string, string> = Object.create(null);
   const targets: Record<string, string[]> = Object.create(null);
@@ -1116,6 +1117,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (approve) {
       if (waiting.kind === 'plan') out[node.id] = { plan: planFor(node) };
       if (waiting.kind === 'code') {
+        const review = activeRound().crossReviews.findLast(item => item.workflowGateId === node.id);
+        if (!review || review.gatePassed) throw new Error('找不到待人工放行的代码审核记录。');
+        review.waived = true;
         const approvedWorkspace = await workspace(node);
         approvedWorkspace.verifications = approvedWorkspace.verifications.map((item) => ({
           ...item, humanApproved: !item.passed || item.humanApproved,
@@ -1128,7 +1132,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         (runtime.finalForced ??= []).push(node.id);
         out[node.id] = { done: true };
       }
-      finish(node, waiting.kind === 'verify' || waiting.kind === 'final' ? 'waived' : 'passed',
+      finish(node, waiting.kind === 'plan' ? 'passed' : 'waived',
         waiting.kind === 'final' ? '终审未通过，人工放行' : '人工确认放行');
     } else {
       if (guidance) run.userPlanFeedback = [run.userPlanFeedback, guidance].filter(Boolean).join('\n');

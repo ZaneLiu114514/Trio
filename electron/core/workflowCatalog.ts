@@ -59,12 +59,22 @@ export function finalAuditLabel(run: TaskRun): string {
   return run.finalAudit?.passed ? '终局签发通过' : '终审未通过';
 }
 
+/** A later review supersedes only an earlier attempt at the same gate. */
+export function allCodeGatesPassed(round: TaskRun['rounds'][number]) {
+  const latest = new Map<string, boolean>();
+  for (const review of round.crossReviews) {
+    if (review.waived) return false;
+    latest.set(review.workflowGateId ?? '', review.gatePassed);
+  }
+  return [...latest.values()].every(Boolean);
+}
+
 export function canLearnWorkflowSop(run: TaskRun) {
   return !run.practice && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
     && !run.matchedSopId && !run.followUps?.length && !run.workflowRuntime?.finalForced?.length
     && run.deliveryEvidence?.decision !== 'waived' && run.deliveryEvidence?.decision !== 'pending'
     && run.rounds.length > 0 && run.rounds.every(round => round.status === 'passed'
-      && !['waived', 'failed'].includes(round.verificationStatus ?? '') && round.crossReviews.at(-1)?.gatePassed !== false);
+      && !['waived', 'failed'].includes(round.verificationStatus ?? '') && allCodeGatesPassed(round));
 }
 
 export function supportsWorkflowSop(graph: WorkflowGraph) {

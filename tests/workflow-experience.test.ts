@@ -2577,3 +2577,36 @@ test('自定义审计节点能调用已连接的按需工具，委派始终只�
   assert.equal(done.nodeStates!.docs.status, 'passed');
   assert.equal(done.rounds[0].crossReviews[0].gatePassed, true);
 });
+
+test('变基前检查每个待重放提交，保护先新增后删除的路径下的本地文件', async context => {
+  const { root, gitMgr } = setup(context);
+  const repo = path.join(root, 'replay');
+  fs.mkdirSync(repo);
+  const task = await gitMgr.createRunSandbox(repo, 'transient-report');
+  const tree = task.worktreePath;
+  const report = path.join(tree, 'local-report.txt');
+  fs.writeFileSync(report, 'generated');
+  fs.writeFileSync(path.join(tree, 'notice.txt'), 'update');
+  await gitMgr.commitAll(tree, 'test(git): 创建阶段性报告');
+  fs.unlinkSync(report);
+  const before = await gitMgr.commitAll(tree, 'test(git): 移除报告');
+  const exclude = path.resolve(repo, await runGit(['rev-parse', '--git-path', 'info/exclude'], repo));
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.appendFileSync(exclude, '\nlocal-report.txt\nother-report.txt\n');
+  const local = Buffer.from([1, 2, 0, 255, 3]);
+  fs.writeFileSync(report, local);
+  assert.equal(await runGit(['status', '--porcelain', '--ignored'], tree), '!! local-report.txt');
+  fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'upstream');
+  const upstream = await gitMgr.commitAll(repo, 'test(git): 主线独立更新');
+  await assert.rejects(gitMgr.rebaseWorktreeOnto(tree, upstream), /被 Git 忽略.*local-report/);
+  assert.deepEqual(fs.readFileSync(report), local);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], tree), before);
+  assert.equal(await runGit(['branch', '--show-current'], tree), task.integrationBranch);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repo), upstream);
+  const other = path.join(tree, 'other-report.txt');
+  fs.renameSync(report, other);
+  assert.deepEqual(await gitMgr.rebaseWorktreeOnto(tree, upstream), []);
+  assert.deepEqual(fs.readFileSync(other), local);
+  assert.equal(fs.readFileSync(path.join(tree, 'notice.txt'), 'utf8'), 'update');
+  assert.equal(fs.readFileSync(path.join(tree, 'unrelated.txt'), 'utf8'), 'upstream');
+});

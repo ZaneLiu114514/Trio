@@ -193,7 +193,7 @@ export class GitWorktreeManager {
   }
 
   /** Git merges can overwrite ignored files even with --no-overwrite-ignore on the ort path. */
-  private async protectIgnoredFiles(tree: string, from: string, to: string) {
+  private async protectIgnoredFiles(tree: string, from: string, to: string, replayCommits = false) {
     await this.assertRepositoryRoot(tree);
     const ignored = await runGit(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], tree);
     if (!ignored) return;
@@ -202,6 +202,13 @@ export class GitWorktreeManager {
     const local = new Set(ignored.split('\0').filter(Boolean).map(key));
     const changed = await runGit(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=AMT', from, to, '--'], tree);
     const incoming = new Set(changed.split('\0').filter(Boolean));
+    if (replayCommits) {
+      // A path absent at both tips can be checked out and deleted by an intermediate commit.
+      // Include side branches and merge diffs, retaining literal paths and directory collisions.
+      const paths = await runGit(['log', '--no-show-signature', '--format=', '--no-renames', '--root', '-m',
+        '--name-only', '-z', `${to}..${from}`, '--'], tree);
+      for (const file of paths.split('\0')) if (file) incoming.add(file);
+    }
     const collision = (name: string): never => {
       throw new Error('操作会覆盖被 Git 忽略的本地文件，请先另行保存并移开：' + name);
     };
@@ -631,7 +638,7 @@ export class GitWorktreeManager {
   }
 
   async rebaseWorktreeOnto(worktreePath: string, upstreamSha: string): Promise<string[]> {
-    await this.protectIgnoredFiles(worktreePath, 'HEAD', upstreamSha);
+    await this.protectIgnoredFiles(worktreePath, 'HEAD', upstreamSha, true);
     return this.rebaseStep(worktreePath, ['rebase', '--rebase-merges', upstreamSha]);
   }
 

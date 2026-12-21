@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { canAutoMerge, collectDeliveryEvidence, runAcceptanceCheck } from './deliveryEvidence.ts';
-import { allCodeGatesPassed, hasPlanOverride } from './workflowCatalog.ts';
+import { allCodeGatesPassed, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 import type { RoleTurnOptions } from './drivers/index.ts';
 import { assertWriteAllowed, getToolDeclarations, resolveSafePath, type DeepseekToolDelegateFn } from './drivers/sandboxTools.ts';
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
@@ -242,7 +242,7 @@ export function workflowModelKey(run: TaskRun, config: import('./db.ts').AppPers
 function nodeCache(run: TaskRun, sha: string, modelKey?: string): WorkflowRuntime['cache'] {
   const runtime = run.workflowRuntime;
   const graph = run.workflowGraph;
-  if (!runtime || runtime.modelConfigKey !== modelKey || !graph || hasPlanOverride(run) || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
+  if (!runtime || runtime.modelConfigKey !== modelKey || !graph || hasPlanOverride(run) || hasSkippedChecks(run) || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
     || runtime.waiting || runtime.finalForced?.length || run.finalAudit?.passed === false || run.deliveryEvidence?.decision === 'waived'
     || !run.rounds.length || runtime.roundIndex !== run.rounds.length - 1 || run.currentRoundIndex !== run.rounds.length
     || run.rounds.some(record => record.status !== 'passed' || record.verificationStatus === 'waived'
@@ -461,6 +461,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (node.kind === 'delivery_output' && status === 'passed' && runtime.finalForced?.includes(node.id)) {
       status = 'waived';
       summary = '终审未通过，人工放行';
+    }
+    if (status === 'passed' && out[node.id]?.verify_log?.some(item => item.skipped)) {
+      status = runtime.finalForced?.includes('verify') ? 'waived' : 'skipped';
+      summary = status === 'waived' ? '校验未执行，已人工豁免' : '校验未执行，请核对命令和信任设置。';
     }
     const startedAt = run.nodeStates![node.id]?.startedAt;
     state(node, { status, durationMs: startedAt ? Date.now() - Date.parse(startedAt) : undefined, summary });
@@ -893,11 +897,16 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     return { sha: (await runGit(['rev-parse', 'HEAD'], run.worktreePath)).trim(), verifications: verifications(node) };
   }
 
+  const blockedPost = (node: WorkflowNode): Verification | undefined =>
+    !node.bypassed && node.config.untrustedFromImport && node.config.postVerifyCommands?.some(cmd => cmd.trim())
+      ? { nodeId: node.id + '-post', passed: false, skipped: true, text: '外部后置校验命令尚未确认信任，已跳过执行。', sources: [] }
+      : undefined;
+
   async function postVerify(node: WorkflowNode, output: Output, cwd: string) {
-    const commands = node.config.postVerifyCommands;
+    const commands = node.config.postVerifyCommands?.filter(command => command.trim());
     if (!commands?.length) return;
-    const result = node.config.untrustedFromImport
-      ? { passed: false, skipped: true, combinedOutput: '外部后置校验命令尚未确认信任，已跳过执行。' }
+    const blocked = blockedPost(node);
+    const result = blocked ? { passed: false, skipped: true, combinedOutput: blocked.text }
       : await runShellVerification(commands, cwd, 90_000, svc.signal);
     const text = svc.scrub(result.combinedOutput).slice(0, 12000);
     const report: Verification = { nodeId: node.id + '-post', passed: result.passed, skipped: result.skipped, text,
@@ -1445,7 +1454,14 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         for (const log of verifications(delivery)) {
           if (log.humanApproved || !logs.has(log.nodeId)) logs.set(log.nodeId, log);
         }
-        return [...logs.values()];
+        // A planning check cannot certify the code. A skipped one must still
+        // be disclosed. Imported delivery commands are known to be blocked
+        // before final review, so include them in the same arbitration step.
+        const skipped = preNodes.filter(node => ancestors.has(node.id) && !node.bypassed)
+          .flatMap(node => out[node.id]?.verify_log?.filter(log => log.skipped) ?? []);
+        const blocked = blockedPost(delivery);
+        if (blocked) skipped.push(blocked);
+        return [...logs.values(), ...skipped];
       };
       const checks = deliveries.flatMap(checksFor);
       record.verificationSources = [...new Set(checks.flatMap(item => item.sources ?? []))];

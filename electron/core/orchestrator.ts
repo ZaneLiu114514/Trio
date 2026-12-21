@@ -1,6 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
-import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride } from './workflowCatalog.ts';
+import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowModelKey } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
@@ -1874,7 +1874,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             if (snapshot.practice || snapshot.workflowRuntime?.replay) return;
             if (snapshot.sopExecution && !snapshot.sopExecution.recorded && snapshot.matchedSopId) {
               const used = this.db.getSopPlaybook(snapshot.matchedSopId);
-              if (used && !hasPlanOverride(snapshot) && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'
+              if (used && !hasSkippedChecks(snapshot) && !hasPlanOverride(snapshot) && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'
                 && !snapshot.workflowRuntime?.finalForced?.length && snapshot.rounds.every(round => round.verificationStatus !== 'waived' && allCodeGatesPassed(round))) {
                 this.db.upsertSopPlaybook({ ...used, occurrenceCount: used.occurrenceCount + 1,
                   stats: { ...used.stats, successCount: used.stats.successCount + 1 } });

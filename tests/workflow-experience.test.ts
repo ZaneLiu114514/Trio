@@ -1713,3 +1713,46 @@ test('旁路汇合和仅送入复核的校验失败都阻止交付，与连线�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
   }
 });
+
+test('导入的前置或交付后置命令未获信任时不能报通过、自动合并或提炼 SOP', async context => {
+  const { app, root, wait } = setup(context);
+  const { exportShareableWorkflow, importShareableWorkflow } = await import('../electron/core/workflowGraph.ts');
+  const original = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  original.nodes.push(makeWorkflowNode('shell_verify', 'check', 0, 0, '验证',
+    { commands: ['git rev-parse HEAD'], usePlanVerificationCommands: false }));
+  const link = original.edges.find(edge => edge.target === 'delivery')!;
+  link.target = 'check';
+  original.edges.push({ ...link, source: 'check', target: 'delivery', id: 'out' });
+  for (const mode of ['strict', 'optional', 'task', 'trusted']) {
+    const graph = structuredClone(original);
+    const node = graph.nodes.find(n => n.id === (mode === 'task' ? 'task' : 'delivery'))!;
+    node.config.postVerifyCommands = ['node -e "process.exit(7)"'];
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config,
+      { requireVerification: mode !== 'optional', autoMergeOnPass: true });
+    const workflowGraph = importShareableWorkflow(exportShareableWorkflow(graph).shareCode).graph;
+    workflowGraph.nodes.find(n => n.id === 'check')!.config.untrustedFromImport = false;
+    if (mode === 'trusted') workflowGraph.nodes.find(n => n.id === node.id)!.config.untrustedFromImport = false;
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '更新按钮文案', topology: 'scheme_a', workflowGraph,
+      roleBindings: createDefaultRoleBindings('dry_run_sim'), acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    let row = app['db'].getRun(id)!;
+    assert.equal(row.status, mode === 'trusted' ? 'failed' : mode === 'optional' ? 'ready_to_merge' : 'waiting_human_arbitration');
+    if (mode === 'trusted') assert.match(row.statusMessage, /后置校验失败/);
+    else {
+      assert.equal(row.rounds[0].verificationStatus, 'skipped');
+      if (mode !== 'optional') {
+        assert.equal(row.workflowRuntime?.waiting?.kind, 'verify');
+        await app.resolveHumanArbitration(id, 'force_pass_round');
+        row = await wait(id, 'ready_to_merge');
+        assert.equal(row.rounds[0].verificationStatus, 'waived');
+      }
+      assert.notEqual(row.nodeStates?.[node.id].status, 'passed');
+      assert.equal(row.workflowRuntime?.outputs[node.id].verify_log?.at(-1)?.skipped, true);
+    }
+    assert.equal(canLearnWorkflowSop(row), false);
+    assert.equal(row.workflowRuntime?.cache, undefined);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+  }
+});

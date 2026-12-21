@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeStoredFinalAudit } from './finalAudit.ts';
 import { canonicalModelId, normalizeModelBinding } from './modelAliases.ts';
 import { isFailureAction, type FailurePolicy } from './deliveryFailure.ts';
 import { availableRouters, validModelRoutes } from './routingModels.ts';
@@ -364,6 +365,7 @@ export class HubDatabase {
   }
 
   private normalizeRun(raw: TaskRun): TaskRun {
+    if (raw.finalAudit != null) raw.finalAudit = normalizeStoredFinalAudit(raw.finalAudit);
     raw.roleBindings = normalizeRoleBindings(raw.roleBindings);
     for (const node of raw.workflowGraph?.nodes ?? []) node.config = normalizeModelBinding(node.config);
     raw.stageConfig = normalizeStageConfig(raw.stageConfig, raw.switches);

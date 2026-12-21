@@ -47,7 +47,7 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
 
 export function canAutoMerge(run: TaskRun) {
   const evidence = run.deliveryEvidence;
-  return !run.practice && evidence && evidence.commandStatus === 'passed' && !!run.acceptance?.command && evidence.decision === 'not_required' && !evidence.changedChecks.length
+  return !run.practice && run.finalAudit?.passed !== false && evidence && evidence.commandStatus === 'passed' && !!run.acceptance?.command && evidence.decision === 'not_required' && !evidence.changedChecks.length
     && evidence.sha === run.rounds.at(-1)?.latestCommitSha
     && !run.workflowRuntime?.finalForced?.length && run.rounds.length > 0
     && run.rounds.every(record => record.status === 'passed' && record.verificationStatus === 'passed' && allCodeGatesPassed(record));

@@ -6,6 +6,7 @@ import type { RoleTurnOptions } from './drivers/index.ts';
 import { assertWriteAllowed, getToolDeclarations, resolveSafePath, type DeepseekToolDelegateFn } from './drivers/sandboxTools.ts';
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
 import { extractJsonObject } from './jsonExtract.ts';
+import { parseFinalAudit } from './finalAudit.ts';
 import {
   buildAstraAlgoAuditPrompts, buildCarbonArchReviewPrompts, buildClaudeEngAuditPrompts,
   buildCrossRebuttalPrompt, buildDeepseekAutoChorePrompts, buildFinalAstraAuditPrompts,
@@ -13,7 +14,7 @@ import {
   buildSingleDirectExecPrompts, buildStage1PlanAuditPrompts, buildStage1PlanRevisionPrompts,
 } from './prompts.ts';
 import type {
-  ArchitecturePlan, DualCrossReviewResult, FinalAuditReport, ReviewFinding, RoleBinding,
+  ArchitecturePlan, DualCrossReviewResult, ReviewFinding, RoleBinding,
   RoleSlotId, RoundExecutionRecord, RoundSpec, SingleReviewerReport, TaskRun, TelemetryEvent,
 } from './types.ts';
 import { executionKind, type WorkflowGraph, type WorkflowNode, type WorkflowNodeRunState } from './workflowGraph.ts';
@@ -216,7 +217,7 @@ function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
   const runtime = run.workflowRuntime;
   const graph = run.workflowGraph;
   if (!runtime || !graph || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
-    || runtime.waiting || runtime.finalForced?.length || run.deliveryEvidence?.decision === 'waived'
+    || runtime.waiting || runtime.finalForced?.length || run.finalAudit?.passed === false || run.deliveryEvidence?.decision === 'waived'
     || !run.rounds.length || runtime.roundIndex !== run.rounds.length - 1 || run.currentRoundIndex !== run.rounds.length
     || run.rounds.some(record => record.status !== 'passed' || record.verificationStatus === 'waived'
       || !allCodeGatesPassed(record))) return;
@@ -1265,7 +1266,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
           const text = await turn(node, 'final_audit_astra', buildFinalAstraAuditPrompts({
             instruction: run.instruction, plan: run.plan!, fullDiffPatch: diffPatch, projectMemoryBlock: memory(),
           }));
-          const raw = extractJsonObject<Partial<FinalAuditReport>>(text, {});
+          const raw = parseFinalAudit(text);
           run.finalAudit = { timestamp: now(), auditorModel: svc.modelName(bindingFor(node).modelSpecId),
             passed: raw.passed === true, executiveSummary: raw.executiveSummary || text.slice(0, 1300),
             algorithmicComplexityVerdict: raw.algorithmicComplexityVerdict || '',

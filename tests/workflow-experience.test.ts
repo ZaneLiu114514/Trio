@@ -304,6 +304,30 @@ test('终审重试留空时仅重审，附意见时通过自定义模板返工�
   assert.equal(ready.finalAudit?.passed, true);
 });
 
+test('历史终审结构异常仍可查看和导出，剔除无效值并取消通过标记', async context => {
+  const { app, db, run } = await quickTask(context);
+  const saved = { auditorModel: 'fixture', timestamp: new Date().toISOString(), passed: true,
+    executiveSummary: '旧摘要', algorithmicComplexityVerdict: '旧结论', securityAndConcurrencyVerdict: '保留', residualRisks: ['观察'] };
+  for (const invalid of [{ residualRisks: 'none' },
+    { executiveSummary: { text: 'review' }, algorithmicComplexityVerdict: 3, residualRisks: ['观察', {}] }]) {
+    db.upsertRun({ ...run, finalAudit: { ...saved, ...invalid } as unknown as typeof saved });
+    const current = db.getRun(run.id)!;
+    assert.deepEqual(current.finalAudit, db.listRuns()[0].finalAudit);
+    assert.equal(current.finalAudit?.passed, false);
+    assert.equal(canLearnWorkflowSop(current), false);
+    assert.equal(current.finalAudit?.securityAndConcurrencyVerdict, '保留');
+    assert.deepEqual(current.finalAudit?.residualRisks, Array.isArray(invalid.residualRisks) ? ['观察'] : []);
+    for (const { html } of await renderDeliveryViews(current)) {
+      assert.match(html, /历史终审记录格式异常/);
+      assert.doesNotMatch(html, /终局签发通过/);
+    }
+    const report = (await app.exportPrBundle(run.id)).prMarkdown;
+    assert.match(report, /历史终审记录格式异常/);
+    assert.match(report, /Verdict\*\*: FAILED/);
+    assert.doesNotMatch(report, /\[object Object\]/);
+  }
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

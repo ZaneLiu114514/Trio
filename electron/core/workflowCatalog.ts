@@ -71,7 +71,7 @@ export function allCodeGatesPassed(round: TaskRun['rounds'][number]) {
 
 export function canLearnWorkflowSop(run: TaskRun) {
   return !run.practice && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
-    && !run.matchedSopId && !run.followUps?.length && !run.workflowRuntime?.finalForced?.length
+    && !run.matchedSopId && !run.followUps?.length && run.finalAudit?.passed !== false && !run.workflowRuntime?.finalForced?.length
     && run.deliveryEvidence?.decision !== 'waived' && run.deliveryEvidence?.decision !== 'pending'
     && run.rounds.length > 0 && run.rounds.every(round => round.status === 'passed'
       && !['waived', 'failed'].includes(round.verificationStatus ?? '') && allCodeGatesPassed(round));

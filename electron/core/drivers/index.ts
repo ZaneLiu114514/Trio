@@ -3,6 +3,7 @@ import { isReadOnlyFileTool, type DeepseekToolDelegateFn } from './sandboxTools.
 import type { HubDatabase } from '../db.ts';
 import { classifyFailure, SopDiagnosisRequested, type FailureHandler } from '../deliveryFailure.ts';
 import { extractJsonObject } from '../jsonExtract.ts';
+import { parseFinalAudit } from '../finalAudit.ts';
 import type { DriverUsageMetrics, ImageAttachment, ModelSpec, RoleBinding, RoleSlotId } from '../types.ts';
 import { resolveRoutes, type ResolvedRoute } from '../routingModels.ts';
 import { mcpDigest, nodeSkillPrompt, selectedMcpServers, NodeAccessError } from '../nodeAccess.ts';
@@ -79,12 +80,13 @@ function verifyDelivery(opts: RoleTurnOptions, result: DriverInvokeResult) {
     }
   }
   if (tag === 'final_audit_astra' || tag === 'sop_post_audit_astra') {
-    const verdict = extractJsonObject<{ passed?: boolean }>(result.finalText, {});
-    if (typeof verdict?.passed !== 'boolean') throw new Error('终审回复缺少有效结构');
+    parseFinalAudit(result.finalText);
   }
   if (tag === 'sop_pre_destructive_audit' || tag === 'sop_post_audit_carbon') {
-    const verdict = extractJsonObject<{ approved?: boolean }>(result.finalText, {});
-    if (typeof verdict?.approved !== 'boolean') throw new Error('SOP 审计回复缺少有效结构');
+    const verdict = extractJsonObject<{ approved?: boolean; executiveSummary?: string }>(result.finalText, {});
+    if (typeof verdict?.approved !== 'boolean' || (tag === 'sop_post_audit_carbon'
+      && verdict.executiveSummary !== undefined && typeof verdict.executiveSummary !== 'string'))
+      throw new Error('SOP 审计回复缺少有效结构');
   }
   if (/^(stage1_plan_audit_|cross_review_)(carbon|astra|claude)$/.test(tag)) {
     const verdict = extractJsonObject<{ approved?: boolean; passed?: boolean; findings?: unknown[] }>(result.finalText, {});

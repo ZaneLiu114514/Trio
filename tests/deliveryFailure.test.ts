@@ -203,6 +203,33 @@ test('truncated replies, empty text and malformed verdicts do not count as deliv
   assert.equal(requests, 9);
 });
 
+test('终审文本与风险列表类型错误进入交付故障处理，可选字段缺省可正常交付', async context => {
+  const cases = [
+    { passed: true, residualRisks: 'none' },
+    { passed: true, residualRisks: ['text', 12] },
+    { passed: false, executiveSummary: { text: 'review' } },
+    { passed: true, algorithmicComplexityVerdict: null },
+    { passed: true, securityAndConcurrencyVerdict: {} },
+    { approved: true, executiveSummary: [] },
+  ];
+  const opts = request(context, [...cases, { passed: true }].map(item =>
+    Response.json({ choices: [{ message: { content: JSON.stringify(item) } }] })));
+  opts.binding.modelSpecId = 'astra';
+  let failures = 0;
+  opts.onDeliveryFailure = async failure => {
+    assert.equal(failure.automatic, 'retry');
+    failures++;
+    return 'pause';
+  };
+  for (const [index, item] of cases.entries()) {
+    const purposeTag = 'approved' in item ? 'sop_post_audit_carbon' : index % 2 ? 'sop_post_audit_astra' : 'final_audit_astra';
+    await assert.rejects(invokeRoleAgent({ ...opts, purposeTag }), /缺少有效结构/);
+  }
+  assert.equal(failures, cases.length);
+  const valid = await invokeRoleAgent({ ...opts, purposeTag: 'final_audit_astra' });
+  assert.equal(valid.finalText, '{"passed":true}');
+});
+
 test('budget and cancellation bypass the decision path, irreversible steps never auto-retry', async context => {
   const replies = [new Response('', { status: 503 })];
   const opts = request(context, replies);

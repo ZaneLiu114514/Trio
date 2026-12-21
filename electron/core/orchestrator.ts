@@ -28,6 +28,7 @@ import { assertWriteAllowed, resolveSafePath } from './drivers/sandboxTools.ts';
 import { aggregateRunUsage } from './drivers/usage.ts';
 import { type GitWorktreeManager, MainMergeConflict, runGit, runShellVerification } from './gitWorktree.ts';
 import { extractJsonObject } from './jsonExtract.ts';
+import { parseFinalAudit } from './finalAudit.ts';
 import {
   buildDeepseekAutoChorePrompts,
   buildFinalAstraAuditPrompts,
@@ -52,7 +53,6 @@ import { executeTopologyBRound } from './topologyB.ts';
 import type {
   ArchitecturePlan,
   AutomationSwitches,
-  FinalAuditReport,
   ImageAttachment,
   MidRunSendMode,
   PlanAuditIteration,
@@ -2595,10 +2595,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         });
         signal.throwIfAborted();
 
-        const parsedFinal = extractJsonObject<Partial<FinalAuditReport>>(finalAuditRes.finalText, {
-          passed: false,
-          executiveSummary: finalAuditRes.finalText.slice(0, 600),
-        });
+        const parsedFinal = parseFinalAudit(finalAuditRes.finalText);
 
         run = this.mustGetRun(runId);
         run.finalDiffSha = finalDiffSha;
@@ -3173,10 +3170,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       carbonPostRes.finalText,
       { approved: false },
     );
-    const parsedAstraPost = extractJsonObject<Partial<FinalAuditReport>>(astraPostRes.finalText, {
-      passed: false,
-      executiveSummary: astraPostRes.finalText.slice(0, 600),
-    });
+    const parsedAstraPost = parseFinalAudit(astraPostRes.finalText);
 
     run = this.mustGetRun(runId);
     run.finalDiffSha = finalDiffSha;
@@ -3188,7 +3182,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       passed: parsedAstraPost.passed === true && parsedCarbonPost.approved === true,
       executiveSummary:
         parsedAstraPost.executiveSummary ||
-        parsedCarbonPost.executiveSummary ||
+        (typeof parsedCarbonPost.executiveSummary === 'string' && parsedCarbonPost.executiveSummary) ||
         'SOP 全阶段执行与终局双审通过，交付产物完整且收尾状态干净。',
       algorithmicComplexityVerdict:
         parsedAstraPost.algorithmicComplexityVerdict || 'SOP 自动化执行零偏离',

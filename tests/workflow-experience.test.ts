@@ -1248,3 +1248,100 @@ test('延迟送达的暂停或继续不能重新打开待合并、已合并或�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), before);
   }
 });
+
+test('验收、终审和交付后置命令改写文件后必须在新版本上复验', async context => {
+  const { app, root, wait } = setup(context);
+  const command = "node -e \"if(require('fs').readFileSync('sample.txt','utf8')!=='GOOD')process.exit(9)\"";
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string; purposeTag: string }) => {
+    if (opts.purposeTag === 'final_audit_astra')
+      return { finalText: JSON.stringify({ passed: false, executiveSummary: 'check again', residualRisks: ['issue'] }) };
+    fs.writeFileSync(path.join(opts.cwd, 'sample.txt'), 'GOOD');
+    return { finalText: 'done' };
+  });
+  for (const mode of ['acceptance', 'final', 'post']) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const delivery = graph.nodes.find(n => n.id === 'delivery')!;
+    if (mode === 'final') Object.assign(delivery.config, { enableFinalAudit: true, finalAuditorModelSpecId: 'astra' });
+    if (mode === 'post') delivery.config.postVerifyCommands = ["node -e \"require('fs').writeFileSync('sample.txt','BAD')\""];
+    graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify',
+      { commands: [command], usePlanVerificationCommands: false }));
+    const edge = graph.edges.find(e => e.target === 'delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({ ...edge, id: 'verify-delivery', source: 'verify', target: 'delivery' });
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '更新 sample', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: { criteria: '核实 sample', command: '', compareBaseline: false },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    if (mode === 'post') {
+      const changed = await wait(id, 'paused');
+      assert.equal(changed.rounds[0].verificationStatus, undefined);
+      await app.resumeRun(id);
+    } else {
+      const first = await wait(id, 'waiting_human_arbitration');
+      assert.equal(first.workflowRuntime?.waiting?.kind, mode);
+      assert.equal(first.rounds[0].verificationStatus, 'passed');
+      fs.writeFileSync(path.join(first.worktreePath, 'sample.txt'), 'BAD');
+      await app.resolveHumanArbitration(id, mode === 'acceptance' ? 'retry_more_loops' : 'force_pass_round');
+    }
+    const result = await wait(id, 'waiting_human_arbitration');
+    assert.equal(result.workflowRuntime?.waiting?.kind, 'verify');
+    assert.equal(result.nodeStates!.verify.attempt, 2);
+    assert.equal(result.rounds[0].verificationStatus, 'failed');
+    assert.equal(result.rounds[0].latestCommitSha, undefined);
+    assert.equal(result.workflowRuntime?.finalForced?.length, 0);
+    assert.equal(result.deliveryEvidence, undefined);
+    assert.equal(result.finalAudit, undefined);
+    await assert.rejects(app.mergeRunToMainRepo(id), /未完成/);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), result.baselineSha);
+  }
+});
+
+test('并行分支返工使其他分支的校验和复核失效，失败版本不能自动合并', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const task = graph.edges.find(e => e.target === 'coder')!;
+  graph.edges = [task, { ...task, id: 'to-b', target: 'b' }];
+  const link = (source: string, target: string, sourcePort = 'workspace', targetPort = sourcePort) =>
+    graph.edges.push({ id: 'link' + graph.edges.length, source, target, sourcePort, targetPort });
+  graph.nodes.find(n => n.id === 'coder')!.config.userPromptTemplate = 'WRITE_NOTES';
+  graph.nodes.find(n => n.id === 'delivery')!.config.autoMergeOnPass = true;
+  graph.nodes.push(makeWorkflowNode('coder', 'b', 0, 0, 'color', { userPromptTemplate: 'WRITE_COLOR' }),
+    makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', { commands: ['git grep -q "blue" -- color.txt'], usePlanVerificationCommands: false }),
+    makeWorkflowNode('reviewer', 'review', 0, 0, 'review', { auditFocus: 'architecture' }),
+    makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, 'gate', { maxReworkLoops: 1 }));
+  link('coder', 'verify');
+  link('verify', 'delivery');
+  link('b', 'review');
+  link('b', 'gate');
+  link('review', 'gate', 'verdict', 'verdicts');
+  link('gate', 'delivery');
+  let reviews = 0, writes = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string; purposeTag: string; userPrompt: string }) => {
+    if (opts.purposeTag.startsWith('cross_review')) {
+      const approved = ++reviews > 1;
+      return { finalText: JSON.stringify({ approved, summary: 'review', findings: approved ? [] :
+        [{ severity: 'blocker', file: 'color.txt', detail: 'color', suggestedFix: 'FIX_COLOR' }] }) };
+    }
+    if (opts.userPrompt.includes('WRITE_NOTES')) fs.writeFileSync(path.join(opts.cwd, 'notes.txt'), 'notes');
+    else {
+      writes++;
+      fs.writeFileSync(path.join(opts.cwd, 'color.txt'), writes === 1 ? 'blue' : 'grey');
+    }
+    return { finalText: 'done' };
+  });
+  const repoPath = path.join(root, 'parallel');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'modify color', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: true, requirePlanApproval: false },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+  const row = await wait(id, 'waiting_human_arbitration');
+  assert.equal(row.workflowRuntime?.waiting?.kind, 'verify');
+  assert.equal(row.nodeStates!.verify.attempt, 2);
+  assert.equal(row.nodeStates!.coder.attempt, 1);
+  assert.equal(row.nodeStates!.verify.status, 'waiting');
+  assert.equal(row.rounds[0].verificationStatus, 'failed');
+  assert.equal(writes, 2);
+  assert.equal(reviews, 2);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+});

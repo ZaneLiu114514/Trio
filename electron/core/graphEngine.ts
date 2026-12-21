@@ -353,6 +353,11 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   runtime.decision = undefined;
   runtime.finalForced = [];
   run.currentRoundIndex = runtime.roundIndex;
+  if (run.finalDiffSha !== sha) {
+    run.finalDiffSha = undefined;
+    run.finalChangedFiles = undefined;
+    run.finalDiffPatch = undefined;
+  }
   record.status = 'executing';
   record.crossReviews = [];
   record.verificationStatus = undefined;
@@ -973,6 +978,32 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     return { summary, output };
   }
 
+  // Git worktrees are shared across branches of the graph. A new write invalidates
+  // checks even when there is no directed path from this writer to those nodes.
+  function refreshSiblingChecks(sha: string, writers: WorkflowNode[]) {
+    const pending = new Set(runtime.pendingPostChecks);
+    for (const node of roundNodes) {
+      const output = out[node.id];
+      if (!output || writers.includes(node)) continue;
+      if (['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(node))) {
+        delete out[node.id];
+        const previous = run.nodeStates?.[node.id];
+        if (previous) Object.assign(previous, { status: 'pending', summary: '其他节点更新了工作区，等待复验。' });
+        continue;
+      }
+      if (output.workspace) output.workspace = { sha, verifications: [] };
+      delete output.verify_log;
+      if (!node.bypassed && node.config.postVerifyCommands?.length) pending.add(node.id);
+    }
+    runtime.pendingPostChecks = [...pending];
+    runtime.cache = undefined;
+    if (run.finalDiffSha !== sha) {
+      run.finalDiffSha = undefined;
+      run.finalDiffPatch = undefined;
+      run.finalChangedFiles = undefined;
+    }
+  }
+
   async function executeCoders(batch: WorkflowNode[]) {
     const base = await svc.git.commitAll(run.worktreePath, 'chore: workflow writer baseline');
     const childWorktrees: Array<{ branchName: string; worktreePath: string }> = [];
@@ -1001,8 +1032,16 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       svc.signal.throwIfAborted();
       const integratedSha = childWorktrees.length
         ? await runGit(['rev-parse', 'HEAD'], run.worktreePath) : outputs[0].output.workspace!.sha;
+      if (integratedSha !== base) refreshSiblingChecks(integratedSha, batch);
       runtime.intermediateSha = integratedSha;
       for (const { node, summary, output } of outputs) {
+        if (batch.length > 1 && node.config.postVerifyCommands?.length) {
+          // Validate the integrated output of parallel writers, not just one isolated branch.
+          output.workspace!.verifications = [];
+          delete output.verify_log;
+          await postVerify(node, output, run.worktreePath);
+          await requireVersion(integratedSha);
+        }
         output.workspace!.sha = integratedSha;
         out[node.id] = output;
         finish(node, 'passed', summary);
@@ -1010,6 +1049,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     } catch (error) {
       // Discard a partially integrated batch. The user repository and earlier checkpoints are outside this worktree.
       await svc.git.resetWorktreeToSha(run.worktreePath, base);
+      runtime.intermediateSha = base;
       for (const node of batch) {
         delete out[node.id];
         if (run.nodeStates![node.id]?.status !== 'failed') finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
@@ -1061,8 +1101,19 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         const fixed = (node.config.commands ?? []).filter(command => command.trim());
         const planned = node.config.usePlanVerificationCommands ? roundFor(node).verificationCommands.filter(command => command.trim()) : [];
         const commands = [...new Set([...fixed, ...planned])];
+        const expected = runtime.intermediateSha ?? activeRound().baseCommitSha;
+        await requireVersion(expected);
         const result = blocked ? { passed: false, skipped: true, combinedOutput: '外部导入的终端命令尚未确认信任，已跳过执行。' }
           : await runShellVerification(commands, run.worktreePath, 90_000, svc.signal);
+        svc.signal.throwIfAborted();
+        const changes = await runGit(['status', '--porcelain', '--untracked-files=all', '-z'], run.worktreePath);
+        // Preserve generated reports from a trusted workflow command. Never bless edits to tracked files.
+        if (changes && changes.split('\0').filter(Boolean).every(entry => entry.startsWith('?? ')) &&
+          await runGit(['rev-parse', 'HEAD'], run.worktreePath) === expected) {
+          runtime.intermediateSha = await svc.git.commitAll(run.worktreePath, 'chore: record workflow verification outputs');
+        } else if (changes) {
+          throw new Error('终端校验改动了受跟踪文件，结果无效。请恢复任务版本后继续。');
+        }
         const text = svc.scrub(result.combinedOutput).slice(0, 12_000);
         const sources: Verification['sources'] = [];
         if (!result.skipped && fixed.length) sources.push('workflow');
@@ -1100,6 +1151,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     while (true) {
       svc.signal.throwIfAborted();
       if (runtime.waiting) return false;
+      if (phase === roundNodes) for (const id of runtime.pendingPostChecks ?? []) {
+        if (out[id]) await postVerify(nodes.get(id)!, out[id], run.worktreePath);
+        runtime.pendingPostChecks = runtime.pendingPostChecks!.filter(item => item !== id);
+      }
       const commander = phase.find((node) => executionKind(node) === 'commander' && out[node.id] && !out[node.id].done
         && attachedWorkers(node).every((worker) => out[worker.id]));
       const ready = commander ? [] : phase.filter((node) => !out[node.id] && into(node.id).every(accepts));
@@ -1131,7 +1186,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
           await executeCoders(coders);
           continue;
         }
+        const before = runtime.intermediateSha;
         await ordinary(ready[0]);
+        if (phase === roundNodes && runtime.intermediateSha && runtime.intermediateSha !== before)
+          refreshSiblingChecks(runtime.intermediateSha, [ready[0]]);
         continue;
       }
       if (commander) {
@@ -1274,10 +1332,6 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   }
   if (runtime.roundIndex === run.currentRoundIndex && activeRound()) {
     await requireVersion(runtime.intermediateSha ?? activeRound().baseCommitSha);
-    for (const id of runtime.pendingPostChecks ?? []) {
-      await postVerify(nodes.get(id)!, out[id], run.worktreePath);
-      runtime.pendingPostChecks = runtime.pendingPostChecks!.filter(item => item !== id);
-    }
   }
   await resumeDecision();
   if (!await schedule(preNodes)) return;
@@ -1338,6 +1392,14 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       throw new Error('原计划仍有未完成轮次，请从检查点重跑。');
     const reviewSha = await svc.git.commitAll(run.worktreePath, 'chore: snapshot before delivery');
     const { diffPatch, changedFiles } = await svc.git.readDiff(run.worktreePath, run.baselineSha, reviewSha);
+    const completed = run.rounds.at(-1)!;
+    if (completed.latestCommitSha && completed.latestCommitSha !== reviewSha && invalidateWorkspaceChecks(run, reviewSha)) {
+      // An explicit retry or approval of an edited delivery must pass the round checks again.
+      run.finalDiffSha = reviewSha;
+      run.finalDiffPatch = diffPatch;
+      run.finalChangedFiles = changedFiles;
+      continue;
+    }
     // Done flags and manual overrides apply only to the exact commit presented for review.
     if (runtime.deliveryReviewSha !== reviewSha) invalidateDelivery();
     runtime.deliveryReviewSha = reviewSha;
@@ -1385,6 +1447,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       invalidateDelivery();
       run.finalDiffPatch = final.diffPatch;
       run.finalChangedFiles = final.changedFiles;
+      if (invalidateWorkspaceChecks(run, deliverySha)) {
+        svc.publish(run);
+        return;
+      }
       if (deliveries.some(node => !node.bypassed && node.config.enableFinalAudit)) {
         wait(deliveries[0], 'acceptance', '终审期间交付内容已变化，请重新校验。');
         return;

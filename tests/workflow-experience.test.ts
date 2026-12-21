@@ -3615,3 +3615,23 @@ test('部分剔除后变基失败恢复原任务分支，重新尝试只处理�
   assert.equal((await app.mergeRunToMainRepo(run.id, retry.finalDiffSha)).status, 'completed_merged');
   assert.equal(fs.readFileSync(path.join(repoPath, 'scratch.txt'), 'utf8').trim(), 'upstream');
 });
+
+test('没有剔除操作时仍按顺序解决两次独立提交的变基冲突', async context => {
+  const { run, repoPath, app, gitMgr } = await quickTask(context);
+  const steps = ['first.txt', 'last.txt'];
+  for (const file of steps) {
+    fs.writeFileSync(path.join(run.worktreePath, file), 'task\n');
+    await gitMgr.commitAll(run.worktreePath, 'test(git): 编辑 ' + file);
+    fs.writeFileSync(path.join(repoPath, file), 'main\n');
+  }
+  const ready = await app.mergeRunToMainRepo(run.id, run.finalDiffSha);
+  const upstream = await gitMgr.commitAll(repoPath, 'test(git): 主线同时编辑两处');
+  const resolver = context.mock.method(gitMgr, 'resolveSimulatedRebaseConflicts');
+  const replay = await app.mergeRunToMainRepo(run.id, ready.finalDiffSha);
+  assert.equal(replay.status, 'ready_to_merge');
+  assert.deepEqual(resolver.mock.calls.map(call => call.arguments[1]), steps.map(file => [file]));
+  const merged = await app.mergeRunToMainRepo(run.id, replay.finalDiffSha);
+  assert.equal(merged.mergeParents?.sourceSha, upstream);
+  for (const file of steps)
+    assert.equal(fs.readFileSync(path.join(repoPath, file), 'utf8').replace(/\r/g, ''), 'main\ntask\n');
+});

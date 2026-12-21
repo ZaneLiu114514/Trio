@@ -2570,7 +2570,10 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
     assert.equal(merged.ok, true, merged.reply);
     assert.equal(merged.runId, runId);
     assert.ok(cleanAtRebaseStart, 'Main tree must be restored before attempting rebase');
-    assert.equal(conflictStops, 2, 'Both conflicting commits must be replayed');
+    assert.equal(conflictStops, 1, 'Both hunks must be resolved in one net delivery after discarding files');
+    assert.equal(await runGit(['log', '--full-history', '--format=%H', upstreamSha + '..HEAD', '--',
+      'new-only.txt', 'restore me.txt'], repoPath), '');
+    assert.equal(await runGit(['rev-parse', 'HEAD^2^'], repoPath), upstreamSha);
     const contents = read(repoPath, 'conflict.txt');
     for (const line of ['主分支第一行', '任务第一行', '主分支最后一行', '任务最后一行']) assert.ok(contents.includes(line));
     assert.doesNotMatch(contents, /<<<<<<[<]|======[=]|>>>>>>[>]/);
@@ -2599,7 +2602,7 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
     const opsWaiting = await waitForRunStatus(orchestrator, db, opsRun.runId, ['waiting_plan_approval']);
     assert.equal(opsWaiting.repoPath, gitMgr.getOpsWorkspacePath());
     assert.equal(db.getConfig().lastRepoPath, '');
-    console.log('[E2E] PASS: QQ commands, two-conflict rebase, single-file discard, persisted run usage');
+    console.log('[E2E] PASS: QQ commands, two-hunk rebase, single-file discard, persisted run usage');
   } finally {
     remote.stop();
     db.close();

@@ -1036,3 +1036,19 @@ test('暂停后切换沙箱分支或改动提交不能继续写入，剔除后�
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), paused.baselineSha);
   assert.ok(!fs.existsSync(path.join(repoPath, 'page.txt')));
 });
+
+test('重跑与合并中拒绝删除，删除后延迟广播不能重新创建任务', async context => {
+  const { app, db, run, wait } = await quickTask(context);
+  const rerun = app.rerunFromCheckpoint(run.id, 'baseline');
+  await assert.rejects(app.deleteRun(run.id), /操作结束后删除/);
+  await rerun;
+  const ready = await wait(run.id, 'ready_to_merge');
+  const merge = app.mergeRunToMainRepo(run.id, ready.finalDiffSha);
+  await assert.rejects(app.deleteRun(run.id), /操作结束后删除/);
+  const result = await merge;
+  assert.equal(result.status, 'completed_merged');
+  await app.deleteRun(run.id);
+  app['broadcastRun'](result);
+  assert.equal(db.getRun(run.id), null);
+  assert.equal(db.listEvents(run.id).length, 0);
+});

@@ -612,14 +612,8 @@ export function registerIpcHandlers(params: {
     return db.getRun(runId);
   });
 
-  ipcMain.handle('hub:delete-run', (_event, runId: string) => {
-    try {
-      orchestrator.pauseRun(runId);
-    } catch {
-      // ignore if already removed
-    }
-    db.deleteRun(runId);
-    orchestrator.cleanupRunState(runId);
+  ipcMain.handle('hub:delete-run', async (_event, runId: string) => {
+    await orchestrator.deleteRun(runId);
     lastNotifiedRunStatus.delete(runId);
     lastDesktopToastKey.delete(runId);
     return { ok: true };

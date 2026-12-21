@@ -135,13 +135,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     this.agyBridgeScriptPath = opts.agyBridgeScriptPath;
   }
 
-  private broadcastRun(run: TaskRun): void {
+  private broadcastRun(run: TaskRun, creating = false): void {
     run.instruction = secretVault.scrubText(run.id, run.instruction);
     run.statusMessage = secretVault.scrubText(run.id, run.statusMessage);
     if (run.errorMessage) {
       run.errorMessage = secretVault.scrubText(run.id, run.errorMessage);
     }
     const persisted = this.db.getRun(run.id);
+    // Only the initial publication may insert. Late callbacks must not revive deleted tasks.
+    if (!persisted && !creating) return;
     // Parallel nodes can finish with snapshots taken before the user edited the run.
     if (persisted && (persisted.switchesRevision ?? 0) > (run.switchesRevision ?? 0)) {
       run.switches = persisted.switches;
@@ -177,7 +179,29 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     this.pendingQueues.set(runId, nextQueue);
   }
 
-  cleanupRunState(runId: string): void {
+  private readonly deletingRuns = new Set<string>();
+
+  async deleteRun(runId: string): Promise<void> {
+    if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId))
+      throw new Error('沙箱正在重跑、合并或处理其他变更，请在操作结束后删除。');
+    if (!this.db.getRun(runId)) return;
+    this.editingSandboxes.add(runId);
+    this.deletingRuns.add(runId);
+    try {
+      const stopped = this.pipelineStops.get(runId);
+      if (stopped) {
+        this.pauseRun(runId);
+        await stopped;
+      }
+      this.db.deleteRun(runId);
+      this.cleanupRunState(runId);
+    } finally {
+      this.deletingRuns.delete(runId);
+      this.editingSandboxes.delete(runId);
+    }
+  }
+
+  private cleanupRunState(runId: string): void {
     this.activeAborts.get(runId)?.abort();
     this.pendingQueues.delete(runId);
     this.steeringRunIds.delete(runId);
@@ -394,7 +418,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       callsBySlot: {},
     };
 
-    this.broadcastRun(run);
+    this.broadcastRun(run, true);
 
     if (secretCount > 0) {
       this.emitTelemetry(
@@ -1775,7 +1799,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     runId: string,
     opts?: { forceAllowDestructive?: boolean },
   ): Promise<void> {
-    if (this.activeAborts.has(runId)) {
+    if (this.activeAborts.has(runId) || this.deletingRuns.has(runId) || !this.db.getRun(runId)) {
       return;
     }
 

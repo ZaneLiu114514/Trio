@@ -475,7 +475,12 @@ export const App: React.FC = () => {
   const handleDeleteRun = useCallback(
     async (runId: string) => {
       if (!window.aiHub) return;
-      await window.aiHub.deleteRun(runId);
+      try {
+        await window.aiHub.deleteRun(runId);
+      } catch (error) {
+        setBanner({ kind: 'error', text: '删除任务失败，' + String(error) });
+        return;
+      }
       setRuns((prev) => prev.filter((r) => r.id !== runId));
       if (selectedRunId === runId) {
         setSelectedRunId(null);

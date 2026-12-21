@@ -1514,3 +1514,45 @@ test('最后检查点重跑保留有效轮次，后续编辑和剔除必须重�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
   }
 });
+
+test('变基后的最后一轮以新主线为复核基线，不把其他人的提交发给模型或算进补丁', async context => {
+  const { app, root, gitMgr, wait } = setup(context);
+  const repoPath = path.join(root, 'rebased');
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'gate';
+  graph.nodes.push(makeWorkflowNode('reviewer', 'review', 0, 0, 'review', { auditFocus: 'architecture' }),
+    makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, 'gate', { maxReworkLoops: 1 }));
+  graph.edges.push({ ...edge, id: 'review-in', target: 'review' },
+    { id: 'verdict', source: 'review', sourcePort: 'verdict', target: 'gate', targetPort: 'verdicts' },
+    { ...edge, id: 'to-delivery', source: 'gate', target: 'delivery' });
+  const prompts: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string; userPrompt: string }) => {
+    if (opts.purposeTag.startsWith('cross_review')) {
+      prompts.push(opts.userPrompt);
+      return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+    }
+    fs.writeFileSync(path.join(opts.cwd, 'sample.txt'), 'revision');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'modify sample', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+  const ready = await wait(id, 'ready_to_merge');
+  fs.writeFileSync(path.join(repoPath, 'independent.txt'), 'OTHER_TEAM_ONLY');
+  const upstream = await gitMgr.commitAll(repoPath, 'test(git): 模拟上游独立改动');
+  const changed = await app.mergeRunToMainRepo(id, ready.finalDiffSha);
+  assert.equal(changed.status, 'paused');
+  assert.equal(changed.rounds[0].baseCommitSha, upstream);
+  await app.resumeRun(id);
+  const latest = await wait(id, 'ready_to_merge');
+  assert.equal(prompts.length, 2);
+  assert.doesNotMatch(prompts[1], /OTHER_TEAM_ONLY/);
+  assert.deepEqual(latest.rounds[0].changedFiles, ['sample.txt']);
+  assert.deepEqual(latest.rounds[0].crossReviews.at(-1)?.changedFiles, ['sample.txt']);
+  assert.deepEqual(latest.finalChangedFiles, ['sample.txt']);
+  const bundle = await app.exportPrBundle(id);
+  assert.match(bundle.prMarkdown, /\| #1 \| 1 \|/);
+  assert.doesNotMatch(fs.readFileSync(bundle.patchFilePath, 'utf8'), /OTHER_TEAM_ONLY/);
+});

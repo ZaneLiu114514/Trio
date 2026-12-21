@@ -1096,6 +1096,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.finalDiffSha = sha;
     run.finalChangedFiles = diff.changedFiles;
     run.finalDiffPatch = diff.diffPatch;
+    const last = run.rounds.at(-1);
+    if (last && last.baseCommitSha === run.baselineSha) {
+      last.changedFiles = diff.changedFiles;
+      last.diffPreview = diff.diffPatch;
+    }
     run.finalAudit = undefined;
     run.deliveryEvidence = undefined;
     const runtime = run.workflowRuntime;
@@ -1184,6 +1189,14 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       }
       run = this.mustGetRun(run.id);
       this.resetBaseline(run, upstream);
+      // The old per-round commits no longer describe the rebased history. Keep
+      // prior rounds as history and recheck the whole delivery against upstream.
+      const record = run.rounds.at(-1);
+      if (record) {
+        record.baseCommitSha = upstream;
+        record.changedFiles = undefined;
+        record.diffPreview = undefined;
+      }
       return this.refreshDelivery(run, await runGit(['rev-parse', 'HEAD'], run.worktreePath));
     }
     run.mergedCommitSha = merged?.sha;

@@ -331,6 +331,8 @@ export interface DualCrossReviewResult {
 
 export interface RoundExecutionRecord {
   verificationSources?: ('workflow' | 'plan')[];
+  /** Explicit skips only. A graph with no checks can also have status "skipped". */
+  skippedVerificationNodes?: string[];
   verificationStatus?: 'passed' | 'failed' | 'skipped' | 'waived';
   verificationSummary?: string;
   roundIndex: number;

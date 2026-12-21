@@ -2096,3 +2096,44 @@ test('自定义规划不能依赖尚未创建的执行轮次，启动前给出�
     /方案阶段/);
   assert.equal(fs.existsSync(repoPath), false);
 });
+
+test('多轮流程任一轮跳过实际校验都禁止授权为 SOP，未配置节点的流程仍可提炼', async context => {
+  const { app, db, root, wait } = setup(context);
+  for (const skipped of [0, 1, -1]) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    graph.nodes.push(makeWorkflowNode('planner', 'plan'));
+    graph.edges.find(e => e.target === 'coder')!.target = 'plan';
+    graph.edges.push({ id: 'plan-code', source: 'plan', sourcePort: 'plan', target: 'coder', targetPort: 'plan' });
+    if (skipped !== -1) {
+      graph.nodes.push(makeWorkflowNode('shell_verify', 'check', 0, 0, '验证', { commands: [], usePlanVerificationCommands: true }));
+      const edge = graph.edges.find(e => e.target === 'delivery')!;
+      edge.target = 'check';
+      graph.edges.push({ ...edge, id: 'checked', source: 'check', target: 'delivery' });
+    }
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: { cwd: string; purposeTag: string }) => {
+      if (opts.purposeTag === 'stage1_plan') return { finalText: JSON.stringify({
+        rounds: [0, 1].map(i => ({ title: '阶段' + i, objective: '写入文件' + i,
+          verificationCommands: i === skipped ? [] : ['git rev-parse HEAD'] })),
+      }) };
+      fs.writeFileSync(path.join(opts.cwd, db.getRun(id)!.currentRoundIndex + '.txt'), 'done');
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'rounds-' + skipped), instruction: '修改样例',
+      topology: 'scheme_a', workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false, enableAutoSopRouting: false } });
+    const row = await wait(id, 'ready_to_merge');
+    agent.mock.restore();
+    assert.deepEqual(row.rounds.map(r => r.verificationStatus),
+      [0, 1].map(i => i === skipped || skipped === -1 ? 'skipped' : 'passed'));
+    assert.equal(canLearnWorkflowSop(row), skipped === -1);
+    assert.deepEqual(row.rounds.map(r => r.skippedVerificationNodes), [0, 1].map(i => i === skipped ? ['check'] : []));
+    const oldRun = structuredClone(row);
+    for (const round of oldRun.rounds) delete round.skippedVerificationNodes;
+    assert.equal(canLearnWorkflowSop(oldRun), skipped === -1);
+    if (skipped !== -1) {
+      assert.throws(() => app.previewWorkflowSop(id), /仅可提炼/);
+      assert.throws(() => app.promoteRunToSop(id, { name: '多轮示例剧本', checks: [] }), /仅可提炼/);
+      assert.equal(row.workflowRuntime?.cache, undefined);
+    }
+  }
+});

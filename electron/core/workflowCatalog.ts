@@ -81,7 +81,14 @@ export function hasPlanOverride(run: TaskRun): boolean {
 }
 
 export function hasSkippedChecks(run: TaskRun) {
-  return Object.values(run.workflowRuntime?.outputs ?? {}).some(output => output?.verify_log?.some(log => log.skipped));
+  const outputs = run.workflowRuntime?.outputs ?? {};
+  if (Object.values(outputs).some(output => output?.verify_log?.some(log => log.skipped))) return true;
+  if (run.rounds.some(round => round.skippedVerificationNodes?.length)) return true;
+  // Older runs only kept the final round's output. Distinguish a skipped shell
+  // check from a workflow with no connected verification node.
+  return run.rounds.some(round => round.skippedVerificationNodes === undefined && round.verificationStatus === 'skipped')
+    && !!run.workflowGraph?.nodes.some(node => node.kind === 'shell_verify' && !node.bypassed
+      && outputs[node.id]?.verify_log?.some(log => log.nodeId === node.id));
 }
 
 export function canLearnWorkflowSop(run: TaskRun) {

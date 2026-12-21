@@ -323,6 +323,7 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string, mod
   record.verificationStatus = undefined;
   record.verificationSummary = undefined;
   record.verificationSources = undefined;
+  record.skippedVerificationNodes = undefined;
   record.latestCommitSha = undefined;
   record.changedFiles = undefined;
   record.diffPreview = undefined;
@@ -397,6 +398,7 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   record.verificationStatus = undefined;
   record.verificationSummary = undefined;
   record.verificationSources = undefined;
+  record.skippedVerificationNodes = undefined;
   record.latestCommitSha = undefined;
   run.checkpoints = run.checkpoints.filter(item => item.stageKey !== `round_${record.roundIndex}_done`);
   run.sopSuggestion = undefined;
@@ -1406,6 +1408,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       record.verificationStatus = undefined;
       record.verificationSummary = undefined;
       record.verificationSources = undefined;
+      record.skippedVerificationNodes = undefined;
       for (const worker of roundNodes.filter(isWorker)) {
         runtime.failedScopes[worker.id] = [finding(`${waiting.kind}-${worker.id}`, '人工补充整改', guidance, '(human-directive)')];
       }
@@ -1535,6 +1538,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       };
       const checks = deliveries.flatMap(checksFor);
       record.verificationSources = [...new Set(checks.flatMap(item => item.sources ?? []))];
+      record.skippedVerificationNodes = [...new Set(checks.filter(item => item.skipped).map(item => item.nodeId))];
       const failed = checks.filter(item => !item.passed && !item.skipped && !item.humanApproved);
       const missing = deliveries.filter(node => {
         const logs = checksFor(node);

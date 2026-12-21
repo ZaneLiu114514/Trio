@@ -1027,6 +1027,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           r.changedFiles = undefined;
           r.diffPreview = undefined;
           r.verificationStatus = undefined;
+          r.verificationSources = undefined;
+          r.verificationSummary = undefined;
+          r.skippedVerificationNodes = undefined;
         }
       });
       run.status = 'executing_round';

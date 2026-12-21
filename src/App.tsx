@@ -216,9 +216,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!selectedRunId || !window.aiHub) return;
     let cancelled = false;
-    void window.aiHub.listEvents(selectedRunId, 800).then((evts) => {
+    void window.aiHub.listEvents(selectedRunId, 1000).then((evts) => {
       if (!cancelled) {
-        setEventsByRun((prev) => ({ ...prev, [selectedRunId]: evts }));
+        setEventsByRun((prev) => {
+          // Retain events delivered by IPC while the history query was in flight.
+          const latestId = evts.at(-1)?.id ?? 0;
+          const live = (prev[selectedRunId] ?? []).filter(evt => evt.id == null || evt.id > latestId);
+          return { ...prev, [selectedRunId]: [...evts, ...live].slice(-1000) };
+        });
       }
     });
     return () => {

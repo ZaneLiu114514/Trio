@@ -1434,3 +1434,15 @@ test('项目 SOP 定时任务找回原仓，防止历史活跃任务重复派发
   assert.equal(db.getSopPlaybook(sop.id)?.schedule?.nextTriggerAt, '2026-12-22T02:15:00.000Z');
   assert.deepEqual(await scheduler.tickNow(now), []);
 });
+
+test('长任务读取最新一页日志并保持先后顺序', context => {
+  const { db } = setup(context);
+  for (let index = 1; index <= 1001; index++) {
+    db.appendEvent({ runId: 'log', kind: 'phase', title: 'event-' + index, content: '', timestamp: new Date().toISOString() });
+  }
+  const latest = db.listEvents('log', 800);
+  assert.equal(latest.length, 800);
+  assert.equal(latest[0].title, 'event-202');
+  assert.equal(latest.at(-1)?.title, 'event-1001');
+  assert.deepEqual(db.listEvents('log', 2).map(evt => evt.title), ['event-1000', 'event-1001']);
+});

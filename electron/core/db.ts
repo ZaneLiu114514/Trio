@@ -468,11 +468,11 @@ export class HubDatabase {
         `SELECT id, run_id as runId, timestamp, slot_id as slotId, model_name as modelName, kind, title, content
          FROM telemetry_events
          WHERE run_id = ?
-         ORDER BY id ASC
+         ORDER BY id DESC
          LIMIT ?`,
       )
       .all(runId, limit) as unknown as TelemetryEvent[];
-    return rows;
+    return rows.reverse();
   }
 
   private normalizeSop(raw: Partial<SopPlaybook>): SopPlaybook {

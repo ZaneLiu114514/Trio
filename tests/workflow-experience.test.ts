@@ -3122,3 +3122,41 @@ test('验收命令带解释器选项或 npm 脚本时保护原验收入口', asy
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), base);
   }
 });
+
+test('并行复核各自生成报告时按顺序收录并对最终版本重新复核', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', {
+    commands: ['node --check main.js'], usePlanVerificationCommands: false }),
+    makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, 'gate', { maxReworkLoops: 1 }));
+  graph.edges.push({ ...edge, id: 'gate-in', source: 'verify', target: 'gate' },
+    { ...edge, id: 'to-delivery', source: 'gate', target: 'delivery' });
+  const names = ['syntax', 'semantics'];
+  for (const name of names) {
+    graph.nodes.push(makeWorkflowNode('reviewer', name, 0, 0, name, {
+      postVerifyCommands: ['node -e "require(\'fs\').writeFileSync(\'' + name + '.txt\',\'ok\')"'] }));
+    graph.edges.push({ ...edge, id: 'to-' + name, source: 'verify', target: name },
+      { id: 'from-' + name, source: name, sourcePort: 'verdict', target: 'gate', targetPort: 'verdicts' });
+  }
+  const reviewed: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag === 'single_direct_exec') {
+      fs.writeFileSync(path.join(opts.cwd, 'main.js'), 'module.exports = 42;');
+      return { finalText: 'done' };
+    }
+    reviewed.push(await runGit(['rev-parse', 'HEAD'], opts.cwd));
+    return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'reports'), instruction: '更新代码',
+    topology: 'scheme_a', workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  await app['pipelineStops'].get(id);
+  const result = db.getRun(id)!;
+  assert.equal(result.status, 'ready_to_merge', result.errorMessage);
+  assert.deepEqual(result.finalChangedFiles, ['main.js', 'semantics.txt', 'syntax.txt']);
+  assert.ok((result.nodeStates?.verify.attempt ?? 0) > 1);
+  assert.equal(reviewed.filter(sha => sha === result.finalDiffSha).length, 2);
+  for (const name of names) assert.equal(fs.readFileSync(path.join(result.worktreePath, name + '.txt'), 'utf8'), 'ok');
+});

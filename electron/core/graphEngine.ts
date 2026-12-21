@@ -1254,7 +1254,19 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     }
   }
 
-  async function ordinary(node: WorkflowNode) {
+  async function completeNode(node: WorkflowNode, output: Output) {
+    svc.signal.throwIfAborted();
+    if (executionKind(node) !== 'advisor' && !(executionKind(node) === 'commander' && !output.done)) await postVerify(node, output, run.worktreePath);
+    out[node.id] = output;
+    const report = output.verdict;
+    const logs = output.verify_log;
+    finish(node, report?.approved === false || logs?.some(log => !log.passed && !log.skipped) ? 'failed'
+      : logs?.some(log => log.skipped) ? 'skipped' : 'passed',
+      report?.summary ?? logs?.map((log) => log.text).join('\n') ?? output.plan?.summary
+      ?? output.directive ?? '节点已完成');
+  }
+
+  async function ordinary(node: WorkflowNode, deferred?: Map<WorkflowNode, Output>) {
     svc.signal.throwIfAborted();
     if (node.bypassed) {
       out[node.id] = bypass(node);
@@ -1311,14 +1323,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       if (executionKind(node) === 'code_consensus_gate') output = await codeGate(node);
       svc.signal.throwIfAborted();
       if (!output) return;
-      if (executionKind(node) !== 'advisor' && !(executionKind(node) === 'commander' && !output.done)) await postVerify(node, output, run.worktreePath);
-      out[node.id] = output;
-      const report = output.verdict;
-      const logs = output.verify_log;
-      finish(node, report?.approved === false || logs?.some(log => !log.passed && !log.skipped) ? 'failed'
-        : logs?.some(log => log.skipped) ? 'skipped' : 'passed',
-        report?.summary ?? logs?.map((log) => log.text).join('\n') ?? output.plan?.summary
-        ?? output.directive ?? '节点已完成');
+      if (deferred && node.config.postVerifyCommands?.length) deferred.set(node, output);
+      else await completeNode(node, output);
     } catch (error) {
       finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
       throw error;
@@ -1374,8 +1380,26 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
             run.statusMessage = '已连线的审计节点正在并行净室复核…';
             activeRound().status = 'cross_reviewing';
           }
-          const results = await Promise.allSettled(safe.map(ordinary));
-          for (const item of results) if (item.status === 'rejected') throw item.reason;
+          // Models read the same revision in parallel. A post-check may create
+          // reports, so start those checks in graph order from the latest commit.
+          const deferred = new Map<WorkflowNode, Output>();
+          const results = await Promise.allSettled(safe.map(node => ordinary(node, deferred)));
+          let failure = results.find(item => item.status === 'rejected');
+          for (const node of safe) {
+            const output = deferred.get(node);
+            if (!output) continue;
+            if (failure) {
+              finish(node, 'pending', '同批节点未完成，等待重新校验');
+              continue;
+            }
+            try {
+              await completeNode(node, output);
+            } catch (error) {
+              finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
+              failure = { status: 'rejected', reason: error };
+            }
+          }
+          if (failure) throw failure.reason;
           continue;
         }
         if (nonEditors.length) {

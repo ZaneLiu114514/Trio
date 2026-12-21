@@ -3635,3 +3635,51 @@ test('没有剔除操作时仍按顺序解决两次独立提交的变基冲突',
   for (const file of steps)
     assert.equal(fs.readFileSync(path.join(repoPath, file), 'utf8').replace(/\r/g, ''), 'main\ntask\n');
 });
+
+test('包管理器允许选项独立取值时仍核对原验收入口', async context => {
+  const { app, root, gitMgr, db } = setup(context);
+  for (const [mode, command] of [
+    ['before', 'npm --loglevel error test'],
+    ['after', 'npm run --loglevel error validate'],
+    ['nested', 'npm run cycle'],
+    ['inline', 'node -e "require(\'./scripts/probe.cjs\')"'],
+    ['script', 'node --run validate'],
+    ['normal', 'npm --loglevel error test'],
+  ]) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const edge = graph.edges.find(e => e.target === 'delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+    graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '检查',
+      { commands: [command], usePlanVerificationCommands: false }));
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+    const repoPath = path.join(root, mode);
+    const file = 'scripts/probe.cjs';
+    fs.mkdirSync(path.join(repoPath, 'scripts'), {recursive: true});
+    fs.writeFileSync(path.join(repoPath, 'package.json'), JSON.stringify({ name:'sample', private:true, scripts:{
+      test: 'node scripts/probe.cjs', validate: 'node scripts/probe.cjs',
+      cycle: 'npm --loglevel warn run validate' } }));
+    fs.writeFileSync(path.join(repoPath, 'cart.cjs'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(repoPath, file), "if (require('../cart.cjs') !== 2) process.exit(1);\n");
+    await runGit(['init', '-b', 'main'], repoPath);
+    const base = await gitMgr.commitAll(repoPath, 'test(git): 建立已有验收入口');
+    const fix = mode === 'normal';
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+      fs.writeFileSync(path.join(opts.cwd, fix ? 'cart.cjs' : file), fix ? 'module.exports = 2;\n' : 'process.exit(0);\n');
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修复总数', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: { criteria: '', command, compareBaseline: true },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    agent.mock.restore();
+    const run = db.getRun(id)!;
+    assert.equal(run.acceptanceBaseline?.status, 'failed', run.acceptanceBaseline?.output);
+    assert.equal(run.rounds[0].verificationStatus, 'passed');
+    assert.equal(run.status, fix ? 'completed_merged' : 'waiting_human_arbitration', mode);
+    assert.deepEqual(run.deliveryEvidence?.changedChecks, fix ? [] : [file]);
+    assert.equal(run.deliveryEvidence?.commandStatus, fix ? 'passed' : 'blocked');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), fix ? run.mergedCommitSha : base);
+  }
+});

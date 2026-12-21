@@ -39,11 +39,13 @@ function packageTask(exe: string, args: string[], directory: string, enqueue: Sc
       selectors.push('*');
     } else if (!item.startsWith('-')) words.push(item);
   }
-  const [action, name] = words;
-  if (action === 'test' || (exe === 'npm' && (action === 't' || action === 'tst'))) enqueue(directory, 'test', selectors);
-  else if (action === 'run' || action === 'run-script') {
-    if (name) enqueue(directory, name, selectors);
-  } else if (exe !== 'npm' && action) enqueue(directory, action, selectors);
+  // Package managers accept options before, within and after the command,
+  // with values in separate tokens. Resolve candidates against actual script
+  // names instead of guessing which positional argument is the subcommand.
+  for (const word of new Set(words)) {
+    if (exe === 'npm' && ['t', 'tst'].includes(word)) enqueue(directory, 'test', selectors);
+    enqueue(directory, word, selectors);
+  }
 }
 
 // Read literal script operands without evaluating any shell expressions.
@@ -57,6 +59,9 @@ function scriptReferences(command: string, directory: string, files: Set<string>
       continue;
     }
     if (!words.length) continue;
+    // Strip environment assignments and simple cross-platform launchers.
+    while (words.length > 1 && (/^[a-z_]\w*=/i.test(words[0]) ||
+      /^(?:env|cross-env|call|exec|command)$/i.test(words[0]))) words.shift();
     const [entry, ...args] = words;
     words = [];
     const exe = path.posix.basename(entry.replace(/\\/g, '/')).replace(/\.(exe|cmd)$/i, '').toLowerCase();
@@ -119,6 +124,21 @@ function scriptReferences(command: string, directory: string, files: Set<string>
           }
         }
         break;
+      }
+      if (exe === 'node') {
+        if (arg === '--run' || arg.startsWith('--run=')) {
+          const name = arg === '--run' ? args[++i] : arg.slice('--run='.length);
+          if (name) enqueue(directory, name, []);
+          break;
+        }
+        if (/^(?:-e|--eval)(?:=|$)/.test(arg)) {
+          // Tokenization removes quotes. Accept only standalone literal loads,
+          // not a business module referenced inside a longer test expression.
+          const source = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[i + 1];
+          const file = source?.match(/^\s*(?:await\s+)?(?:require|import)\(\s*(\.{1,2}\/[^()]+?)\s*\)\s*;?\s*$/)?.[1];
+          if (file) operand(file);
+          break;
+        }
       }
       if (['-e', '-c', '-p', '--check', '--eval', '--print', '-Command'].includes(arg)) break;
       if (arg === '--test') multiple = true;

@@ -1346,3 +1346,58 @@ test('并行分支返工使其他分支的校验和复核失效，失败版本�
   assert.equal(reviews, 2);
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
 });
+
+test('方案会审有阻断时保留豁免，正常例行审批仍可自动合并，自定义模板收到重排意见', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const delivery = graph.nodes.find(n => n.id === 'delivery')!;
+  delivery.config.autoMergeOnPass = true;
+  graph.nodes.push(makeWorkflowNode('planner', 'planner', 0, 0, 'planner', { userPromptTemplate: 'Design {{task}}' }),
+    makeWorkflowNode('reviewer', 'design', 0, 0, 'design', { auditFocus: 'algorithm' }),
+    makeWorkflowNode('plan_consensus_gate', 'pg', 0, 0, 'pg', { maxLoops: 1, requireHumanApproval: true }),
+    makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', { commands: ['git rev-parse HEAD'], usePlanVerificationCommands: false }));
+  graph.edges[0].target = 'planner';
+  graph.edges.find(e => e.target === 'delivery')!.target = 'verify';
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'edge' + graph.edges.length, source, target, sourcePort, targetPort });
+  link('planner', 'design', 'plan');
+  link('planner', 'pg', 'plan');
+  link('design', 'pg', 'verdict', 'verdicts');
+  link('pg', 'coder', 'plan');
+  link('verify', 'delivery', 'workspace');
+  let approved = false;
+  const plans: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
+    if (opts.purposeTag === 'stage1_plan') {
+      plans.push(opts.userPrompt);
+      return { finalText: JSON.stringify({ summary: 'plan', rounds: [{ objective: 'update files' }] }) };
+    }
+    if (opts.purposeTag.includes('plan_audit')) return { finalText: JSON.stringify({ approved, summary: 'review',
+      findings: approved ? [] : [{ severity: 'blocker', file: 'index', detail: 'needs work', suggestedFix: 'revise' }] }) };
+    fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'done');
+    return { finalText: 'done' };
+  });
+  for (approved of [false, true]) {
+    const repoPath = path.join(root, 'plan-' + approved);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: 'modify code', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: true, requirePlanApproval: true },
+      acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+    await wait(id, 'waiting_plan_approval');
+    if (!approved) {
+      await app.approvePlanAndContinue(id, { replan: true, feedback: 'REPLAN_FEEDBACK' });
+      await wait(id, 'waiting_plan_approval');
+      assert.match(plans.at(-1)!, /REPLAN_FEEDBACK/);
+    }
+    await app.approvePlanAndContinue(id);
+    const row = await wait(id, approved ? 'completed_merged' : 'ready_to_merge');
+    assert.equal(row.planConsensusPassed, approved);
+    assert.equal(row.nodeStates!.pg.status, approved ? 'passed' : 'waived');
+    assert.equal(fs.existsSync(path.join(repoPath, 'feature.txt')), approved);
+    if (!approved) {
+      assert.ok(!canLearnWorkflowSop(row));
+      assert.equal(row.workflowRuntime!.cache, undefined);
+      assert.match((await app.exportPrBundle(id)).prMarkdown, /Plan review.*human override/);
+    }
+  }
+});

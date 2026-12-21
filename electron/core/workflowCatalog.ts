@@ -76,8 +76,12 @@ export function allCodeGatesPassed(round: TaskRun['rounds'][number]) {
   return [...latest.values()].every(Boolean);
 }
 
+export function hasPlanOverride(run: TaskRun): boolean {
+  return run.planConsensusPassed === false || !!run.planAuditHistory?.some(entry => entry.waived);
+}
+
 export function canLearnWorkflowSop(run: TaskRun) {
-  return !run.practice && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
+  return !run.practice && !hasPlanOverride(run) && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
     && !run.matchedSopId && !run.followUps?.length && run.finalAudit?.passed !== false && !run.workflowRuntime?.finalForced?.length
     && run.deliveryEvidence?.decision !== 'waived' && run.deliveryEvidence?.decision !== 'pending'
     && run.rounds.length > 0 && run.rounds.every(round => round.status === 'passed'

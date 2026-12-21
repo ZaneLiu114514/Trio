@@ -1,6 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
-import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop } from './workflowCatalog.ts';
+import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
@@ -1854,7 +1854,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             if (snapshot.practice || snapshot.workflowRuntime?.replay) return;
             if (snapshot.sopExecution && !snapshot.sopExecution.recorded && snapshot.matchedSopId) {
               const used = this.db.getSopPlaybook(snapshot.matchedSopId);
-              if (used && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'
+              if (used && !hasPlanOverride(snapshot) && !snapshot.followUps?.length && snapshot.deliveryEvidence?.decision !== 'waived'
                 && !snapshot.workflowRuntime?.finalForced?.length && snapshot.rounds.every(round => round.verificationStatus !== 'waived' && allCodeGatesPassed(round))) {
                 this.db.upsertSopPlaybook({ ...used, occurrenceCount: used.occurrenceCount + 1,
                   stats: { ...used.stats, successCount: used.stats.successCount + 1 } });
@@ -3442,6 +3442,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       `- **Instruction**: ${run.instruction}`,
       '',
       '## 2. Carbon Architecture Summary',
+      ...(hasPlanOverride(run) ? [`- **Plan review**: BLOCKED${run.planAuditHistory?.some(entry => entry.waived) ? ' (human override)' : ''}`] : []),
       run.plan
         ? [
             `**Summary**: ${run.plan.summary}`,

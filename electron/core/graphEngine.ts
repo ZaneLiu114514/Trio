@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { canAutoMerge, collectDeliveryEvidence, runAcceptanceCheck } from './deliveryEvidence.ts';
-import { allCodeGatesPassed } from './workflowCatalog.ts';
+import { allCodeGatesPassed, hasPlanOverride } from './workflowCatalog.ts';
 import type { RoleTurnOptions } from './drivers/index.ts';
 import { assertWriteAllowed, getToolDeclarations, resolveSafePath, type DeepseekToolDelegateFn } from './drivers/sandboxTools.ts';
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
@@ -224,7 +224,7 @@ function digest(value: unknown) {
 function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
   const runtime = run.workflowRuntime;
   const graph = run.workflowGraph;
-  if (!runtime || !graph || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
+  if (!runtime || !graph || hasPlanOverride(run) || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
     || runtime.waiting || runtime.finalForced?.length || run.finalAudit?.passed === false || run.deliveryEvidence?.decision === 'waived'
     || !run.rounds.length || runtime.roundIndex !== run.rounds.length - 1 || run.currentRoundIndex !== run.rounds.length
     || run.rounds.some(record => record.status !== 'passed' || record.verificationStatus === 'waived'
@@ -762,7 +762,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const attempt = runtime.attempts[node.id] = (runtime.attempts[node.id] ?? 0) + 1;
     const astra = reports.find((report) => report.reviewerRole === 'auditor_algo_core');
     const claude = reports.find((report) => report.reviewerRole === 'reviewer_claude');
-    (run.planAuditHistory ??= []).push({ iteration: attempt, astraApproved: astra?.approved ?? false,
+    (run.planAuditHistory ??= []).push({ workflowGateId: node.id, iteration: attempt, astraApproved: astra?.approved ?? false,
       astraSummary: astra?.summary ?? '', claudeApproved: claude?.approved ?? true, claudeSummary: claude?.summary ?? '',
       claudeFindings: claude?.findings, carbonConfirmedReady: passed, carbonRevised: attempt > 1,
       findings, consensusPassed: passed, timestamp: now(), workflowReports: reports });
@@ -1290,7 +1290,13 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       return;
     }
     if (approve) {
-      if (waiting.kind === 'plan') out[node.id] = { plan: planFor(node) };
+      const planReview = waiting.kind === 'plan' ? run.planAuditHistory?.findLast(entry =>
+        entry.workflowGateId === node.id || !entry.workflowGateId) : undefined;
+      const planOverride = waiting.kind === 'plan' && (planReview?.consensusPassed ?? run.planConsensusPassed) === false;
+      if (waiting.kind === 'plan') {
+        if (planOverride && planReview) planReview.waived = true;
+        out[node.id] = { plan: planFor(node) };
+      }
       if (waiting.kind === 'code') {
         const review = activeRound().crossReviews.findLast(item => item.workflowGateId === node.id);
         if (!review || review.gatePassed) throw new Error('找不到待人工放行的代码审核记录。');
@@ -1305,8 +1311,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       if (waiting.kind === 'verify') (runtime.finalForced ??= []).push('verify');
       // Waive only the human-reviewed verdict. The node still owes its post-verification commands.
       if (waiting.kind === 'final') (runtime.finalForced ??= []).push(node.id);
-      finish(node, waiting.kind === 'plan' ? 'passed' : 'waived',
-        waiting.kind === 'final' ? '终审未通过，人工放行' : '人工确认放行');
+      finish(node, waiting.kind === 'plan' && !planOverride ? 'passed' : 'waived',
+        planOverride ? '方案会审未通过，人工放行' : waiting.kind === 'final' ? '终审未通过，人工放行' : '人工确认放行');
     } else {
       if (guidance) run.userPlanFeedback = [run.userPlanFeedback, guidance].filter(Boolean).join('\n');
       const retry = waiting.retryNodes ?? [node.id];

@@ -423,6 +423,8 @@ export interface RunUsageMetrics extends DriverUsageMetrics {
 export type SandboxOpenMode = 'vscode' | 'explorer' | 'terminal';
 
 export interface PlanAuditIteration {
+  workflowGateId?: string;
+  waived?: boolean;
   workflowReports?: SingleReviewerReport[];
   iteration: number;
   astraApproved: boolean;

@@ -791,3 +791,31 @@ test('OpenAI 兼容通道区分相同文本的 MCP 成功和错误结果', async
   assert.equal(calls.filter(([, method]) => method === 'tools/call').length, 2);
   assert.deepEqual(received.map(text => JSON.parse(text)), [{result:'0', isError:true}, {result:'0', isError:false}]);
 });
+
+test('MCP 服务名尾部下划线与工具名前缀互不混淆', async t => {
+  const { db, calls, servers, opts, state } = await loopback(t);
+  const { formatMcpQualifiedToolName: format, parseMcpQualifiedToolName: parse } = await import('../electron/core/mcpManager.ts');
+  const pair = [{ ...servers[0], id:'reports_' }, { ...servers[1], id:'reports' }];
+  db.saveConfig({ mcpServers:pair });
+  state.list = () => ({ tools:[{ name:'count' },{ name:'_count' }] });
+  const bindings = [{ serverId:'reports_', tools:['count'] }, { serverId:'reports', tools:['_count'] }];
+  const graph = graphWith([]);
+  graph.nodes[1].config.mcpBindings = bindings;
+  const shared = exportShareableNode(graph.nodes[1], {includeResources:true}, [], collectShareResources(db, [graph.nodes[1]]));
+  const { db: target } = local(t);
+  const data = importShareableNode(shared.json);
+  const imported = applySharedResources(target, data.node, data.resources!, data.bindings!);
+  assert.deepEqual(imported.config.mcpBindings, bindings);
+  target.saveConfig({ modelRoutes: db.getConfig().modelRoutes });
+  const names = bindings.map(rule => format(rule.serverId, rule.tools[0]));
+  state.request = names;
+  await invokeRoleAgent({ ...opts, db:target, mcpBindings:imported.config.mcpBindings });
+  assert.deepEqual(calls.filter(([, method]) => method === 'tools/call'), [
+    ['/mcp/catalog','tools/call','count'], ['/mcp/docs','tools/call','_count'],
+  ]);
+  assert.notEqual(names[0], names[1]);
+  assert.equal(format('catalog','lookup'), 'mcp__catalog__lookup');
+  for (const serverId of ['reports_', 'reports', '_reports', 'dev_team', 'a__b', '_'])
+    for (const toolName of ['count', '_count', 'count__more'])
+      assert.deepEqual(parse(format(serverId, toolName)), {serverId,toolName});
+});

@@ -41,7 +41,11 @@ export function sanitizeMcpServerId(id: string): string {
 }
 
 export function formatMcpQualifiedToolName(serverId: string, toolName: string): string {
-  return `mcp__${sanitizeMcpServerId(serverId)}__${toolName}`;
+  const id = sanitizeMcpServerId(serverId);
+  // Reserve an empty first component for length-prefixed server IDs. This
+  // distinguishes "reports_" + "count" from "reports" + "_count".
+  if (id.endsWith('_') || id.includes('__')) return 'mcp____' + id.length + '_' + id + '__' + toolName;
+  return 'mcp__' + id + '__' + toolName;
 }
 
 export function parseMcpQualifiedToolName(
@@ -49,6 +53,14 @@ export function parseMcpQualifiedToolName(
 ): { serverId: string; toolName: string } | null {
   if (!qualifiedName.startsWith('mcp__')) return null;
   const rest = qualifiedName.slice('mcp__'.length);
+  if (rest.startsWith('__')) {
+    const prefix = /^__(\d+)_/.exec(rest);
+    if (!prefix) return null;
+    const start = prefix[0].length, end = start + Number(prefix[1]);
+    if (end <= start || end + 2 >= rest.length || rest.slice(end, end + 2) !== '__') return null;
+    const serverId = rest.slice(start, end), toolName = rest.slice(end + 2);
+    return formatMcpQualifiedToolName(serverId, toolName) === qualifiedName ? { serverId, toolName } : null;
+  }
   const sepIdx = rest.indexOf('__');
   if (sepIdx <= 0 || sepIdx + 2 >= rest.length) return null;
   return {

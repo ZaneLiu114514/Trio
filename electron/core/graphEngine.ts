@@ -1182,12 +1182,14 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     runtime.waiting = undefined;
     runtime.decision = undefined;
     runtime.guidance = undefined;
-    if ((waiting.kind === 'final' || waiting.kind === 'acceptance') && !approve && guidance) {
+    if (['final', 'acceptance', 'verify'].includes(waiting.kind) && !approve && guidance) {
       run.userPlanFeedback = [run.userPlanFeedback, guidance].filter(Boolean).join('\n');
-      run.currentRoundIndex = run.rounds.length - 1;
+      if (waiting.kind !== 'verify') run.currentRoundIndex = run.rounds.length - 1;
       const record = activeRound();
       const replay = runtime.replay;
+      const version = runtime.intermediateSha ?? run.finalDiffSha;
       resetRound(runtime, roundIds, run.currentRoundIndex);
+      runtime.intermediateSha = version;
       runtime.replay = replay;
       invalidateDelivery();
       run.finalDiffSha = undefined;
@@ -1195,6 +1197,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       run.finalChangedFiles = undefined;
       run.checkpoints = run.checkpoints.filter(item => item.stageKey !== `round_${record.roundIndex}_done`);
       record.status = 'reworking';
+      record.crossReviews = [];
       record.latestCommitSha = undefined;
       record.verificationStatus = undefined;
       record.verificationSummary = undefined;

@@ -1052,3 +1052,35 @@ test('重跑与合并中拒绝删除，删除后延迟广播不能重新创建�
   assert.equal(db.getRun(run.id), null);
   assert.equal(db.listEvents(run.id).length, 0);
 });
+
+test('终端校验留空仅重试，填写指导或普通消息均将要求交给当前轮编码', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const verify = makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify',
+    { commands: ['node -e "if(!require(\'fs\').existsSync(\'correct.txt\'))process.exit(9)"'], usePlanVerificationCommands: false });
+  graph.nodes.push(verify);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verify-delivery', source: 'verify', target: 'delivery' });
+  const prompt = '写入 correct.txt 并修好校验';
+  let calls = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (_: string, opts: { cwd: string; userPrompt: string }) => {
+    calls++;
+    fs.writeFileSync(path.join(opts.cwd, opts.userPrompt.includes(prompt) ? 'correct.txt' : 'sample.txt'), 'done');
+    return { finalText: 'done' };
+  });
+  for (const message of [true, false]) {
+    calls = 0;
+    const { id } = await app.createAndStartRun({ repoPath: path.join(root, String(message)), instruction: '修改按钮颜色',
+      topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    assert.equal((await wait(id, 'waiting_human_arbitration')).workflowRuntime?.waiting?.kind, 'verify');
+    await app.resolveHumanArbitration(id, 'retry_more_loops');
+    assert.equal((await wait(id, 'waiting_human_arbitration')).nodeStates!.verify.attempt, 2);
+    assert.equal(calls, 1);
+    if (message) await app.sendRunMessage(id, { mode: 'queue', prompt });
+    else await app.resolveHumanArbitration(id, 'retry_more_loops', prompt);
+    assert.equal((await wait(id, 'ready_to_merge')).rounds[0].verificationStatus, 'passed');
+    assert.equal(calls, 2);
+  }
+});

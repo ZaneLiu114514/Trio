@@ -547,6 +547,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               onChange={(e) => setArbGuidance(e.target.value)}
               placeholder={
                 accepting ? '写明哪里还不符合要求即可打回返工；留空只重新校验'
+                  : run.workflowRuntime?.waiting?.kind === 'verify' ? '填写意见后返工当前轮；留空只重试校验'
                   : run.workflowRuntime?.waiting?.kind === 'final' ? '填写意见后重新执行最后一轮；留空只重新终审'
                   : run.executionMode === 'deepseek_sop'
                   ? '输入补充修复指令（重新校验前置产物与状态后再次审计）...'
@@ -566,7 +567,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               >
                 {accepting ? (arbGuidance.trim() ? '打回返工' : '重新验收')
                   : run.workflowRuntime?.waiting?.kind === 'final' && !arbGuidance.trim() ? '重新终审'
-                  : run.workflowRuntime?.waiting?.kind === 'verify' ? '重试校验' : run.executionMode === 'deepseek_sop' ? '重新执行并再次前置审计' : '附指导意见继续返工'}
+                  : run.workflowRuntime?.waiting?.kind === 'verify' ? (arbGuidance.trim() ? '打回返工' : '重试校验') : run.executionMode === 'deepseek_sop' ? '重新执行并再次前置审计' : '附指导意见继续返工'}
               </button>
               <button
                 type="button"

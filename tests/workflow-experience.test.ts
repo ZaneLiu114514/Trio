@@ -1902,3 +1902,27 @@ test('直接追问不自动收录待合并沙箱中未审查的编辑和本地�
   assert.equal(fs.readFileSync(file, 'utf8'), 'draft');
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), run.baselineSha);
 });
+
+test('校验节点标识与上游后置检查同名时仍保留失败结果', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(n => n.id === 'coder')!.config.postVerifyCommands = ['git rev-parse HEAD'];
+  graph.nodes.unshift(makeWorkflowNode('shell_verify', 'coder-post', 0, 0, '独立检查', {
+    commands: ['node -e "process.exit(8)"'], usePlanVerificationCommands: false }));
+  const link = graph.edges.find(edge => edge.target === 'delivery')!;
+  link.target = 'coder-post';
+  graph.edges.push({ ...link, source: 'coder-post', target: 'delivery', id: 'last' });
+  Object.assign(graph.nodes.find(node => node.id === 'delivery')!.config, { autoMergeOnPass: true, requireVerification: true });
+  const repoPath = path.join(root, 'overlap');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '修改标题', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+  await app['pipelineStops'].get(id);
+  const row = db.getRun(id)!;
+  assert.equal(row.nodeStates?.coder.status, 'passed');
+  assert.equal(row.workflowRuntime?.outputs['coder-post'].verify_log?.[0].passed, false);
+  assert.equal(row.status, 'waiting_human_arbitration');
+  assert.equal(row.rounds[0].verificationStatus, 'failed');
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+});

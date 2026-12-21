@@ -935,9 +935,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     }
   }
 
+  // A colon is outside the valid node ID alphabet. No shell node can shadow a post check.
   const blockedPost = (node: WorkflowNode): Verification | undefined =>
     !node.bypassed && node.config.untrustedFromImport && node.config.postVerifyCommands?.some(cmd => cmd.trim())
-      ? { nodeId: node.id + '-post', passed: false, skipped: true, text: '外部后置校验命令尚未确认信任，已跳过执行。', sources: [] }
+      ? { nodeId: 'post:' + node.id, passed: false, skipped: true, text: '外部后置校验命令尚未确认信任，已跳过执行。', sources: [] }
       : undefined;
 
   async function postVerify(node: WorkflowNode, output: Output, cwd: string) {
@@ -948,7 +949,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       : cwd === run.worktreePath ? await isolatedCheck(commands, executionKind(node) === 'delivery_output')
       : await runShellVerification(commands, cwd, 90_000, svc.signal);
     const text = svc.scrub(result.combinedOutput).slice(0, 12000);
-    const report: Verification = { nodeId: node.id + '-post', passed: result.passed, skipped: result.skipped, text,
+    const report: Verification = { nodeId: 'post:' + node.id, passed: result.passed, skipped: result.skipped, text,
       sources: result.skipped ? [] : ['workflow'] };
     emit(node, 'command', text);
     output.workspace ??= await workspace(node);

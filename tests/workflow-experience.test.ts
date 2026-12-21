@@ -1851,3 +1851,51 @@ test('终端校验只收录自身生成的报告，保留并发写入的用户�
   assert.equal(fs.readFileSync(path.join(tree, 'draft.txt'), 'utf8'), 'draft');
   assert.equal(fs.existsSync(path.join(tree, 'report.txt')), false);
 });
+
+test('轮次检查点完成和排队追问启动之间不自动提交用户草稿', async context => {
+  const { app, root, db } = setup(context);
+  const dequeue = app['dequeueNextQueuedMessageIntoRound'].bind(app);
+  let inserted = false;
+  context.mock.method(app as any, 'dequeueNextQueuedMessageIntoRound', async (id: string, signal: AbortSignal) => {
+    fs.writeFileSync(path.join(db.getRun(id)!.worktreePath, 'draft.txt'), 'draft');
+    inserted = true;
+    return dequeue(id, signal);
+  });
+  for (const mode of ['delivery', 'queue']) {
+    const repoPath = path.join(root, mode);
+    inserted = false;
+    const onChange = (run: import('../electron/core/types.ts').TaskRun) => {
+      if (inserted || run.repoPath !== repoPath || run.currentRoundIndex !== 1) return;
+      if (mode !== 'delivery' || run.finalDiffSha) return;
+      inserted = true;
+      fs.writeFileSync(path.join(run.worktreePath, 'draft.txt'), 'draft');
+    };
+    app.on('run_updated', onChange);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修改按钮', topology: 'scheme_a',
+      roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    if (mode === 'queue') await app.sendRunMessage(id, { mode: 'queue', prompt: '下一轮修改' });
+    await app['pipelineStops'].get(id);
+    app.off('run_updated', onChange);
+    const row = db.getRun(id)!;
+    assert.ok(inserted);
+    assert.equal(row.status, 'failed');
+    assert.equal(await runGit(['status', '--porcelain'], row.worktreePath), '?? draft.txt');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], row.worktreePath), row.rounds[0].latestCommitSha);
+    if (mode === 'queue') assert.equal(row.pendingQueue?.length, 1);
+  }
+});
+
+test('直接追问不自动收录待合并沙箱中未审查的编辑和本地提交', async context => {
+  const { app, run, repoPath } = await quickTask(context);
+  const file = path.join(run.worktreePath, 'draft.txt');
+  fs.writeFileSync(file, 'draft');
+  await assert.rejects(app.submitFollowUp(run.id, { prompt: '下一轮' }), /变化/);
+  assert.equal(await runGit(['status', '--porcelain'], run.worktreePath), '?? draft.txt');
+  await runGit(['add', 'draft.txt'], run.worktreePath);
+  await runGit(['commit', '-m', 'local'], run.worktreePath);
+  await assert.rejects(app.submitFollowUp(run.id, { prompt: '下一轮' }), /变化/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'draft');
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), run.baselineSha);
+});

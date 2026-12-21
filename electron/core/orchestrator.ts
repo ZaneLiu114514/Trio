@@ -1534,7 +1534,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (this.getRunQueue(runId).length === 0) return false;
     const initial = this.mustGetRun(runId);
     const fromMain = initial.status === 'completed_merged';
-    const base = fromMain
+    const base = fromMain || initial.executionMode === 'workflow_graph'
       ? await this.prepareIncrementalWorktree(initial)
       : await this.gitMgr.commitAll(initial.worktreePath, 'chore: snapshot before queued follow-up');
     signal.throwIfAborted();

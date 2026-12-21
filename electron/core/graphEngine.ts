@@ -1436,11 +1436,12 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
 
   // A resumed pipeline must never snapshot someone else's changes or trust checks for another revision.
   async function requireVersion(expected: string) {
-    const [head, changes] = await Promise.all([
+    const [head, changes, ref] = await Promise.all([
       runGit(['rev-parse', 'HEAD'], run.worktreePath),
       runGit(['status', '--porcelain', '--untracked-files=all'], run.worktreePath),
+      runGit(['symbolic-ref', '--quiet', 'HEAD'], run.worktreePath),
     ]);
-    if (head !== expected || changes)
+    if (head !== expected || changes || ref !== 'refs/heads/' + run.integrationBranch)
       throw new Error('沙箱提交或工作区内容已经变化。请保留本地改动并恢复任务版本后继续，原验证结果不能用于新内容。');
   }
   if (!run.rounds.length) {
@@ -1448,6 +1449,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   } else if (runtime.roundIndex === run.currentRoundIndex && activeRound()) {
     await requireVersion(runtime.intermediateSha ?? activeRound().baseCommitSha);
   }
+  // Only an explicit decision on an edited delivery can request a new snapshot.
+  let reviewEdits = !!runtime.decision && ['acceptance', 'final'].includes(runtime.waiting?.kind ?? '');
   await resumeDecision();
   if (!await schedule(preNodes)) return;
   if (!run.rounds.length) {
@@ -1530,9 +1533,12 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     }
     if (run.rounds.some(round => round.status !== 'passed') || run.rounds.length !== run.plan?.rounds.length)
       throw new Error('原计划仍有未完成轮次，请从检查点重跑。');
-    const reviewSha = await svc.git.commitAll(run.worktreePath, 'chore: snapshot before delivery');
-    const { diffPatch, changedFiles } = await svc.git.readDiff(run.worktreePath, run.baselineSha, reviewSha);
     const completed = run.rounds.at(-1)!;
+    const reviewSha = reviewEdits ? await svc.git.commitAll(run.worktreePath, 'chore: snapshot before delivery')
+      : completed.latestCommitSha ?? run.baselineSha;
+    reviewEdits = false;
+    await requireVersion(reviewSha);
+    const { diffPatch, changedFiles } = await svc.git.readDiff(run.worktreePath, run.baselineSha, reviewSha);
     if (completed.latestCommitSha && completed.latestCommitSha !== reviewSha && invalidateWorkspaceChecks(run, reviewSha)) {
       // An explicit retry or approval of an edited delivery must pass the round checks again.
       run.finalDiffSha = reviewSha;

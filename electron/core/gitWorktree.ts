@@ -563,7 +563,10 @@ export class GitWorktreeManager {
         throw new Error('恢复期间任务分支发生变化，请先核对工作树。');
       return { integrationBranch, worktreePath, headSha: tip };
     }
-    const headSha = await this.commitAll(worktreePath, 'chore: pre-followup snapshot');
+    const headSha = await runGit(['rev-parse', 'HEAD'], worktreePath);
+    if ((expectedSha && expectedSha !== headSha) || await runGit(['status', '--porcelain', '--untracked-files=all'], worktreePath)) {
+      throw new Error('沙箱提交或工作区内容已经变化。请保存本地改动并恢复已审查的版本，再发起追问。');
+    }
     return { integrationBranch, worktreePath, headSha };
   }
 

@@ -72,13 +72,14 @@ interface GeminiResponse {
   error?: { message?: string };
 }
 
-async function* readProviderResponse<T>(resp: Response): AsyncGenerator<T> {
+async function* readProviderResponse<T>(resp: Response, terminal: (data: T) => boolean, allowDone = false): AsyncGenerator<T> {
   if (!resp.headers.get('content-type')?.includes('text/event-stream') || !resp.body) {
     yield await resp.json() as T;
     return;
   }
   // Process complete SSE events even when bytes or blank-line delimiters straddle chunks.
   let pending = '';
+  let complete = false;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
   try {
     while (true) {
@@ -89,15 +90,39 @@ async function* readProviderResponse<T>(resp: Response): AsyncGenerator<T> {
         const data = pending.slice(0, match.index).split(/\r?\n/)
           .filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
         pending = pending.slice(match.index + match[0].length);
-        if (data === '[DONE]') return;
-        if (data) yield JSON.parse(data) as T;
+        if (data === '[DONE]') {
+          if (allowDone || complete) return;
+          throw new Error('未收到完整结果，模型响应流缺少结束标记。');
+        }
+        if (data) {
+          let event: T;
+          try { event = JSON.parse(data) as T; }
+          catch { throw new Error('未收到完整结果，模型响应流包含无效数据。'); }
+          complete ||= terminal(event);
+          yield event;
+        }
         match = /\r?\n\r?\n/.exec(pending);
       }
-      if (done) return;
+      if (done) {
+        if (!complete) throw new Error('未收到完整结果，模型响应流提前结束。');
+        return;
+      }
     }
   } finally {
     await reader.cancel().catch(() => {});
   }
+}
+
+function toolArguments(name: unknown, args: unknown, id?: unknown): Record<string, unknown> {
+  if (typeof name !== 'string' || !name.trim() || (id !== undefined && (typeof id !== 'string' || !id.trim())) ||
+      !args || typeof args !== 'object' || Array.isArray(args))
+    throw new Error('未收到完整结果，工具名称、标识或参数无效。');
+  return args as Record<string, unknown>;
+}
+
+function parseToolArguments(value: string): unknown {
+  try { return JSON.parse(value); }
+  catch { throw new Error('未收到完整结果，工具参数不是有效 JSON。'); }
 }
 
 function observeText(ctx: DriverInvokeContext, usage: UsageTracker | undefined, text?: string | null, thought = false): void {
@@ -113,7 +138,8 @@ async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: Us
   let msg: OpenAiMessage | undefined;
   let truncated = false;
   const calls = new Map<number, NonNullable<OpenAiMessage['tool_calls']>[number]>();
-  for await (const data of readProviderResponse<OpenAiResponse>(resp)) {
+  for await (const data of readProviderResponse<OpenAiResponse>(resp,
+    event => !!event.choices?.[0]?.finish_reason, true)) {
     if (data.error) throw new Error(classifyFailure(data.error.message).reason);
     reported = data.usage ?? reported;
     const choice = data.choices?.[0];
@@ -153,7 +179,7 @@ async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: Us
   let reported: GeminiResponse['usageMetadata'];
   let truncated = false;
   const parts: GeminiPart[] = [];
-  for await (const data of readProviderResponse<GeminiResponse>(resp)) {
+  for await (const data of readProviderResponse<GeminiResponse>(resp, event => !!event.candidates?.[0]?.finishReason)) {
     if (data.error) throw new Error(classifyFailure(data.error.message).reason);
     reported = data.usageMetadata ?? reported;
     truncated ||= data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
@@ -268,7 +294,8 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
     observeText(ctx, usage, block.text);
     observeText(ctx, usage, block.thinking, true);
   };
-  for await (const data of readProviderResponse<AnthropicResponse>(resp)) {
+  for await (const data of readProviderResponse<AnthropicResponse>(resp,
+    event => event.type === 'message_stop' || !!(event.delta?.stop_reason ?? event.stop_reason))) {
     if (data.error) {
       throw new Error(classifyFailure([data.error.type, data.error.message].join(' ')).reason);
     }
@@ -295,7 +322,7 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
   if (!blocks.size && !truncated) throw new Error('Anthropic API returned empty content.');
   const content = [...blocks.entries()].sort(([a], [b]) => a - b).map(([index, block]) => {
     const input = partialInputs.get(index);
-    if (input && !truncated) block.input = JSON.parse(input) as Record<string, unknown>;
+    if (input !== undefined && !truncated) block.input = toolArguments(block.name, parseToolArguments(input), block.id);
     return block;
   });
   return { content, reported, truncated };
@@ -378,10 +405,13 @@ async function runAnthropicNativeLoop(
     if (truncated || !calls.length) return { finalText, truncated, usage: usage.finish() };
     messages.push({ role: 'assistant', content });
     const results = [];
-    for (const call of calls) {
+    const checked = calls.map(call => {
+      if (!call.name || !call.id) throw new Error('未收到完整结果，工具名称或标识无效。');
+      return { name: call.name, id: call.id, args: toolArguments(call.name, call.input, call.id) };
+    });
+    for (const call of checked) {
       ctx.signal?.throwIfAborted();
-      if (!call.name || !call.id) throw new Error('Anthropic tool_use is missing a name or ID.');
-      const args = call.input ?? {};
+      const args = call.args;
       ctx.onToolCall?.(call.name, JSON.stringify(args));
       const result = toolNames.has(call.name)
         ? await dispatchHarnessTool(ctx, policy, call.name, args)
@@ -529,13 +559,11 @@ async function runOpenAiCompatibleLoop(
     }
 
     if (local && ctx.localTools === false) throw new Error('本地模型返回了已禁用的工具调用。');
-    for (const call of msg.tool_calls) {
-      let parsedArgs: Record<string, unknown> = {};
-      try {
-        parsedArgs = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
-      } catch {
-        parsedArgs = {};
-      }
+    // Validate the entire response before the first potentially state-changing call.
+    const checked = msg.tool_calls.map(call => ({
+      call, parsedArgs: toolArguments(call.function?.name, parseToolArguments(call.function?.arguments), call.id ?? ''),
+    }));
+    for (const { call, parsedArgs } of checked) {
       ctx.onToolCall?.(call.function.name, JSON.stringify(parsedArgs));
       const execResult = await dispatchHarnessTool(ctx, policy, call.function.name, parsedArgs);
       messages.push({
@@ -676,9 +704,10 @@ async function runGeminiNativeLoop(
     if (truncated || !fnCalls.length) return { finalText: finalText.trim(), truncated, usage: usage.finish() };
 
     const responseParts: Array<Record<string, unknown>> = [];
-    for (const fc of fnCalls) {
-      ctx.onToolCall?.(fc.name, JSON.stringify(fc.args || {}));
-      const execRes = await dispatchHarnessTool(ctx, policy, fc.name, fc.args || {});
+    const checked = fnCalls.map(fc => ({ name: fc.name, args: toolArguments(fc.name, fc.args) }));
+    for (const fc of checked) {
+      ctx.onToolCall?.(fc.name, JSON.stringify(fc.args));
+      const execRes = await dispatchHarnessTool(ctx, policy, fc.name, fc.args);
       responseParts.push({
         functionResponse: {
           name: fc.name,

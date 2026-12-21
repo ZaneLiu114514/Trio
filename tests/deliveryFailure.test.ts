@@ -80,6 +80,34 @@ test('failure defaults survive restart, stay project-local and reset to ask', co
   } finally { reopened.close(); }
 });
 
+function stream(...events: unknown[]) {
+  return new Response(events.map(event => 'data: ' + (typeof event === 'string' ? event : JSON.stringify(event)) + '\r\n\r\n').join(''),
+    { headers: { 'Content-Type': 'text/event-stream' } });
+}
+
+test('三种协议的残缺流不能交付或调用工具，正常结束和带用量的结束帧可用', async context => {
+  const text = { choices: [{ delta: { content: 'output' } }] };
+  const call = (index: number, args: string) => ({ index, id: 'call' + index, function: { name: 'read_file', arguments: args } });
+  const incomplete = { choices: [{ delta: { tool_calls: [call(0, '{}')] } }] };
+  const bad = { choices: [{ delta: { tool_calls: [call(0, '{}'), call(1, '{')] } }] };
+  const replies = [stream(text), stream(incomplete), stream(bad, '[DONE]'), stream(text, '{'),
+    stream({ candidates: [{ content: { parts: [{ text: 'partial' }] } }] }),
+    stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'partial' } }),
+    stream(text, '[DONE]'), stream(text, { choices: [{ finish_reason: 'stop' }] }, { usage: { total_tokens: 17 } })];
+  const opts = request(context, replies);
+  let tools = 0;
+  opts.onToolCall = () => tools++;
+  for (const model of ['astra', 'astra', 'astra', 'astra', 'neon', 'fable']) {
+    opts.binding.modelSpecId = model;
+    await assert.rejects(invokeRoleAgent(opts), /未收到完整结果/);
+  }
+  assert.equal(tools, 0);
+  opts.binding.modelSpecId = 'astra';
+  assert.equal((await invokeRoleAgent(opts)).finalText, 'output');
+  assert.equal((await invokeRoleAgent(opts)).usage?.totalTokens, 17);
+  assert.equal(replies.length, 0);
+});
+
 test('quota waits for explicit auto before using the configured fallback, redacts provider text', async context => {
   const replies = [new Response('private-token-in-body', { status: 429 }),
     Response.json({ candidates: [{ content: { parts: [{ text: 'done' }] } }] })];

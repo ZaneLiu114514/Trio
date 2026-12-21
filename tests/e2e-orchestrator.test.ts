@@ -2808,7 +2808,7 @@ async function testMilestoneFiveProviderTelemetry(): Promise<void> {
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
         send({ candidates: [{ content: { parts: [{ text: '思考', thought: true }] } }] });
         await new Promise((resolve) => setTimeout(resolve, 65));
-        send({ candidates: [{ content: { parts: [{ text: '输出' }] } }],
+        send({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '输出' }] } }],
           usageMetadata: { promptTokenCount: 1100, cachedContentTokenCount: 700, candidatesTokenCount: 30,
             thoughtsTokenCount: 12, totalTokenCount: 1142 } });
       } else {
@@ -2829,6 +2829,7 @@ async function testMilestoneFiveProviderTelemetry(): Promise<void> {
         send({ choices: [], usage: { prompt_tokens: openAiCalls * 1000,
           prompt_tokens_details: { cached_tokens: openAiCalls * 400 },
           completion_tokens: 35, completion_tokens_details: { reasoning_tokens: 7 } } });
+        res.write('data: [DONE]\n\n');
       }
       res.end();
     } catch (error) {

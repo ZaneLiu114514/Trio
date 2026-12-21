@@ -3453,3 +3453,30 @@ test('剔除草稿后可发布的版本只保留交付文件', async context => 
   assert.equal((await runGit(['branch', '--list'], remote)).split('\n').length, 1);
   assert.equal(fs.statSync((await app.exportPrBundle(id)).patchFilePath).size, 0);
 });
+
+test('剔除草稿后本地合并也只收录交付文件', async context => {
+  const { app, root, wait } = setup(context);
+  const repoPath = path.join(root, 'publication');
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    fs.writeFileSync(path.join(opts.cwd, 'scratch.txt'), 'draft');
+    fs.writeFileSync(path.join(opts.cwd, 'keep.txt'), 'approved');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction:'整理交付', topology:'scheme_a',
+    workflowGraph:structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    switches:{ ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass:false, requirePlanApproval:false } });
+  const ready = await wait(id, 'ready_to_merge');
+  const { run } = await app.discardRunFile(id, 'scratch.txt', ready.finalDiffSha);
+  assert.deepEqual(run.finalChangedFiles, ['keep.txt']);
+  const merged = await app.mergeRunToMainRepo(id, run.finalDiffSha);
+  const history = (sha: string) => runGit(['log', '--full-history', '--format=%H', sha, '--', 'scratch.txt'], repoPath);
+  assert.ok(await history(run.integrationBranch));
+  assert.equal(await history('HEAD'), '');
+  assert.equal(await runGit(['rev-parse', 'HEAD^2'], repoPath), merged.mergeParents?.taskSha);
+  assert.equal(await runGit(['rev-parse', 'HEAD^2^'], repoPath), run.baselineSha);
+  assert.equal(await runGit(['show', 'HEAD:keep.txt'], repoPath), 'approved');
+  assert.equal((await app.revertMergedRun(id)).status,'reverted');
+  assert.equal(await runGit(['diff', '--name-only', run.baselineSha, 'HEAD'], repoPath), '');
+  assert.equal(await history('HEAD'), '');
+});

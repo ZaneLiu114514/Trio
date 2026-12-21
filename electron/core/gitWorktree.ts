@@ -630,11 +630,18 @@ export class GitWorktreeManager {
       throw new Error('主仓库有未提交内容或正在合并，请先处理后重试。');
     }
     const sourceSha = await runGit(['rev-parse', 'HEAD'], repoPath);
-    const taskSha = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath);
+    let taskSha = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath);
     if (taskSha !== expectedTaskSha) throw new Error('任务分支已变化，请核对沙箱后重新合并。');
     await this.assertDeliveryBase(repoPath, baselineSha, sourceSha, taskSha);
     if (requireAcceptance && await runGit(['merge-base', sourceSha, taskSha], repoPath) !== sourceSha) {
       throw new MainMergeConflict('主分支已更新，需要重新验收。');
+    }
+    // A discard restores the tree by appending a commit. Merging that entire
+    // branch would leave discarded drafts reachable from the source branch.
+    const discarded = await runGit(['log', '-1', '--format=%H', '--grep=^chore: discard ', baselineSha + '..' + taskSha], repoPath);
+    if (discarded) {
+      if (await runGit(['merge-base', sourceSha, taskSha], repoPath) === taskSha) return;
+      taskSha = await this.deliverySnapshot(repoPath, baselineSha, taskSha);
     }
     await this.protectIgnoredFiles(repoPath, sourceSha, taskSha);
     if (await this.currentSourceBranch(repoPath) !== sourceBranch || await runGit(['rev-parse', 'HEAD'], repoPath) !== sourceSha)

@@ -338,7 +338,7 @@ export class GitWorktreeManager {
     await runGit(['add', '-N', '.'], worktreePath).catch(() => {});
 
     const diffPatch = await runGit(['diff', '--unified=4', baseSha], worktreePath);
-    const namesRaw = await runGit(['diff', '--name-only', '-z', baseSha], worktreePath);
+    const namesRaw = await runGit(['diff', '--find-renames', '--name-only', '-z', baseSha], worktreePath);
     const changedFiles = namesRaw.split('\0').filter(Boolean);
 
     return { diffPatch, changedFiles };
@@ -573,9 +573,19 @@ export class GitWorktreeManager {
   ): Promise<{ diffPatch: string; changedFiles: string[] }> {
     const { absolute, relative } = validatedWorktreeFile(worktreePath, relFilePath);
     const baseline = await runGit(['rev-parse', '--verify', baselineSha + '^{commit}'], worktreePath);
+    const renames = (await runGit(['diff', '--find-renames', '--diff-filter=R', '--name-status', '-z', baseline], worktreePath)).split('\0');
+    let original: string | undefined;
+    for (let i = 0; i + 2 < renames.length; i += 3) {
+      if (renames[i + 2] === relative) {
+        original = validatedWorktreeFile(worktreePath, renames[i + 1]).relative;
+        break;
+      }
+    }
     const type = await runGit(['cat-file', '-t', baseline + ':' + relative], worktreePath).catch(() => '');
     if (type && type !== 'blob') throw new Error('请选择基线中的单个文件。');
-    if (type) {
+    if (original) {
+      await runGit(['--literal-pathspecs', 'restore', '--source=' + baseline, '--staged', '--worktree', '--', original, relative], worktreePath);
+    } else if (type) {
       await runGit(['--literal-pathspecs', 'checkout', baseline, '--', relative], worktreePath);
     } else {
       await runGit(['--literal-pathspecs', 'rm', '-f', '--ignore-unmatch', '--', relative], worktreePath);

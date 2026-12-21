@@ -112,6 +112,23 @@ test('缺失沙箱只从核对过的任务分支恢复，追问保留原合并�
   assert.equal(await git('rev-parse', 'other'), main);
 });
 
+test('剔除改名同时恢复旧路径，不把删除带回目标分支', async context => {
+  const original = '原文件 [1].txt';
+  const renamed = 'new file.txt';
+  const { app, run, repoPath, gitMgr } = await quickTask(context, repo =>
+    fs.writeFileSync(path.join(repo, original), 'original'));
+  const tree = run.worktreePath;
+  fs.renameSync(path.join(tree, original), path.join(tree, renamed));
+  await gitMgr.commitAll(tree, 'test(git): 重命名已有文件');
+  const { run: updated } = await app.discardRunFile(run.id, renamed);
+  assert.equal(fs.readFileSync(path.join(tree, original), 'utf8'), 'original');
+  assert.ok(!fs.existsSync(path.join(tree, renamed)));
+  assert.ok(!updated.finalChangedFiles?.includes(original));
+  assert.ok(!updated.finalChangedFiles?.includes(renamed));
+  assert.equal((await app.mergeRunToMainRepo(run.id)).status, 'completed_merged');
+  assert.equal(fs.readFileSync(path.join(repoPath, original), 'utf8'), 'original');
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';

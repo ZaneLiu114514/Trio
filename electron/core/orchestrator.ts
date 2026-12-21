@@ -1354,11 +1354,14 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.id,
       run.integrationBranch,
       run.sourceBranch,
+      run.worktreePath,
       recreateFromMain,
       run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.rounds.at(-1)?.latestCommitSha,
     );
     this.mustGetRun(run.id);
 
+    if (wt.worktreePath !== run.worktreePath)
+      this.emitTelemetry(run, undefined, 'phase', '已为追问新建沙箱', '含有本地文件的旧工作树已保留在 ' + run.worktreePath);
     run.integrationBranch = wt.integrationBranch;
     run.worktreePath = wt.worktreePath;
     if (recreateFromMain) {

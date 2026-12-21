@@ -1603,7 +1603,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       回收已完成 / 已撤销 / 已取消任务的隔离沙箱目录
                     </div>
                     <div className="text-[10.5px] text-zinc-500 mt-0.5">
-                      仅清理归属明确的干净工作树，保留待合并任务和练习源仓库
+                      保留待合并任务、练习源仓库和含未提交修改或 Git 忽略文件的沙箱
                     </div>
                   </div>
                   <button

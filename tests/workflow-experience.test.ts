@@ -117,6 +117,27 @@ test('合并后再追问的基线检查点指向最新主线，重跑保留先�
   assert.notEqual(repeated.integrationBranch, next.integrationBranch);
 });
 
+test('清理和已合并追问保留被忽略的本地文件，新工作树仍能追问和清理', async context => {
+  const { app, run, wait } = await quickTask(context);
+  await app.mergeRunToMainRepo(run.id);
+  const local = path.join(run.worktreePath, '.env');
+  fs.writeFileSync(local, 'SAMPLE_ONLY=fixture');
+  assert.equal(await runGit(['status', '--porcelain'], run.worktreePath), '');
+  const clean = await app.cleanupFinishedWorktrees();
+  assert.equal(clean.removedCount, 0);
+  assert.equal(clean.skippedCount, 1);
+  await app.submitFollowUp(run.id, { prompt: '补充标题' });
+  const next = await wait(run.id, 'ready_to_merge');
+  assert.notEqual(next.worktreePath, run.worktreePath);
+  assert.equal(fs.readFileSync(local, 'utf8'), 'SAMPLE_ONLY=fixture');
+  assert.ok(!fs.existsSync(path.join(next.worktreePath, '.env')));
+  await app.submitFollowUp(run.id, { prompt: '补充说明' });
+  assert.equal((await wait(run.id, 'ready_to_merge')).worktreePath, next.worktreePath);
+  await app.mergeRunToMainRepo(run.id);
+  assert.equal((await app.cleanupFinishedWorktrees()).removedCount, 1);
+  assert.equal(fs.readFileSync(local, 'utf8'), 'SAMPLE_ONLY=fixture');
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

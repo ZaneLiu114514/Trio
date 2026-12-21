@@ -171,14 +171,25 @@ export class GitWorktreeManager {
     return opsDir;
   }
 
+  private integrationPath(id: string, recordedPath: string) {
+    const name = path.basename(recordedPath);
+    const tree = path.join(this.worktreesBaseDir, id, name);
+    if (!/^integration(?:-[0-9a-f]{8})?$/.test(name) || path.resolve(recordedPath) !== path.resolve(tree))
+      throw new Error('任务沙箱目录与记录不一致。');
+    return tree;
+  }
+
+  private async hasLocalFiles(tree: string) {
+    // Git will happily remove ignored files such as a user's .env with a clean worktree.
+    return Boolean(await runGit(['status', '--porcelain', '--untracked-files=normal', '--ignored=matching'], tree));
+  }
+
   async cleanupFinishedSandbox(run: {
     id: string; worktreePath: string; repoPath: string; integrationBranch: string;
   }): Promise<number | undefined> {
     const folder = path.join(this.worktreesBaseDir, run.id);
-    const tree = path.join(folder, 'integration');
-    if (path.resolve(run.worktreePath) !== path.resolve(tree)) return;
-    const entries = fs.readdirSync(folder, { withFileTypes: true });
-    if (entries.length !== 1 || !entries[0].isDirectory() || entries[0].name !== 'integration') return;
+    const tree = this.integrationPath(run.id, run.worktreePath);
+    if (!fs.lstatSync(tree, { throwIfNoEntry: false })?.isDirectory()) return;
     if (!fs.lstatSync(path.join(tree, '.git'), { throwIfNoEntry: false })?.isFile()) return;
 
     const calcDirSize = (dirPath: string): number => {
@@ -206,7 +217,7 @@ export class GitWorktreeManager {
 
     // Let Git verify ownership and cleanliness again at removal. Never fall back to recursive deletion.
     if (await runGit(['symbolic-ref', '--quiet', 'HEAD'], tree) !== 'refs/heads/' + run.integrationBranch) return;
-    if (await runGit(['status', '--porcelain', '--untracked-files=normal'], tree)) return;
+    if (await this.hasLocalFiles(tree)) return;
     const bytes = calcDirSize(tree);
     await runGit(['worktree', 'remove', tree], run.repoPath);
     try { fs.rmdirSync(folder); } catch { /* Never remove new contents that appeared during cleanup. */ }
@@ -464,9 +475,9 @@ export class GitWorktreeManager {
 
   async ensureIntegrationWorktree(
     repoPath: string, runId: string, integrationBranch: string, sourceBranch: string,
-    recreateFromMainHead: boolean, expectedSha?: string,
+    recordedPath: string, recreateFromMainHead: boolean, expectedSha?: string,
   ) {
-    const worktreePath = path.join(this.worktreesBaseDir, runId, 'integration');
+    let worktreePath = this.integrationPath(runId, recordedPath);
     const exists = fs.existsSync(worktreePath);
     if (exists) await this.assertTaskWorktree(repoPath, worktreePath, integrationBranch);
 
@@ -476,8 +487,11 @@ export class GitWorktreeManager {
       const headSha = await runGit(['rev-parse', 'HEAD'], repoPath);
       // Keep the previous task ref intact even if a user added commits after delivery.
       const nextBranch = 'ai-hub/task-' + runId.slice(0, 8) + '-' + crypto.randomUUID().slice(0, 8);
-      if (exists) await runGit(['worktree', 'remove', worktreePath], repoPath);
-      else await runGit(['worktree', 'prune'], repoPath);
+      if (exists && await this.hasLocalFiles(worktreePath)) {
+        worktreePath = path.join(path.dirname(worktreePath), 'integration-' + crypto.randomUUID().slice(0, 8));
+      } else if (exists) {
+        await runGit(['worktree', 'remove', worktreePath], repoPath);
+      } else await runGit(['worktree', 'prune'], repoPath);
       fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
       await runGit(['worktree', 'add', '-b', nextBranch, worktreePath, headSha], repoPath);
       return { integrationBranch: nextBranch, worktreePath, headSha };

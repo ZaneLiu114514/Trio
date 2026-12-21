@@ -959,7 +959,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.integrationBranch = await this.gitMgr.startCheckpointBranch(run.repoPath, run.worktreePath,
       run.integrationBranch, expected, run.baselineSha, cp.gitSha, run.id);
     run.checkpoints = run.checkpoints.slice(0, cpIndex + 1);
-    run.followUps = run.followUps?.filter(item => item.roundIndex <= (cp.roundIndex ?? 0));
     run.deliveryEvidence = undefined;
     run.errorMessage = undefined;
     run.finalAudit = undefined;
@@ -968,6 +967,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.finalChangedFiles = undefined;
 
     if (stageKey === 'baseline') {
+      // A non-baseline replay keeps and reruns later plan rounds with their original inputs.
+      run.followUps = [];
       run.plan = undefined;
       run.planAuditHistory = [];
       run.planConsensusPassed = undefined;

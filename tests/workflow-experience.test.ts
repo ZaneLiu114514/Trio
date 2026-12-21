@@ -362,6 +362,35 @@ test('主线合并保护忽略文件及子目录，允许无关配置与不冲�
   }
 });
 
+test('从前一轮检查点重跑追问保留原消息、图片与固定文件，不重复追加轮次', async context => {
+  const { app, root, wait } = setup(context);
+  const repoPath = path.join(root, 'replay-followup');
+  fs.mkdirSync(repoPath);
+  fs.writeFileSync(path.join(repoPath, 'brief.txt'), 'PINNED_FIXTURE');
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const seen: Array<[boolean, boolean, string[]]> = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string,
+    opts: { cwd: string; userPrompt: string; attachments?: Array<{id: string}> }) => {
+    const red = opts.userPrompt.includes('CHANGE_RED');
+    seen.push([red, opts.userPrompt.includes('PINNED_FIXTURE'), (opts.attachments ?? []).map(a => a.id)]);
+    fs.writeFileSync(path.join(opts.cwd, 'color.txt'), red ? 'red' : 'blue');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'CHANGE_BLUE', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  await wait(id, 'ready_to_merge');
+  await app.submitFollowUp(id, { prompt: 'CHANGE_RED', pinnedFiles: ['brief.txt'],
+    attachments: [{ id: 'sample-image', name: 'test.png', mimeType: 'image/png', dataUrl: '[image omitted]' }] });
+  const next = await wait(id, 'ready_to_merge');
+  await app.rerunFromCheckpoint(id, 'round_1_done');
+  const replay = await wait(id, 'ready_to_merge');
+  assert.deepEqual(replay.followUps, next.followUps);
+  assert.equal(replay.rounds.length, 2);
+  assert.deepEqual(seen, [[false, false, []], [true, true, ['sample-image']], [true, true, ['sample-image']]]);
+  assert.equal(fs.readFileSync(path.join(replay.worktreePath, 'color.txt'), 'utf8'), 'red');
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

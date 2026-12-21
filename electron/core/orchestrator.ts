@@ -926,19 +926,41 @@ export class ControlPlaneOrchestrator extends EventEmitter {
    * Resets worktree to a saved stage checkpoint SHA and re-runs from there (ideal after swapping models!).
    */
   async rerunFromCheckpoint(runId: string, stageKey: string): Promise<TaskRun> {
-    if (this.activeAborts.has(runId)) {
-      this.pauseRun(runId);
+    if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId))
+      throw new Error('正在处理其他沙箱操作，请稍后重试。');
+    this.editingSandboxes.add(runId);
+    try {
+      if (this.activeAborts.has(runId)) this.pauseRun(runId);
       await this.pipelineStops.get(runId);
+      return await this.restartCheckpoint(this.mustGetRun(runId), stageKey);
+    } finally {
+      this.editingSandboxes.delete(runId);
     }
+  }
 
-    const run = this.mustGetRun(runId);
-    const cpIndex = run.checkpoints.findIndex((c) => c.stageKey === stageKey);
+  private resetBaseline(run: TaskRun, sha: string) {
+    run.baselineSha = sha;
+    run.checkpoints = [{ stageKey: 'baseline', label: '当前任务基线快照', gitSha: sha, timestamp: new Date().toISOString() }];
+    run.acceptanceBaseline = undefined;
+  }
+
+  private async restartCheckpoint(run: TaskRun, stageKey: string) {
+    const runId = run.id;
+    if (run.status === 'completed_merged' || run.status === 'reverted')
+      throw new Error('任务已合并或撤销，请从当前主线发起追问。');
+    if (run.checkpoints.find(cp => cp.stageKey === 'baseline')?.gitSha !== run.baselineSha)
+      throw new Error('旧检查点与当前任务基线不一致，请从当前主线新建任务。');
+    const cpIndex = run.checkpoints.map(c => c.stageKey).lastIndexOf(stageKey);
     if (cpIndex === -1) {
       throw new Error(`Checkpoint not found: ${stageKey}`);
     }
     const cp = run.checkpoints[cpIndex];
-    await this.gitMgr.resetWorktreeToSha(run.worktreePath, cp.gitSha);
+    const expected = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.checkpoints.at(-1)?.gitSha ?? run.baselineSha;
+    run.integrationBranch = await this.gitMgr.startCheckpointBranch(run.repoPath, run.worktreePath,
+      run.integrationBranch, expected, run.baselineSha, cp.gitSha, run.id);
     run.checkpoints = run.checkpoints.slice(0, cpIndex + 1);
+    run.followUps = run.followUps?.filter(item => item.roundIndex <= (cp.roundIndex ?? 0));
+    run.deliveryEvidence = undefined;
     run.errorMessage = undefined;
     run.finalAudit = undefined;
     run.finalDiffPatch = undefined;
@@ -963,6 +985,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           r.schemeASummaries = undefined;
           r.autoChoreSummary = undefined;
           r.baseCommitSha = cp.gitSha;
+          r.latestCommitSha = undefined;
+          r.changedFiles = undefined;
+          r.diffPreview = undefined;
+          r.verificationStatus = undefined;
         }
       });
       run.status = 'executing_round';
@@ -1122,7 +1148,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         throw rebaseError;
       }
       run = this.mustGetRun(run.id);
-      run.baselineSha = upstream;
+      this.resetBaseline(run, upstream);
       return this.refreshDelivery(run, await runGit(['rev-parse', 'HEAD'], run.worktreePath));
     }
     run.mergedCommitSha = merged?.sha;
@@ -1336,7 +1362,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.integrationBranch = wt.integrationBranch;
     run.worktreePath = wt.worktreePath;
     if (recreateFromMain) {
-      run.baselineSha = wt.headSha;
+      this.resetBaseline(run, wt.headSha);
       run.finalDiffPatch = undefined;
       run.finalChangedFiles = undefined;
       run.mergedCommitSha = undefined;

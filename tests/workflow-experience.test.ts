@@ -73,6 +73,50 @@ test('清理只回收已完成且干净的工作树，保留超过 500 条的待
   assert.equal(fs.readFileSync(file, 'utf8'), 'pending');
 });
 
+test('检查点重跑保护切换后的分支、未提交文件和任务之外的提交', async context => {
+  const { app, run, gitMgr, repoPath } = await quickTask(context, repo =>
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'original'));
+  const git = (...args: string[]) => runGit(args, run.worktreePath);
+  const replay = () => app.rerunFromCheckpoint(run.id, 'baseline');
+  const staged = path.join(run.worktreePath, 'tracked.txt');
+  const draft = path.join(run.worktreePath, 'draft.txt');
+  await git('switch', '-c', 'manual-work');
+  fs.writeFileSync(staged, 'other branch');
+  const manual = await gitMgr.commitAll(run.worktreePath, 'test(git): 保存其他分支上的修改');
+  await assert.rejects(replay, /仓库或分支不一致/);
+  assert.equal(await git('rev-parse', 'HEAD'), manual);
+  await git('switch', run.integrationBranch);
+  fs.writeFileSync(staged, 'local edit');
+  fs.writeFileSync(draft, 'draft');
+  await assert.rejects(replay, /未提交/);
+  assert.equal(fs.readFileSync(staged, 'utf8'), 'local edit');
+  assert.equal(fs.readFileSync(draft, 'utf8'), 'draft');
+  const tip = await gitMgr.commitAll(run.worktreePath, 'test(git): 记录提交后的手工改动');
+  await assert.rejects(replay, /提交.*变化/);
+  assert.equal(await git('rev-parse', 'HEAD'), tip);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), run.baselineSha);
+});
+
+test('合并后再追问的基线检查点指向最新主线，重跑保留先前分支', async context => {
+  const { app, run, repoPath, gitMgr, wait } = await quickTask(context);
+  await app.mergeRunToMainRepo(run.id);
+  fs.writeFileSync(path.join(repoPath, 'independent.txt'), 'independent');
+  const tip = await gitMgr.commitAll(repoPath, 'test(git): 保存主线后续工作');
+  await app.submitFollowUp(run.id, { prompt: '补充标题' });
+  const next = await wait(run.id, 'ready_to_merge');
+  assert.equal(next.checkpoints[0].gitSha, tip);
+  assert.equal(next.checkpoints.filter(cp => cp.stageKey === 'baseline').length, 1);
+  await app.rerunFromCheckpoint(run.id, 'baseline');
+  // The simulator writes the same original file already merged into this baseline.
+  const repeated = await wait(run.id, 'completed_merged');
+  assert.deepEqual(repeated.finalChangedFiles, []);
+  assert.equal(repeated.baselineSha, tip);
+  assert.equal(fs.readFileSync(path.join(repeated.worktreePath, 'independent.txt'), 'utf8'), 'independent');
+  assert.ok(!repeated.finalChangedFiles?.includes('independent.txt'));
+  assert.equal(await runGit(['rev-parse', next.integrationBranch], repoPath), next.finalDiffSha);
+  assert.notEqual(repeated.integrationBranch, next.integrationBranch);
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

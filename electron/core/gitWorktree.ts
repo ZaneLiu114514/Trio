@@ -446,6 +446,22 @@ export class GitWorktreeManager {
     }
   }
 
+  async startCheckpointBranch(repoPath: string, tree: string, branch: string, expected: string,
+    baseline: string, checkpoint: string, runId: string) {
+    await this.assertTaskWorktree(repoPath, tree, branch);
+    if (await runGit(['status', '--porcelain', '--untracked-files=all'], tree))
+      throw new Error('沙箱有未提交修改，请先保存，再从检查点重跑。');
+    if (await runGit(['rev-parse', 'HEAD'], tree) !== expected)
+      throw new Error('任务分支提交已经变化，请先核对手工提交。');
+    if (await runGit(['merge-base', baseline, checkpoint], tree) !== baseline ||
+        await runGit(['merge-base', checkpoint, expected], tree) !== checkpoint)
+      throw new Error('检查点不属于当前任务基线，请重新核对。');
+    // The original task branch stays reachable, including commits made after the checkpoint.
+    const next = 'ai-hub/task-' + runId.slice(0, 8) + '-' + crypto.randomUUID().slice(0, 8);
+    await runGit(['switch', '--no-overwrite-ignore', '-c', next, checkpoint], tree);
+    return next;
+  }
+
   async ensureIntegrationWorktree(
     repoPath: string, runId: string, integrationBranch: string, sourceBranch: string,
     recreateFromMainHead: boolean, expectedSha?: string,

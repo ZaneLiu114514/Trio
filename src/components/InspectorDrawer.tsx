@@ -753,7 +753,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             </button>
 
             {/* Checkpoints */}
-            {run && run.checkpoints.length > 0 && (
+            {run && !['completed_merged', 'reverted'].includes(run.status) && run.checkpoints.length > 0 && (
               <div className="space-y-1.5 pt-2 border-t border-white/[0.06]">
                 <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-zinc-400">
                   <History className="w-3.5 h-3.5" />
@@ -773,6 +773,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     </div>
                     <button
                       type="button"
+                      title="在新任务分支重跑，保留原分支。沙箱有未提交修改时会停止。"
                       onClick={() => onRerunCheckpoint(cp.stageKey)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 shrink-0"
                     >

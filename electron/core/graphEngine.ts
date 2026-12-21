@@ -143,8 +143,6 @@ export function assertRunnableWorkflow(graph: WorkflowGraph, localModels?: Set<s
     if (executionKind(node) === 'reviewer' && from(node.id).some(edge => used.has(edge.target)
       && executionKind(nodes.get(edge.target)!) === 'code_consensus_gate')) {
       if (planIds.has(node.id)) throw new Error(`「${node.title}」属于方案阶段，请为代码门禁连接独立的代码审计节点。`);
-      if (!sockets.has('workspace') && !sockets.has('verify_log'))
-        throw new Error(`「${node.title}」用于代码复核，请接入工作区或校验日志。`);
     }
     if (executionKind(node) === 'reviewer' && (sockets.has('workspace') || sockets.has('verify_log'))
       && from(node.id).some((edge) => graph.nodes.find((target) => target.id === edge.target)?.kind === 'plan_consensus_gate'
@@ -1204,7 +1202,18 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       }
       const commander = phase.find((node) => executionKind(node) === 'commander' && out[node.id] && !out[node.id].done
         && attachedWorkers(node).every((worker) => out[worker.id]));
-      const ready = commander ? [] : phase.filter((node) => !out[node.id] && into(node.id).every(accepts));
+      const ready = commander ? [] : phase.filter(node => {
+        if (out[node.id] || !into(node.id).every(accepts)) return false;
+        // A standalone code reviewer can take only a plan as explicit input.
+        // Let the gate's writers finish before it reads the live diff.
+        if (phase === roundNodes && executionKind(node) === 'reviewer' &&
+            !into(node.id).some(edge => ['workspace', 'verify_log'].includes(edge.targetPort))) {
+          return from(node.id).filter(edge => used.has(edge.target) && executionKind(nodes.get(edge.target)!) === 'code_consensus_gate')
+            .every(edge => into(edge.target).filter(input => input.targetPort === 'workspace' &&
+              !walk([node.id], true).has(input.source)).every(accepts));
+        }
+        return true;
+      });
       if (ready.length) {
         // Re-evaluate gate dependencies after every gate because it may invalidate an upstream branch.
         const safe = ready.filter((node) => ['task_input', 'tool_agent', 'reviewer', 'planner'].includes(executionKind(node)));

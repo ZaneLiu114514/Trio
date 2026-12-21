@@ -1579,9 +1579,22 @@ test('方案审计的输出不可充当代码复核，检查发生在创建仓�
     workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES });
   await assert.rejects(create(), /独立的代码审计/);
   assert.equal(fs.existsSync(repoPath), false);
-  graph.nodes.push(makeWorkflowNode('reviewer', 'unbound'));
-  graph.edges.find(edge => edge.target === 'code' && edge.source === 'shared')!.source = 'unbound';
-  link('planner', 'unbound', 'plan');
-  await assert.rejects(create(), /工作区或校验日志/);
-  assert.equal(fs.existsSync(repoPath), false);
+  graph.nodes.push(makeWorkflowNode('reviewer', 'independent'));
+  graph.edges.find(edge => edge.target === 'code' && edge.source === 'shared')!.source = 'independent';
+  link('planner', 'independent', 'plan');
+  graph.nodes.find(node => node.id === 'design')!.config.requireHumanApproval = false;
+  let reviewed = false;
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string; userPrompt: string }) => {
+    if (opts.purposeTag === 'stage1_plan') return { finalText: JSON.stringify({ rounds: [{ objective: 'test' }] }) };
+    if (opts.purposeTag === 'single_direct_exec') {
+      fs.writeFileSync(path.join(opts.cwd, 'actual.txt'), 'ACTUAL_CHANGED_TEXT');
+      return { finalText: 'done' };
+    }
+    if (opts.purposeTag.startsWith('cross_review')) reviewed = opts.userPrompt.includes('ACTUAL_CHANGED_TEXT');
+    return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+  });
+  const run = await create();
+  await app['pipelineStops'].get(run.id);
+  assert.equal(app['db'].getRun(run.id)?.status, 'ready_to_merge');
+  assert.ok(reviewed);
 });

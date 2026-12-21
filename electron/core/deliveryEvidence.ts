@@ -67,6 +67,18 @@ function scriptReferences(command: string, directory: string, files: Set<string>
       packageTask(exe, args, directory, enqueue);
       continue;
     }
+    // Test runners can receive multiple file/directory patterns. Preserve the
+    // patterns even when the host shell expands them only at execution time.
+    const runner = /^(?:pytest|mocha|jest|vitest|playwright|cypress)$/i;
+    const runnerArgs = exe === 'npx' || (exe.startsWith('python') && args[0] === '-m')
+      ? args.findIndex(arg => runner.test(arg)) : -1;
+    if (runner.test(exe) || runnerArgs >= 0) {
+      for (const arg of args.slice(runnerArgs + 1)) {
+        if (arg.startsWith('-') || ['run', 'test'].includes(arg)) continue;
+        add(arg.split('::')[0]);
+      }
+      continue;
+    }
     if (!/^(?:node|python(?:3(?:\.\d+)?)?|py|bash|sh|ruby|php|pwsh|powershell|tsx|ts-node|bun|deno)$/.test(exe)) {
       add(entry);
       continue;
@@ -156,7 +168,12 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
   const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
   const paths = changes.split('\0').filter(Boolean);
   const scripts = paths.length ? await acceptanceScripts(run.acceptance?.command ?? '', cwd, sha) : new Set<string>();
-  const changedChecks = paths.filter(file => checkPath(file) || scripts.has(scriptKey(file)));
+  const selectors = [...scripts];
+  const changedChecks = paths.filter(file => {
+    const key = scriptKey(file);
+    return checkPath(file) || scripts.has(key) || selectors.some(pattern =>
+      key.startsWith(pattern + '/') || path.posix.matchesGlob(key, pattern));
+  });
   const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',
     decision: run.acceptance?.criteria ? 'pending' : 'not_required' };
   if (!run.acceptance?.command) return evidence;

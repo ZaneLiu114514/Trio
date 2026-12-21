@@ -3258,15 +3258,20 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   async cleanupFinishedWorktrees() {
     const baseDir = this.gitMgr.getWorktreesBaseDir();
     let removedCount = 0, freedBytes = 0, skippedCount = 0;
+    const terminal = new Set<RunStatus>(['completed_merged', 'reverted', 'cancelled']);
     const repos = this.db.listRepositoryPaths().map(repo => {
       try { return fs.realpathSync(repo); } catch { return path.resolve(repo); }
     });
     for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
       if (!entry.isDirectory() || ['ops-workspace', 'pr-bundles'].includes(entry.name)) continue;
       const id = entry.name;
+      // Completion listeners can request cleanup before the pipeline has released its resources.
+      const stopping = this.pipelineStops.get(id);
+      const finishing = stopping && this.db.getRun(id);
+      if (finishing && terminal.has(finishing.status)) await stopping;
       const run = this.db.getRun(id);
       // A directory missing from history is not proof that it belongs to a finished task.
-      if (!run || !['completed_merged', 'reverted', 'cancelled'].includes(run.status)
+      if (!run || !terminal.has(run.status)
         || this.activeAborts.has(id) || this.pipelineStops.has(id) || this.startingFollowUps.has(id)
         || this.editingSandboxes.has(id) || this.getRunQueue(id).length) continue;
       this.editingSandboxes.add(id);

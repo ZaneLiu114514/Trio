@@ -130,14 +130,19 @@ export async function runShellVerification(
 
 export class MainMergeConflict extends Error {}
 
-function validatedWorktreeFile(worktreePath: string, relativePath: string): { absolute: string; relative: string } {
+function validateRelativeFile(relativePath: string) {
   const relative = relativePath.replaceAll('\\', '/');
   const parts = relative.split('/');
   if (parts.some((part) => !part || part === '.' || part === '..' || /^\.git$/i.test(part)
     || /[:\x00-\x1f]/.test(part) || (process.platform === 'win32' && /[. ]$/.test(part)))) {
     throw new Error('无效的沙箱文件路径。');
   }
+  return relative;
+}
 
+function validatedWorktreeFile(worktreePath: string, relativePath: string): { absolute: string; relative: string } {
+  const relative = validateRelativeFile(relativePath);
+  const parts = relative.split('/');
   const root = fs.realpathSync(worktreePath);
   let directory = root;
   for (const part of parts.slice(0, -1)) {
@@ -696,20 +701,39 @@ export class GitWorktreeManager {
     let original: string | undefined;
     for (let i = 0; i + 2 < renames.length; i += 3) {
       if (renames[i + 2] === relative) {
-        original = validatedWorktreeFile(worktreePath, renames[i + 1]).relative;
+        original = validateRelativeFile(renames[i + 1]);
         break;
       }
     }
     const files = original ? [original, relative] : [relative];
     const changed = (await runGit(['--literal-pathspecs', 'diff', '--no-renames', '--name-only', '-z',
       baseline, expectedSha, '--', ...files], worktreePath)).split('\0');
-    for (const file of files) {
-      if (!changed.includes(file)) throw new Error('该文件不在当前交付差异中。');
-      // A deleted or renamed path may have been replaced by an ignored local file.
-      const exists = await runGit(['--literal-pathspecs', 'ls-tree', '-z', expectedSha, '--', file], worktreePath);
-      if (!exists && fs.lstatSync(validatedWorktreeFile(worktreePath, file).absolute, { throwIfNoEntry: false }))
-        throw new Error('原路径已有本地文件，无法安全剔除。');
+    if (original) {
+      // A case-only rename may alias the original path. A directory swap can also
+      // make the old path an ancestor of the new file. Restore in a clean checkout.
+      const branch = await runGit(['branch', '--show-current'], worktreePath);
+      const child = await this.createChildWorktree(worktreePath, crypto.randomUUID(), 'discard', expectedSha);
+      try {
+        await runGit(['--literal-pathspecs', 'rm', '--', relative], child.worktreePath);
+        validatedWorktreeFile(child.worktreePath, original);
+        await runGit(['--literal-pathspecs', 'restore', '--source=' + baseline, '--staged', '--worktree', '--', original],
+          child.worktreePath);
+        const next = await this.commitAll(child.worktreePath, 'chore: discard ' + relative);
+        const affected = (await runGit(['diff', '--no-renames', '--name-only', '-z', expectedSha, next, '--'],
+          child.worktreePath)).split('\0').filter(Boolean);
+        if (affected.length !== 2 || !files.every(file => changed.includes(file) && affected.includes(file)))
+          throw new Error('剔除改名会影响其他文件，请先核对目录变更。');
+        await this.applyWorkflowOutput(worktreePath, worktreePath, branch, expectedSha, next, new AbortController().signal);
+        return this.readDiff(worktreePath, baseline, next);
+      } finally {
+        await this.removeChildWorktree(worktreePath, child.worktreePath, child.branchName);
+      }
     }
+    if (!changed.includes(relative)) throw new Error('该文件不在当前交付差异中。');
+    // A deleted path may have been replaced by an ignored local file.
+    const exists = await runGit(['--literal-pathspecs', 'ls-tree', '-z', expectedSha, '--', relative], worktreePath);
+    if (!exists && fs.lstatSync(validatedWorktreeFile(worktreePath, relative).absolute, { throwIfNoEntry: false }))
+      throw new Error('原路径已有本地文件，无法安全剔除。');
     await runGit(['--literal-pathspecs', 'restore', '--source=' + baseline, '--staged', '--worktree', '--', ...files], worktreePath);
     await runGit(['--literal-pathspecs', 'commit', '--only', '-m', 'chore: discard ' + relative, '--', ...files], worktreePath);
     return this.captureDiffAgainst(worktreePath, baseline);

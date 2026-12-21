@@ -2738,3 +2738,49 @@ test('并行后置校验交付已验证的新增文件，隔离忽略产物并�
     }
   }
 });
+
+test('剔除大小写改名和文件目录互换时保留其他交付内容和忽略文件', async context => {
+  const { root, gitMgr } = setup(context);
+  for (const [idx, [src, dest]] of [
+    ['Table.ts', 'table.ts'], ['helper.ts', 'helper.ts/index.ts'], ['foo/README.md', 'foo'],
+    ['Old/Guide.md', 'old/guide.md'], ['draft.txt', 'moved.txt'],
+  ].entries()) {
+    const repo = path.join(root, 'repo-' + idx);
+    fs.mkdirSync(path.dirname(path.join(repo, src)), { recursive: true });
+    fs.writeFileSync(path.join(repo, src), 'original');
+    const { worktreePath: tree, baselineSha: base } = await gitMgr.createRunSandbox(repo, 'rename-' + idx);
+    const git = (...args: string[]) => runGit(args, tree);
+    const before = path.join(tree, src);
+    const after = path.join(tree, dest);
+    const staging = path.join(tree, 'intermediate');
+    fs.renameSync(before, staging);
+    if (path.dirname(before) !== tree) fs.rmdirSync(path.dirname(before));
+    fs.mkdirSync(path.dirname(after), { recursive: true });
+    fs.renameSync(staging, after);
+    await git('rm', '--cached', '--', src);
+    await git('add', '--', dest);
+    fs.writeFileSync(path.join(tree, 'keep.txt'), 'other');
+    const sha = await gitMgr.commitAll(tree, 'test(git): 移动单个文件');
+    const discard = () => gitMgr.discardFileInWorktree(tree, base, dest, sha);
+    if (idx === 1 || idx === 4) {
+      const draft = idx === 1 ? 'helper.ts/local.txt' : src;
+      const exclude = path.resolve(repo, await runGit(['rev-parse', '--git-path', 'info/exclude'], repo));
+      fs.mkdirSync(path.dirname(exclude), { recursive: true });
+      fs.appendFileSync(exclude, '\n' + draft + '\n');
+      fs.writeFileSync(path.join(tree, draft), 'private');
+      await assert.rejects(discard, /本地文件/);
+      assert.equal(fs.readFileSync(path.join(tree, draft), 'utf8'), 'private');
+      assert.equal(fs.readFileSync(after, 'utf8'), 'original');
+      assert.equal(await git('rev-parse', 'HEAD'), sha);
+      assert.equal(await git('status', '--porcelain'), '');
+      fs.renameSync(path.join(tree, draft), path.join(repo, 'saved.txt'));
+    }
+    const result = await discard();
+    assert.deepEqual(result.changedFiles, ['keep.txt']);
+    assert.equal(fs.readFileSync(before, 'utf8'), 'original');
+    assert.equal(fs.readFileSync(path.join(tree, 'keep.txt'), 'utf8'), 'other');
+    assert.ok(fs.readdirSync(path.dirname(before)).includes(path.basename(before)));
+    assert.equal(await git('status', '--porcelain'), '');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repo), base);
+  }
+});

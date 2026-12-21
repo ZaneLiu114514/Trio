@@ -54,6 +54,8 @@ export interface WorkflowRuntime {
   finalAudits?: Array<{ nodeId: string; sha: string; report: NonNullable<TaskRun['finalAudit']> }>;
   /** Integrated writer output awaiting this round's verification. Never a delivery or a passed checkpoint. */
   intermediateSha?: string;
+  /** Preserve the prior plan's report commit while restarting at a clean baseline. */
+  replanFromSha?: string;
   /** Repeat checks attached to retained writers without invoking the writers again. */
   pendingPostChecks?: string[];
   recheckAfterPost?: boolean;
@@ -456,11 +458,19 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   return true;
 }
 
-export function restartWorkflowExecution(run: TaskRun, replan: boolean): void {
+function initialRuntime(): WorkflowRuntime {
+  return { outputs: Object.create(null), attempts: Object.create(null), commanderSteps: Object.create(null),
+    roundIndex: -1, failedScopes: Object.create(null) };
+}
+
+export function restartWorkflowExecution(run: TaskRun, replan: boolean, fromCheckpoint = false): void {
   run.deliveryEvidence = undefined;
   run.activeNodeIds = [];
   if (replan || !run.workflowRuntime || !run.workflowGraph) {
-    run.workflowRuntime = undefined;
+    const previous = run.workflowRuntime;
+    const reports = !fromCheckpoint && previous?.roundIndex === -1
+      ? previous.replanFromSha ?? previous.intermediateSha : undefined;
+    run.workflowRuntime = reports ? { ...initialRuntime(), replanFromSha: reports } : undefined;
     run.nodeStates = undefined;
     return;
   }
@@ -495,8 +505,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   const defaultPlan = normalizeArchitecturePlan('', run.instruction);
   const usesSop = (node: WorkflowNode) => run.sopExecution?.nodeId === node.id && !run.followUps?.length;
   const slotFor = (node: WorkflowNode): RoleSlotId => usesSop(node) ? 'auto_chore' : defaultSlot(node);
-  const runtime: WorkflowRuntime = run.workflowRuntime ??= { outputs: Object.create(null), attempts: Object.create(null),
-    commanderSteps: Object.create(null), roundIndex: -1, failedScopes: Object.create(null) };
+  const runtime: WorkflowRuntime = run.workflowRuntime ??= initialRuntime();
   runtime.modelConfigKey ??= svc.modelConfigKey?.();
   const out = runtime.outputs;
   const roundDiffs = new Map<string, ReturnType<GitWorktreeManager['captureDiffAgainst']>>();
@@ -1496,6 +1505,14 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       }
       clear(retry, true);
     }
+  }
+
+  if (runtime.replanFromSha) {
+    svc.signal.throwIfAborted();
+    run.integrationBranch = await svc.git.startCheckpointBranch(run.repoPath, run.worktreePath, run.integrationBranch,
+      runtime.replanFromSha, run.baselineSha, run.baselineSha, run.id);
+    runtime.replanFromSha = undefined;
+    svc.publish(run);
   }
 
   let freshBaselineSha: string | undefined;

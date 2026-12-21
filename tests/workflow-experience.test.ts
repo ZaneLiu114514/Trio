@@ -2784,3 +2784,53 @@ test('剔除大小写改名和文件目录互换时保留其他交付内容和�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repo), base);
   }
 });
+
+test('规划命令生成报告后支持意见重排及基线重跑，仍拒绝手工提交', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('planner', 'planner', 0, 0, 'planner', { userPromptTemplate: 'Design {{task}}',
+      postVerifyCommands: ["node -e \"require('fs').writeFileSync('plan-report.txt','ok',{flag:'wx'})\""] }),
+    makeWorkflowNode('reviewer', 'design', 0, 0, 'design', { auditFocus: 'algorithm' }),
+    makeWorkflowNode('plan_consensus_gate', 'pg', 0, 0, 'pg', { maxLoops: 1, requireHumanApproval: true }));
+  graph.edges[0].target = 'planner';
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'edge' + graph.edges.length, source, target, sourcePort, targetPort });
+  link('planner', 'design', 'plan');
+  link('planner', 'pg', 'plan');
+  link('design', 'pg', 'verdict', 'verdicts');
+  link('pg', 'coder', 'plan');
+  const plans: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
+    if (opts.purposeTag === 'stage1_plan') {
+      plans.push(opts.userPrompt);
+      return { finalText: JSON.stringify({ summary: 'plan', rounds: [{ objective: 'update files' }] }) };
+    }
+    assert.ok(opts.purposeTag.includes('plan_audit'));
+    return { finalText: JSON.stringify({ approved: true, summary: 'review', findings: [] }) };
+  });
+  const repoPath = path.join(root, 'replan');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '更新项目', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: true, autoMergeOnPass: false } });
+  const first = await wait(id, 'waiting_plan_approval');
+  const saved = first.workflowRuntime!.intermediateSha;
+  assert.ok(saved && saved !== first.baselineSha);
+  await app.approvePlanAndContinue(id, { replan: true, feedback: 'NEW_PLAN' });
+  const again = await wait(id, 'waiting_plan_approval');
+  assert.equal(plans.length, 2);
+  assert.ok(plans[1].includes('NEW_PLAN'));
+  assert.notEqual(again.integrationBranch, first.integrationBranch);
+  assert.equal(again.workflowRuntime?.intermediateSha, await runGit(['rev-parse', 'HEAD'], again.worktreePath));
+  assert.equal(fs.readFileSync(path.join(again.worktreePath, 'plan-report.txt'), 'utf8'), 'ok');
+  await app.rerunFromCheckpoint(id, 'baseline');
+  const reset = await wait(id, 'waiting_plan_approval');
+  assert.equal(plans.length, 3);
+  assert.ok(!plans[2].includes('NEW_PLAN'));
+  assert.notEqual(reset.integrationBranch, again.integrationBranch);
+  assert.equal(await runGit(['rev-parse', 'refs/heads/' + first.integrationBranch], repoPath), saved);
+  fs.writeFileSync(path.join(reset.worktreePath, 'draft.txt'), 'manual');
+  await runGit(['add', 'draft.txt'], reset.worktreePath);
+  await runGit(['commit', '-m', 'test(git): 保留独立编辑'], reset.worktreePath);
+  await assert.rejects(app.rerunFromCheckpoint(id, 'baseline'), /任务分支提交已经变化/);
+  assert.equal(fs.readFileSync(path.join(reset.worktreePath, 'draft.txt'), 'utf8'), 'manual');
+});

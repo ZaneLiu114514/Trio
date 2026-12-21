@@ -1017,7 +1017,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
     const cp = run.checkpoints[cpIndex];
     const runtime = run.workflowRuntime;
-    const intermediate = runtime?.roundIndex === run.currentRoundIndex ? runtime.intermediateSha : undefined;
+    const intermediate = runtime?.roundIndex === -1 ? runtime.replanFromSha ?? runtime.intermediateSha
+      : runtime?.roundIndex === run.currentRoundIndex ? runtime.intermediateSha : undefined;
     const expected = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? intermediate ?? run.checkpoints.at(-1)?.gitSha ?? run.baselineSha;
     run.integrationBranch = await this.gitMgr.startCheckpointBranch(run.repoPath, run.worktreePath,
       run.integrationBranch, expected, run.baselineSha, cp.gitSha, run.id);
@@ -1061,7 +1062,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       });
       run.status = 'executing_round';
     }
-    if (run.executionMode === 'workflow_graph') restartWorkflowExecution(run, stageKey === 'baseline');
+    if (run.executionMode === 'workflow_graph') restartWorkflowExecution(run, stageKey === 'baseline', true);
 
     this.emitTelemetry(
       run,

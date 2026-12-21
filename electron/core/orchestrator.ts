@@ -3400,7 +3400,14 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     for (const round of run.rounds || []) {
       const title = `Round ${round.roundIndex} (${round.title.replace(/\|/g, '/')})`;
       if (!round.crossReviews?.length) {
-        crossReviewRows.push(`| ${title} | - | 0 | N/A | N/A | N/A | 0 | ${round.status} |`);
+        const tip = round === run.rounds.at(-1) ? commit ?? round.latestCommitSha : round.latestCommitSha;
+        let count = round.changedFiles?.length;
+        if (round.baseCommitSha && tip) {
+          const names = await runGit(['diff', '--find-renames', '--name-only', '-z', round.baseCommitSha, tip], run.repoPath)
+            .catch(() => undefined);
+          if (names !== undefined) count = names.split('\0').filter(Boolean).length;
+        }
+        crossReviewRows.push(`| ${title} | - | ${count ?? 'N/A'} | N/A | N/A | N/A | N/A | N/A |`);
         continue;
       }
       for (const cr of round.crossReviews) {
@@ -3443,6 +3450,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       ...(crossReviewRows.length > 0
         ? crossReviewRows
         : ['| - | - | 0 | N/A | N/A | N/A | 0 | N/A |']),
+      '',
+      '### Delivery Evidence',
+      `- **Baseline**: ${run.baselineSha}`,
+      `- **Delivery commit**: ${commit ?? 'uncommitted'}`,
+      ...run.rounds.map(round => `- **Round ${round.roundIndex}**: ${round.status} · Verification: ${round.verificationStatus ?? 'not recorded'}`),
+      `- **Acceptance command**: ${run.deliveryEvidence?.commandStatus ?? 'not recorded'}`,
+      `- **Acceptance decision**: ${run.deliveryEvidence?.decision ?? 'not recorded'}`,
       '',
       '## 4. Final Holistic Audit',
       ...(run.finalAudit ? finalAuditRows(run).flatMap(({ title, nodeId, report, waived }) => [

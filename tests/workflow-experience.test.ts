@@ -1123,3 +1123,30 @@ test('人工豁免只作用于该次终审，仍要执行后置命令并分别�
     }
   }
 });
+
+test('无交叉复核的导出列出实际改动、校验豁免、验收失败与交付版本', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const command = 'node -e "process.exit(3)"';
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify',
+    { commands: [command], usePlanVerificationCommands: false }));
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verify-delivery', source: 'verify', target: 'delivery' });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'report'), instruction: '修改按钮颜色',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    acceptance: { criteria: '', command, compareBaseline: false },
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  for (const kind of ['verify', 'acceptance']) {
+    assert.equal((await wait(id, 'waiting_human_arbitration')).workflowRuntime?.waiting?.kind, kind);
+    await app.resolveHumanArbitration(id, 'force_pass_round');
+  }
+  const row = await wait(id, 'ready_to_merge');
+  const { prMarkdown } = await app.exportPrBundle(id);
+  assert.ok(row.finalChangedFiles!.length > 0);
+  assert.ok(prMarkdown.includes('| - | ' + row.finalChangedFiles!.length + ' | N/A'));
+  assert.ok(prMarkdown.includes(row.finalDiffSha!));
+  assert.match(prMarkdown, /Verification: waived/);
+  assert.match(prMarkdown, /Acceptance command\*\*: failed/);
+  assert.match(prMarkdown, /Acceptance decision\*\*: waived/);
+});

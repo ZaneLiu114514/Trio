@@ -2513,3 +2513,67 @@ test('重新验收须在新环境复测原版，旧的缺依赖失败不能触�
   assert.match(after.deliveryEvidence!.output!, /未在原版复现/);
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), before.baselineSha);
 });
+
+test('自定义审计节点能调用已连接的按需工具，委派始终只读', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(
+    makeWorkflowNode('tool_agent', 'docs', 0, 0, '文档', {
+      toolName: 'query_docs', toolDescription: '核对接口', writable: true, allowShellCommands: true }),
+    makeWorkflowNode('custom_agent', 'audit', 0, 0, '复核', {
+      executionRole: 'reviewer', customInputs: ['workspace', 'tools'], userPromptTemplate: '复核 {{task}}' }),
+    makeWorkflowNode('reviewer', 'other', 0, 0, '独立复核', { userPromptTemplate: 'NO_TOOLS' }),
+    makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, '门禁', { maxReworkLoops: 1 }));
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'link' + graph.edges.length, source, target, sourcePort, targetPort });
+  graph.edges.find(e => e.target === 'delivery')!.target = 'gate';
+  link('docs', 'coder', 'tool_bus', 'tools');
+  link('docs', 'audit', 'tool_bus', 'tools');
+  link('coder', 'audit', 'workspace');
+  link('audit', 'gate', 'verdict', 'verdicts');
+  link('coder', 'other', 'workspace');
+  link('other', 'gate', 'verdict', 'verdicts');
+  link('gate', 'delivery', 'workspace');
+  let calls = 0;
+  const prompts: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: {
+    purposeTag: string; userPrompt: string; cwd: string; writable: boolean; allowShellCommands: boolean;
+    workflowToolDelegates?: Record<string, unknown>;
+  }) => {
+    if (opts.purposeTag === 'single_direct_exec') {
+      fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'work');
+      return { finalText: 'done' };
+    }
+    assert.equal(opts.writable, false);
+    assert.equal(opts.allowShellCommands, false);
+    if (opts.purposeTag === 'auto_chore_deepseek') {
+      calls++;
+      assert.match(opts.userPrompt, /CHECK_DOCS/);
+      return { finalText: 'DOCS_OK' };
+    }
+    const report = { approved: true, summary: '一致', findings: [
+      { file: 'feature.txt', title: '补充说明', detail: '补充说明', severity: 'minor' },
+    ] };
+    if (opts.userPrompt.includes('NO_TOOLS')) {
+      assert.equal(opts.workflowToolDelegates, undefined);
+      return { finalText: JSON.stringify(report) };
+    }
+    const rebuttal = opts.purposeTag === 'cross_rebuttal';
+    assert.ok(rebuttal || opts.purposeTag.startsWith('cross_review_'));
+    prompts.push(opts.userPrompt);
+    assert.equal(typeof opts.workflowToolDelegates?.query_docs, 'function');
+    assert.match(opts.userPrompt, /query_docs.*核对接口/);
+    return { finalText: JSON.stringify(opts.userPrompt.includes('DOCS_OK')
+      ? (rebuttal ? { conflictResolutionNote: '核对完成' } : report)
+      : { workflowToolCalls: [{ name: 'query_docs', task: 'CHECK_DOCS', readOnly: false }] }) };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'audit-tool'), instruction: '核对按钮',
+    topology: 'scheme_a', workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const done = await wait(id, 'ready_to_merge');
+  assert.equal(calls, 2);
+  assert.equal(prompts.length, 4);
+  assert.equal(done.rounds[0].crossReviews[0].conflictResolutionNote, '核对完成');
+  assert.equal(done.nodeStates!.docs.status, 'passed');
+  assert.equal(done.rounds[0].crossReviews[0].gatePassed, true);
+});

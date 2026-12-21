@@ -785,7 +785,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         fileSnapshots: svc.git.readChangedFileSnapshots(run.worktreePath, changedFiles),
         verificationOutput: verifications(node).map((item) => item.text).join('\n\n'), projectMemoryBlock: memory() });
     }
-    const text = await turn(node, inPlan ? `stage1_plan_audit_${tag}` : `cross_review_${tag}`, prompts);
+    const text = await withTools(node, inPlan ? `stage1_plan_audit_${tag}` : `cross_review_${tag}`, prompts);
     const raw = extractJsonObject<{
       approved?: boolean; passed?: boolean; summary?: string; findings?: Partial<ReviewFinding>[];
       complexityAndBoundsAnalysis?: string;
@@ -908,7 +908,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     let conflictResolutionNote: string | undefined;
     const primary = nodes.get(reports[0]?.workflowNodeId ?? '');
     if (node.config.enableCrossRebuttal && primary && [...files.values()].some((set) => set.size > 1)) {
-      const text = await turn(primary, 'cross_rebuttal', buildCrossRebuttalPrompt(findings));
+      const text = await withTools(primary, 'cross_rebuttal', buildCrossRebuttalPrompt(findings));
       const result = extractJsonObject<{ conflictResolutionNote?: string; consolidatedFindings?: ReviewFinding[] }>(text, {});
       conflictResolutionNote = typeof result.conflictResolutionNote === 'string' ? result.conflictResolutionNote : undefined;
       if (Array.isArray(result.consolidatedFindings)) {

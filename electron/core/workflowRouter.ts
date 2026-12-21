@@ -36,9 +36,10 @@ function classificationRequest(model: ModelSpec, base: string, key: string | und
 }
 
 interface ClassificationResponse {
-  choices?: { message?: { content?: string } }[];
+  choices?: { finish_reason?: string; message?: { content?: string } }[];
+  stop_reason?: string;
   content?: { type: string; text?: string }[];
-  candidates?: { content?: { parts?: { thought?: boolean; text?: string }[] } }[];
+  candidates?: { finishReason?: string; content?: { parts?: { thought?: boolean; text?: string }[] } }[];
 }
 
 interface RoutingRuntime {
@@ -78,9 +79,21 @@ async function classify(route: ResolvedRoute, content: string, credentials: Glob
     return;
   }
   const data = await response.json() as ClassificationResponse;
-  return model.preferredApiProtocol === 'anthropic_native' ? data.content?.find(block => block.type === 'text')?.text
-    : model.preferredApiProtocol === 'gemini_native' ? data.candidates?.[0]?.content?.parts?.find(part => !part.thought && part.text)?.text
-    : data.choices?.[0]?.message?.content;
+  // A provider can return syntactically valid JSON even after truncation.
+  // Accept missing stop metadata from compatible endpoints, but never an
+  // explicit incomplete response, refusal or tool request.
+  if (model.preferredApiProtocol === 'anthropic_native') {
+    if (data.stop_reason && !['end_turn', 'stop_sequence'].includes(data.stop_reason)) return;
+    return data.content?.find(block => block.type === 'text')?.text;
+  }
+  if (model.preferredApiProtocol === 'gemini_native') {
+    const candidate = data.candidates?.[0];
+    if (candidate?.finishReason && candidate.finishReason !== 'STOP') return;
+    return candidate?.content?.parts?.find(part => !part.thought && part.text)?.text;
+  }
+  const choice = data.choices?.[0];
+  if (choice?.finish_reason && choice.finish_reason !== 'stop') return;
+  return choice?.message?.content;
 }
 
 export async function selectWorkflow(input: RoutingInput, maskedTask: string, model?: ModelSpec, simulation = false,

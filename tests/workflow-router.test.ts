@@ -131,3 +131,39 @@ test('三种协议按服务商发送最少信息，保留预算、复核底线�
   await assert.rejects(orchestrator.createAndStartRun({ ...params, roleBindings: createDefaultRoleBindings('dry_run_sim') }), /stop-before-execution/);
   assert.equal(requests.length, 12);
 });
+
+test('分类 API 明确截断时拒绝残留 JSON，备用通道与离线规则均保持复核', async context => {
+  const requests: string[] = [];
+  const server = createServer(async (request, response) => {
+    for await (const _ of request) { /* drain */ }
+    const url = request.url!;
+    requests.push(url);
+    const partial = url.startsWith('/partial');
+    const text = JSON.stringify({ id:'quick_edit',risk:partial ? 'low' : 'high',confidence:0.98 });
+    const payload = url.endsWith('/messages')
+      ? {stop_reason:partial ? 'max_tokens' : 'end_turn',content:[{type:'text',text}]}
+      : url.endsWith(':generateContent')
+        ? {candidates:[{finishReason:partial ? 'MAX_TOKENS' : 'STOP',content:{parts:[{text}]}}]}
+        : {choices:[{finish_reason:partial ? 'length' : 'stop',message:{content:text}}]};
+    response.end(JSON.stringify(payload));
+  });
+  await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = 'http://127.0.0.1:' + address.port;
+  const input = {instruction:'重构支付权限', budget:20};
+  for (const id of ['astra','neon','fable']) {
+    const protocol = model(id).preferredApiProtocol;
+    const routes = ['partial','complete'].map(name => ({kind:'api' as const, protocol, baseUrl:base+'/'+name, apiKey:'fixture'}));
+    const selected = await selectWorkflow(input,input.instruction,model(id),false,DEFAULT_CREDENTIALS,{routes:{[id]:routes}});
+    assert.equal(selected.calls,2,id);
+    assert.equal(selected.decision.source,'model');
+    assert.equal(selected.graph.id,modelWorkflow('quick_edit','high',18)!.graph.id);
+    const fallback = await selectWorkflow(input,input.instruction,model(id),false,DEFAULT_CREDENTIALS,{routes:{[id]:routes.slice(0,1)}});
+    assert.equal(fallback.calls,1);
+    assert.equal(fallback.decision.source,'fallback');
+    assert.notEqual(fallback.graph.id,'quick_edit');
+  }
+  assert.equal(requests.length,9);
+});

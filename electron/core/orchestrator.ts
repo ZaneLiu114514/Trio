@@ -1184,23 +1184,16 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (run.acceptance && (run.deliveryEvidence?.sha !== sha || run.deliveryEvidence.decision === 'pending')) {
       return this.requestFreshAcceptance(run);
     }
-    const merge = async () => {
-      if (run.acceptance) {
-        const upstream = await runGit(['rev-parse', 'refs/heads/' + run.sourceBranch], run.repoPath);
-        if (await runGit(['merge-base', upstream, sha], run.repoPath) !== upstream) {
-          throw new MainMergeConflict('主分支已更新，需要重新验收。');
-        }
-      }
-      return this.gitMgr.mergeBackToMainRepo(
-        run.repoPath, run.integrationBranch, 'feat(ai-hub): ' + run.instruction.slice(0, 72), run.sourceBranch, sha,
-      );
-    };
     let merged: Awaited<ReturnType<GitWorktreeManager['mergeBackToMainRepo']>>;
     try {
-      merged = await merge();
+      merged = await this.gitMgr.mergeBackToMainRepo(
+        run.repoPath, run.integrationBranch, 'feat(ai-hub): ' + run.instruction.slice(0, 72), run.sourceBranch,
+        sha, run.baselineSha, Boolean(run.acceptance),
+      );
     } catch (error) {
       if (!(error instanceof MainMergeConflict)) throw error;
       const upstream = await runGit(['rev-parse', 'refs/heads/' + run.sourceBranch], run.repoPath);
+      await this.gitMgr.assertDeliveryBase(run.repoPath, run.baselineSha, upstream, sha);
       this.emitTelemetry(run, 'executor_lead', 'phase', '主仓库合并已撤销，正在沙箱内变基',
         '将任务分支变基到 ' + run.sourceBranch + ' (' + upstream.slice(0, 8) + ')。');
       try {

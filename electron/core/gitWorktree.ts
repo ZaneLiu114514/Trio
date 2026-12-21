@@ -587,6 +587,17 @@ export class GitWorktreeManager {
     return { integrationBranch, worktreePath, headSha };
   }
 
+  async assertDeliveryBase(repoPath: string, baseline: string, sourceSha: string, taskSha: string) {
+    // A branch can be replaced without changing its name. Neither merge nor
+    // ordinary rebase may replay upstream history missing from the displayed diff.
+    for (const tip of new Set([sourceSha, taskSha])) {
+      if (tip === baseline) continue;
+      await runGit(['merge-base', '--is-ancestor', baseline, tip], repoPath).catch(() => {
+        throw new Error('当前源分支或任务分支已不包含原任务基线。已停止合并并保留沙箱，请核对历史或基于最新主线新建任务。');
+      });
+    }
+  }
+
   /**
    * Merges the verified integration branch back into the user's primary repository workspace.
    */
@@ -596,7 +607,10 @@ export class GitWorktreeManager {
     summary: string,
     sourceBranch: string,
     expectedTaskSha: string,
+    baselineSha: string,
+    requireAcceptance = false,
   ) {
+    await this.assertRepositoryRoot(repoPath);
     const checkedOut = await this.currentSourceBranch(repoPath);
     if (!sourceBranch || checkedOut !== sourceBranch) {
       throw new Error('请先在主仓库检出源分支 ' + sourceBranch + '。');
@@ -607,7 +621,13 @@ export class GitWorktreeManager {
     const sourceSha = await runGit(['rev-parse', 'HEAD'], repoPath);
     const taskSha = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath);
     if (taskSha !== expectedTaskSha) throw new Error('任务分支已变化，请核对沙箱后重新合并。');
+    await this.assertDeliveryBase(repoPath, baselineSha, sourceSha, taskSha);
+    if (requireAcceptance && await runGit(['merge-base', sourceSha, taskSha], repoPath) !== sourceSha) {
+      throw new MainMergeConflict('主分支已更新，需要重新验收。');
+    }
     await this.protectIgnoredFiles(repoPath, sourceSha, taskSha);
+    if (await this.currentSourceBranch(repoPath) !== sourceBranch || await runGit(['rev-parse', 'HEAD'], repoPath) !== sourceSha)
+      throw new Error('主分支在合并检查期间发生变化，请核对后重试。');
     try {
       await runGit(['merge', '--no-ff', '-m', summary, taskSha], repoPath);
     } catch (error) {

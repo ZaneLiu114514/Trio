@@ -361,7 +361,7 @@ test('主线合并保护忽略文件及子目录，允许无关配置与不冲�
     }
     const before = await runGit(['rev-parse', 'HEAD'], repo);
     assert.equal(await runGit(['status', '--porcelain'], repo), '');
-    const action = gitMgr.mergeBackToMainRepo(repo, task.integrationBranch, 'test(git): 合入样本', task.sourceBranch, tip);
+    const action = gitMgr.mergeBackToMainRepo(repo, task.integrationBranch, 'test(git): 合入样本', task.sourceBranch, tip, task.baselineSha);
     if (mode === 'unrelated') {
       assert.ok(await action);
       assert.equal(fs.readFileSync(path.join(repo, relative), 'utf8'), 'template');
@@ -1200,8 +1200,8 @@ test('项目误选 Git 子目录时不初始化父仓，旧记录也不能覆盖
   await runGit(['add', '-f', 'sample-cache.txt'], tree);
   const sha = await gitMgr.commitAll(tree, 'test(git): 添加同名文件');
   await assert.rejects(gitMgr.assertTaskWorktree(nested, tree, task.integrationBranch), /仓库根目录/);
-  await assert.rejects(gitMgr.mergeBackToMainRepo(nested, task.integrationBranch, 'test', task.sourceBranch, sha), /仓库根目录/);
-  await assert.rejects(gitMgr.mergeBackToMainRepo(repo, task.integrationBranch, 'test', task.sourceBranch, sha), /忽略/);
+  await assert.rejects(gitMgr.mergeBackToMainRepo(nested, task.integrationBranch, 'test', task.sourceBranch, sha, task.baselineSha), /仓库根目录/);
+  await assert.rejects(gitMgr.mergeBackToMainRepo(repo, task.integrationBranch, 'test', task.sourceBranch, sha, task.baselineSha), /忽略/);
   assert.equal(await runGit(['rev-parse', 'HEAD'], repo), task.baselineSha);
   assert.equal(fs.readFileSync(path.join(repo, 'sample-cache.txt'), 'utf8'), 'local stash');
 });
@@ -3120,6 +3120,43 @@ test('验收命令带解释器选项或 npm 脚本时保护原验收入口', asy
     assert.deepEqual(run.deliveryEvidence?.changedChecks, checks.sort());
     assert.equal(run.deliveryEvidence?.commandStatus, 'blocked');
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), base);
+  }
+});
+
+test('同名主分支回退或重建后不能恢复已移除的上游文件', async context => {
+  const { app, root, db, gitMgr, wait } = setup(context);
+  for (const accepted of [true, false]) {
+    const repoPath = path.join(root, accepted ? 'rollback' : 'rewritten');
+    const git = (...args: string[]) => runGit(args, repoPath);
+    const { headSha: initial } = await gitMgr.ensureGitRepository(repoPath);
+    fs.writeFileSync(path.join(repoPath, 'retired.txt'), 'retired');
+    const base = await gitMgr.commitAll(repoPath, 'test(git): 增加随后撤回的文件');
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+      fs.writeFileSync(path.join(opts.cwd, 'feature.js'), 'module.exports = 42;');
+      return { finalText:'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction:'添加模块', topology:'scheme_a',
+      workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+      roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: accepted ? { command:'node --check feature.js', criteria:'' } : undefined,
+      switches:{ ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval:false, autoMergeOnPass:false } });
+    const ready = await wait(id, 'ready_to_merge');
+    agent.mock.restore();
+    assert.deepEqual(ready.finalChangedFiles, ['feature.js']);
+    await git('branch', '-m', 'preserve-original');
+    await git('switch', '-c', 'main', initial);
+    if (!accepted) {
+      fs.writeFileSync(path.join(repoPath, 'new-history.txt'), 'different');
+      await gitMgr.commitAll(repoPath, 'test(git): 在旧版本上另建同名分支');
+    }
+    const upstream = await git('rev-parse', 'HEAD');
+    await assert.rejects(app.mergeRunToMainRepo(id, ready.finalDiffSha), /基线/);
+    assert.equal(await git('rev-parse', 'HEAD'), upstream);
+    assert.equal(await git('rev-parse', 'preserve-original'), base);
+    assert.equal(await git('rev-parse', ready.integrationBranch), ready.finalDiffSha);
+    assert.equal(await git('status', '--porcelain'), '');
+    assert.equal(fs.existsSync(path.join(repoPath, 'retired.txt')), false);
+    assert.equal(db.getRun(id)?.status, 'ready_to_merge');
   }
 });
 

@@ -89,8 +89,10 @@ const SopSchedulePanel: React.FC<{
   const [targetRepoPath, setTargetRepoPath] = useState<string>(existing?.targetRepoPath || '');
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   useEffect(() => {
+    setSaveError('');
     setEnabled(Boolean(sop.schedule?.enabled));
     setIntervalMinutes(Math.max(1, Number(sop.schedule?.intervalMinutes || 60)));
     setDefaultInstruction(sop.schedule?.defaultInstruction || `执行定时巡检 SOP：${sop.name}`);
@@ -102,6 +104,8 @@ const SopSchedulePanel: React.FC<{
     const instr = defaultInstruction.trim();
     if (enabled && !instr) return;
     setSaving(true);
+    setSavedNotice(false);
+    setSaveError('');
     try {
       const nextTriggerAt = enabled
         ? new Date(Date.now() + mins * 60_000).toISOString()
@@ -116,6 +120,8 @@ const SopSchedulePanel: React.FC<{
       });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 1800);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : String(error));
     } finally {
       setSaving(false);
     }
@@ -217,7 +223,7 @@ const SopSchedulePanel: React.FC<{
             </div>
             <div>
               <label className="block text-[10.5px] text-zinc-500 mb-1">
-                目标仓库路径（可选，留空走默认运维工作区）
+                {sop.projectKey ? '原项目仓库路径（留空时根据任务记录查找）' : '目标仓库路径（可选，留空走默认运维工作区）'}
               </label>
               <input
                 type="text"
@@ -229,6 +235,7 @@ const SopSchedulePanel: React.FC<{
             </div>
           </div>
 
+          {saveError && <div role="alert" className="text-xs text-rose-300">{saveError}</div>}
           {(enabled || sop.schedule?.lastTriggeredAt || sop.schedule?.nextTriggerAt) && (
             <div className="flex items-center gap-4 flex-wrap text-[10.5px] font-mono-code text-zinc-500 pt-0.5">
               <span>上次触发：{formatScheduleTime(sop.schedule?.lastTriggeredAt)}</span>

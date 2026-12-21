@@ -6,6 +6,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { BrowserWindow, dialog, ipcMain, net, shell } from 'electron';
 import { installAgyCli, probeAntigravity, resolveAgyCli } from './core/antigravity.ts';
+import { scheduleRepoPath } from './core/sopScheduler.ts';
 import { probeDshCli } from './core/dsh.ts';
 import { testChannel, testModelPriority } from './core/channelProbe.ts';
 import { CHANNEL_TEST_CONCURRENCY, type ModelProbe, type ChannelId, type ChannelTestResult } from './core/channelTests.ts';
@@ -811,6 +812,9 @@ export function registerIpcHandlers(params: {
   });
 
   ipcMain.handle('hub:upsert-sop', (_event, sop: SopPlaybook) => {
+    if (sop.schedule?.enabled && sop.authorizedForDeepseek && !sop.ignoredByUser) {
+      scheduleRepoPath(db, sop);
+    }
     return db.upsertSopPlaybook(sop);
   });
 

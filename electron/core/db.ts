@@ -420,6 +420,11 @@ export class HubDatabase {
     return rows.map((r) => this.normalizeRun(JSON.parse(r.payload_json) as TaskRun));
   }
 
+  hasActiveSopRun(id: string, statuses: RunStatus[]): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM task_runs WHERE status IN (${statuses.map(() => '?').join(', ')})
+      AND json_extract(payload_json, '$.matchedSopId') = ? LIMIT 1`).get(...statuses, id);
+  }
+
   interruptedRunIds(statuses: RunStatus[]): string[] {
     const rows = this.db.prepare(`SELECT id FROM task_runs WHERE status IN (${statuses.map(() => '?').join(', ')})
       OR json_array_length(payload_json, '$.deliveryFailures') > 0`).all(...statuses) as { id: string }[];

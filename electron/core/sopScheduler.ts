@@ -1,6 +1,20 @@
 import type { HubDatabase } from './db.ts';
 import type { ControlPlaneOrchestrator } from './orchestrator.ts';
-import type { RunStatus } from './types.ts';
+import fs from 'node:fs';
+import type { RunStatus, SopPlaybook } from './types.ts';
+import { sopProjectKey } from './sopEngine.ts';
+
+export function scheduleRepoPath(db: HubDatabase, sop: SopPlaybook): string {
+  const configured = sop.schedule?.targetRepoPath?.trim();
+  if (!sop.projectKey) return configured || '';
+  const original = !configured && sop.sourceRunId ? db.getRun(sop.sourceRunId)?.repoPath : undefined;
+  const repo = configured || (original && sopProjectKey(original) === sop.projectKey ? original
+    : db.listRepositoryPaths().find(value => value && sopProjectKey(value) === sop.projectKey));
+  if (!repo || sopProjectKey(repo) !== sop.projectKey || !fs.statSync(repo, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('此 SOP 仅适用于提炼它的项目，请填写有效的原项目仓库路径。');
+  }
+  return repo;
+}
 
 const ACTIVE_RUN_STATUSES = new Set<RunStatus>([
   'queued',
@@ -49,9 +63,10 @@ export class SopScheduler {
   async tickNow(now = new Date()): Promise<string[]> {
     const triggeredRunIds: string[] = [];
     const sops = this.db.listSopPlaybooks();
-    const recentRuns = this.db.listRuns(50);
 
-    for (const sop of sops) {
+    for (const { id } of sops) {
+      const sop = this.db.getSopPlaybook(id);
+      if (!sop) continue;
       const sched = sop.schedule;
       if (!sched || !sched.enabled || !sop.authorizedForDeepseek || sop.ignoredByUser) continue;
       const instruction = (sched.defaultInstruction || '').trim();
@@ -65,38 +80,33 @@ export class SopScheduler {
       if (!isDue) continue;
 
       if (this.inFlightSopIds.has(sop.id)) continue;
-      const alreadyRunning = recentRuns.some(
-        (r) => r.matchedSopId === sop.id && ACTIVE_RUN_STATUSES.has(r.status),
-      );
-      if (alreadyRunning) continue;
+      if (this.db.hasActiveSopRun(sop.id, [...ACTIVE_RUN_STATUSES])) continue;
 
       this.inFlightSopIds.add(sop.id);
       try {
         const lastTriggeredAt = now.toISOString();
         const nextTriggerAt = new Date(now.getTime() + intervalMinutes * 60_000).toISOString();
 
-        this.db.upsertSopPlaybook({
-          ...sop,
-          schedule: {
-            ...sched,
-            intervalMinutes,
-            lastTriggeredAt,
-            nextTriggerAt,
-          },
-        });
-
         const cfg = this.db.getConfig();
         const run = await this.orchestrator.createAndStartRun({
           instruction,
-          repoPath: sched.targetRepoPath || '',
+          repoPath: scheduleRepoPath(this.db, sop),
           topology: cfg.defaultTopology,
           roleBindings: cfg.defaultRoleBindings,
           switches: cfg.defaultSwitches,
           explicitSopId: sop.id,
         });
         triggeredRunIds.push(run.id);
+        // Dispatch can overlap an edit or deletion. Never restore the old record.
+        const current = this.db.getSopPlaybook(sop.id);
+        if (current && JSON.stringify(current.schedule) === JSON.stringify(sched)) {
+          this.db.upsertSopPlaybook({
+            ...current,
+            schedule: { ...sched, intervalMinutes, lastTriggeredAt, nextTriggerAt },
+          });
+        }
       } catch {
-        // Swallow individual schedule dispatch failure so other SOP schedules still tick
+        // Preserve the due time after a failed dispatch and keep checking the other schedules.
       } finally {
         this.inFlightSopIds.delete(sop.id);
       }

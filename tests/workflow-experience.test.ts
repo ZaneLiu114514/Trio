@@ -1401,3 +1401,36 @@ test('方案会审有阻断时保留豁免，正常例行审批仍可自动合�
     }
   }
 });
+
+test('项目 SOP 定时任务找回原仓，防止历史活跃任务重复派发，失败不写入成功时间', async context => {
+  const { app, db, run, repoPath, root } = await quickTask(context);
+  const { SopScheduler, scheduleRepoPath } = await import('../electron/core/sopScheduler.ts');
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  const now = new Date('2026-12-22T02:00:00Z');
+  const sop = { ...parseSkillMarkdownToSop('---\nname: inspect\n---\n## 标准步骤\n1. 核对: 标记内容'),
+    projectKey: sopProjectKey(repoPath), authorizedForDeepseek: true, sourceRunId: run.id,
+    schedule: { enabled: true, intervalMinutes: 15, defaultInstruction: '核对示例' } };
+  db.upsertSopPlaybook(sop);
+  assert.throws(() => scheduleRepoPath(db, { ...sop, schedule: { ...sop.schedule, targetRepoPath: root } }), /原项目/);
+  db.upsertRun({ ...run, id: 'existing', matchedSopId: sop.id, status: 'executing_round', createdAt: '2020-01-01T00:00:00Z' });
+  for (let i = 0; i < 52; ++i) db.upsertRun({ ...run, id: 'newer-' + i, status: 'completed_merged' });
+  const paths: string[] = [];
+  context.mock.method(app, 'createAndStartRun', async ({ repoPath: project }: { repoPath: string }) => {
+    paths.push(project);
+    if (paths.length === 1) throw new Error('fixture');
+    await delay(10);
+    return run;
+  });
+  assert.deepEqual(await scheduler.tickNow(now), []);
+  assert.equal(paths.length, 0);
+  db.deleteRun('existing');
+  assert.deepEqual(await scheduler.tickNow(now), []);
+  assert.equal(db.getSopPlaybook(sop.id)?.schedule?.lastTriggeredAt, undefined);
+  assert.equal(db.getSopPlaybook(sop.id)?.schedule?.nextTriggerAt, undefined);
+  assert.deepEqual((await Promise.all([scheduler.tickNow(now), scheduler.tickNow(now)])).flat(), [run.id]);
+  assert.deepEqual(paths, [repoPath, repoPath]);
+  assert.equal(db.getSopPlaybook(sop.id)?.schedule?.lastTriggeredAt, now.toISOString());
+  assert.equal(db.getSopPlaybook(sop.id)?.schedule?.nextTriggerAt, '2026-12-22T02:15:00.000Z');
+  assert.deepEqual(await scheduler.tickNow(now), []);
+});

@@ -504,6 +504,8 @@ export interface TaskRun {
   /** Multimodal image attachments & explicit @pinned file context */
   attachments?: ImageAttachment[];
   pinnedFiles?: string[];
+  /** Prefix lengths before the first approval/steering addition, for a baseline replay. */
+  originalInputCounts?: { attachments: number; pinnedFiles: number };
   followUps?: FollowUpEntry[];
   pendingQueue?: QueuedUserMessage[];
   /** SOP & Secret Masking extensions */

@@ -2934,3 +2934,49 @@ test('SOP 审核以缺失产物和拒绝为准，待裁决时不重复派发', a
     agent.mock.restore();
   }
 });
+
+test('多次审批插话的文字、图片和引用文件同步累加，基线重跑只取最初材料', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('planner', 'planner', 0, 0, 'planner'),
+    makeWorkflowNode('reviewer', 'design', 0, 0, 'design', { auditFocus: 'algorithm' }),
+    makeWorkflowNode('plan_consensus_gate', 'pg', 0, 0, 'pg', { maxLoops: 1, requireHumanApproval: true }));
+  graph.edges[0].target = 'planner';
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'edge' + graph.edges.length, source, target, sourcePort, targetPort });
+  link('planner', 'design', 'plan');
+  link('planner', 'pg', 'plan');
+  link('design', 'pg', 'verdict', 'verdicts');
+  link('pg', 'coder', 'plan');
+  const repoPath = path.join(root, 'approval-assets');
+  fs.mkdirSync(repoPath);
+  const image = (n: number) => ({ id: 'i' + n, name: 'img' + n + '.png', mimeType: 'image/png',
+    dataUrl: 'data:image/png;base64,' + Buffer.from('sample-' + n).toString('base64') });
+  const input = (n: number) => ({ attachments: [image(n)], pinnedFiles: ['ref' + n + '.txt'] });
+  const plans: { files: number[]; texts: number[]; images: string[] }[] = [];
+  for (const n of [0, 1, 2]) fs.writeFileSync(path.join(repoPath, 'ref' + n + '.txt'), 'FILE_BODY_' + n);
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: {
+    purposeTag: string; userPrompt: string; attachments?: { id: string }[];
+  }) => {
+    if (opts.purposeTag === 'stage1_plan') {
+      const seen = (prefix: string) => [0, 1, 2].filter(n => opts.userPrompt.includes(prefix + n));
+      plans.push({ files: seen('FILE_BODY_'), texts: seen('PLAN_REQUEST_'), images: opts.attachments!.map(item => item.id) });
+      return { finalText: JSON.stringify({ summary: 'plan', rounds: [{ objective: 'execute' }] }) };
+    }
+    return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'PLAN_REQUEST_0', ...input(0),
+    topology: 'scheme_a', workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: true, autoMergeOnPass: false } });
+  await wait(id, 'waiting_plan_approval');
+  for (const n of [1, 2]) {
+    await app.sendRunMessage(id, { prompt: 'PLAN_REQUEST_' + n, mode: 'steer', ...input(n) });
+    await wait(id, 'waiting_plan_approval');
+  }
+  await app.rerunFromCheckpoint(id, 'baseline');
+  const reset = await wait(id, 'waiting_plan_approval');
+  assert.deepEqual(plans, [[0], [0, 1], [0, 1, 2], [0]].map(indices =>
+    ({ files: indices, texts: indices, images: indices.map(i => 'i' + i) })));
+  assert.deepEqual(reset.attachments, [image(0)]);
+  assert.deepEqual(reset.pinnedFiles, ['ref0.txt']);
+});

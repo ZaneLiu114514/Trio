@@ -804,7 +804,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const run = this.mustGetRun(runId);
     if (run.status !== 'waiting_plan_approval') return run;
     if (opts?.feedback?.trim()) {
-      run.userPlanFeedback = this.maskMessagePrompt(run, opts.feedback);
+      const feedback = this.maskMessagePrompt(run, opts.feedback);
+      run.userPlanFeedback = [run.userPlanFeedback, feedback].filter(Boolean).join('\n\n');
     }
     if (opts?.replan) {
       if (run.executionMode === 'workflow_graph') restartWorkflowExecution(run, true);
@@ -1034,6 +1035,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       // A non-baseline replay keeps and reruns later plan rounds with their original inputs.
       run.followUps = [];
       run.userPlanFeedback = undefined;
+      const counts = run.originalInputCounts;
+      if (counts) {
+        run.attachments = counts.attachments ? run.attachments?.slice(0, counts.attachments) : undefined;
+        run.pinnedFiles = counts.pinnedFiles ? run.pinnedFiles?.slice(0, counts.pinnedFiles) : undefined;
+        run.originalInputCounts = undefined;
+      }
       run.plan = undefined;
       run.planAuditHistory = [];
       run.planConsensusPassed = undefined;
@@ -1602,9 +1609,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
   private mergeMessageContext(run: TaskRun, items: QueuedUserMessage[]): void {
     const attachments = items.flatMap((item) => item.attachments ?? []);
-    const pinnedFiles = items.flatMap((item) => item.pinnedFiles ?? []);
+    const pinnedFiles = [...new Set(items.flatMap((item) => item.pinnedFiles ?? []))]
+      .filter(file => !run.pinnedFiles?.includes(file));
+    if (!attachments.length && !pinnedFiles.length) return;
+    run.originalInputCounts ??= { attachments: run.attachments?.length ?? 0, pinnedFiles: run.pinnedFiles?.length ?? 0 };
     if (attachments.length) run.attachments = [...(run.attachments ?? []), ...attachments];
-    if (pinnedFiles.length) run.pinnedFiles = [...new Set([...(run.pinnedFiles ?? []), ...pinnedFiles])];
+    if (pinnedFiles.length) run.pinnedFiles = [...(run.pinnedFiles ?? []), ...pinnedFiles];
   }
 
   private async triggerMidRunSteer(runId: string, item: QueuedUserMessage): Promise<TaskRun> {

@@ -276,11 +276,14 @@ test('终审重试留空时仅重审，附意见时通过自定义模板返工�
   Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { enableFinalAudit: true, finalAuditorModelSpecId: 'astra' });
   const prompts: string[] = [];
   const stages: string[] = [];
+  const audits: string[] = [];
   const instruction = '改成青色并添加图标';
   context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
     stages.push(opts.purposeTag);
-    if (opts.purposeTag === 'final_audit_astra')
+    if (opts.purposeTag === 'final_audit_astra') {
+      audits.push(opts.userPrompt);
       return { finalText: JSON.stringify({ passed: prompts.length === 2, executiveSummary: '检查样式' }) };
+    }
     prompts.push(opts.userPrompt);
     fs.writeFileSync(path.join(opts.cwd, 'style.txt'), opts.userPrompt.includes(instruction) ? 'cyan icon' : 'blue');
     return { finalText: 'done' };
@@ -294,10 +297,19 @@ test('终审重试留空时仅重审，附意见时通过自定义模板返工�
   const retry = await wait(id, 'waiting_human_arbitration');
   assert.equal(retry.finalDiffSha, first.finalDiffSha);
   assert.equal(prompts.length, 1);
-  await app.resolveHumanArbitration(id, 'retry_more_loops', instruction);
+  assert.equal(retry.followUps?.length ?? 0, 0);
+  const placeholder = 'example_value';
+  await app.resolveHumanArbitration(id, 'retry_more_loops', instruction + ' password: ' + placeholder);
   const ready = await wait(id, 'ready_to_merge');
   assert.deepEqual(stages, ['single_direct_exec', 'final_audit_astra', 'final_audit_astra', 'single_direct_exec', 'final_audit_astra']);
   assert.ok(prompts[1].includes(instruction));
+  assert.ok(audits.at(-1)!.includes(instruction));
+  assert.equal(ready.followUps?.length, 1);
+  assert.equal(ready.followUps![0].roundIndex, 1);
+  assert.ok(ready.followUps![0].prompt.includes('$HUB_SECRET_'));
+  assert.equal(ready.maskedSecretsCount, 1);
+  assert.ok(!JSON.stringify([ready, audits, prompts]).includes(placeholder));
+  assert.equal(canLearnWorkflowSop(ready), false);
   assert.notEqual(ready.finalDiffSha, first.finalDiffSha);
   assert.equal(fs.readFileSync(path.join(ready.worktreePath, 'style.txt'), 'utf8'), 'cyan icon');
   assert.deepEqual(ready.checkpoints.filter(item => item.stageKey === 'round_1_done').map(item => item.gitSha), [ready.finalDiffSha]);
@@ -1988,6 +2000,7 @@ test('裁决期间的对话消息随整改进入终审，从基线重跑清除�
   await app.sendRunMessage(id, { mode: 'queue', prompt: 'APPLY_BLUE', pinnedFiles: ['brief.txt'] });
   const fixed = await wait(id, 'ready_to_merge');
   assert.match(seen.at(-1)!, /APPLY_BLUE/);
+  assert.equal(fixed.followUps?.length, 1);
   assert.equal(fixed.followUps?.[0].prompt, 'APPLY_BLUE');
   assert.deepEqual(fixed.followUps?.[0].pinnedFiles, ['brief.txt']);
   assert.equal(canLearnWorkflowSop(fixed), false);

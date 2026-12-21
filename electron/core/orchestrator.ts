@@ -833,6 +833,24 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
+  private async resumeWorkflowArbitration(run: TaskRun, decision: 'approve' | 'retry', item?: QueuedUserMessage) {
+    const runtime = run.workflowRuntime;
+    if (run.status !== 'waiting_human_arbitration' || !runtime?.waiting) return run;
+    if (item) {
+      const round = run.rounds[run.currentRoundIndex] ?? run.rounds.at(-1);
+      if (round) this.recordFollowUp(run, item, round.roundIndex);
+      else this.mergeMessageContext(run, [item]);
+    }
+    runtime.decision = decision;
+    runtime.guidance = item?.prompt;
+    run.status = 'executing_round';
+    run.statusMessage = decision === 'approve' ? '已记录人工放行。' : '正在重新执行待裁决节点。';
+    this.broadcastRun(run);
+    await this.pipelineStops.get(run.id);
+    void this.drivePipeline(run.id);
+    return run;
+  }
+
   async resolveHumanArbitration(
     runId: string,
     decision: 'force_pass_round' | 'retry_more_loops',
@@ -842,14 +860,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     if (run.executionMode === 'workflow_graph') {
       if (run.status !== 'waiting_human_arbitration' || !run.workflowRuntime?.waiting) return run;
-      run.workflowRuntime.decision = decision === 'force_pass_round' ? 'approve' : 'retry';
-      run.workflowRuntime.guidance = extraGuidance?.trim();
-      run.status = 'executing_round';
-      run.statusMessage = decision === 'force_pass_round' ? '已记录人工放行。' : '正在重新执行待裁决节点。';
-      this.broadcastRun(run);
-      await this.pipelineStops.get(runId);
-      void this.drivePipeline(runId);
-      return run;
+      if (decision === 'force_pass_round') return this.resumeWorkflowArbitration(run, 'approve');
+      return this.resumeWorkflowArbitration(run, 'retry', extraGuidance?.trim() ? {
+        id: crypto.randomUUID(), createdAt: new Date().toISOString(), mode: 'queue',
+        prompt: this.maskMessagePrompt(run, extraGuidance),
+      } : undefined);
     }
 
     // Handle DeepSeek SOP Pre-Shutdown Audit arbitration
@@ -1361,9 +1376,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       return this.approvePlanAndContinue(runId, { replan: true, feedback: item.prompt });
     }
     if (run.status === 'waiting_human_arbitration') {
-      const round = run.rounds[run.currentRoundIndex] ?? run.rounds.at(-1);
-      if (run.executionMode === 'workflow_graph' && round) this.recordFollowUp(run, item, round.roundIndex);
-      else this.mergeMessageContext(run, [item]);
+      if (run.executionMode === 'workflow_graph') return this.resumeWorkflowArbitration(run, 'retry', item);
+      this.mergeMessageContext(run, [item]);
       this.broadcastRun(run);
       return this.resolveHumanArbitration(runId, 'retry_more_loops', item.prompt);
     }

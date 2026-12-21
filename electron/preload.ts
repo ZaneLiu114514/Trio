@@ -127,7 +127,7 @@ const api = {
   ): Promise<TaskRun> =>
     ipcRenderer.invoke('hub:resolve-arbitration', runId, decision, extraGuidance),
 
-  mergeRun: (runId: string): Promise<TaskRun> => ipcRenderer.invoke('hub:merge-run', runId),
+  mergeRun: (runId: string, displayedSha: string): Promise<TaskRun> => ipcRenderer.invoke('hub:merge-run', runId, displayedSha),
   discardRunFile: (runId: string, path: string): Promise<{ ok: true; run: TaskRun }> =>
     ipcRenderer.invoke('hub:discard-run-file', runId, path),
   openSandbox: (targetPath: string, mode: SandboxOpenMode): Promise<{ ok: true }> =>

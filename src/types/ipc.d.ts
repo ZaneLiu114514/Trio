@@ -218,7 +218,7 @@ export interface AiHubApi {
     decision: 'force_pass_round' | 'retry_more_loops',
     extraGuidance?: string,
   ) => Promise<TaskRun>;
-  mergeRun: (runId: string) => Promise<TaskRun>;
+  mergeRun: (runId: string, displayedSha: string) => Promise<TaskRun>;
   discardRunFile: (runId: string, path: string) => Promise<{ ok: true; run: TaskRun }>;
   openSandbox: (targetPath: string, mode: SandboxOpenMode) => Promise<{ ok: true }>;
   execRemoteCommand: (text: string, pushReplyToQq?: boolean) => Promise<RemoteCommandResult>;

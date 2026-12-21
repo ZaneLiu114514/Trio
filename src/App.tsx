@@ -410,6 +410,20 @@ export const App: React.FC = () => {
     setRouting('manual');
   }, [config?.savedWorkflowGraphs]);
 
+  async function handleMergeRun() {
+    if (!activeRun) return;
+    try {
+      const result = await window.aiHub.mergeRun(activeRun.id, activeRun.finalDiffSha ?? activeRun.deliveryEvidence?.sha ?? '');
+      if (result.status !== 'completed_merged') {
+        setInspectorTab('diff');
+        setInspectorOpen(true);
+        setBanner({ kind: 'info', text: result.statusMessage });
+      }
+    } catch (error) {
+      setBanner({ kind: 'error', text: '合并失败：' + String(error) });
+    }
+  }
+
   const handleRevertRun = useCallback(async (runId: string) => {
     if (!window.aiHub) return;
     try {
@@ -658,12 +672,7 @@ export const App: React.FC = () => {
         onOpenBudgetInspector={() => openInspectorOn('nodes')}
         onPauseRun={view === 'canvas' ? handleStopRun : undefined}
         onResumeRun={() => activeRun && void window.aiHub.resumeRun(activeRun.id)}
-        onMergeRun={() =>
-          activeRun &&
-          void window.aiHub
-            .mergeRun(activeRun.id)
-            .catch((e) => setBanner({ kind: 'error', text: `合并失败：${String(e)}` }))
-        }
+        onMergeRun={handleMergeRun}
         onRevertRun={() => activeRun && void handleRevertRun(activeRun.id)}
       />
 
@@ -829,11 +838,7 @@ export const App: React.FC = () => {
                 onResolveArbitration={(decision, guidance) =>
                   void window.aiHub.resolveArbitration(activeRun.id, decision, guidance)
                 }
-                onMergeRun={() =>
-                  void window.aiHub
-                    .mergeRun(activeRun.id)
-                    .catch((e) => setBanner({ kind: 'error', text: `合并失败：${String(e)}` }))
-                }
+                onMergeRun={handleMergeRun}
                 onRevertRun={() => void handleRevertRun(activeRun.id)}
                 onStopRun={handleStopRun}
                 onSendMessage={(payload) => handleSendMessage(activeRun.id, payload)}

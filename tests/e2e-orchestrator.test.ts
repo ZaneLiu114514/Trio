@@ -2534,6 +2534,11 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
     await gitMgr.commitAll(run.worktreePath, '任务修改文件第一行');
     write(run.worktreePath, 'conflict.txt', taskFirst.replace('原最后一行', '任务最后一行'));
     await gitMgr.commitAll(run.worktreePath, '任务修改文件最后一行');
+    const stale = await remote.executeRemoteCommand('/merge ' + runId);
+    assert.equal(stale.ok, false);
+    assert.match(stale.reply, /交付内容已变化/);
+    assert.ok(db.getRun(runId)?.finalChangedFiles?.includes('conflict.txt'));
+    assert.equal(read(repoPath, 'conflict.txt'), baseline);
 
     write(repoPath, 'dirty-main.txt', '保留用户未跟踪文件\n');
     const blocked = await remote.executeRemoteCommand('/merge ' + runId);
@@ -2555,6 +2560,10 @@ async function testMilestoneFiveRemoteMergeDiscardAndUsage(): Promise<void> {
       }
       if (event.title === '处理沙箱变基冲突') conflictStops++;
     });
+    const rebased = await remote.executeRemoteCommand('/merge');
+    assert.equal(rebased.ok, false);
+    assert.match(rebased.reply, /交付内容已变化/);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), upstreamSha);
     const merged = await remote.executeRemoteCommand('/merge');
     assert.equal(merged.ok, true, merged.reply);
     assert.equal(merged.runId, runId);

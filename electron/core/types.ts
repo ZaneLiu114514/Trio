@@ -488,6 +488,8 @@ export interface TaskRun {
   currentRoundIndex: number;
   rounds: RoundExecutionRecord[];
   finalDiffPatch?: string;
+  /** Commit used for the displayed delivery diff, including after user edits or a rebase. */
+  finalDiffSha?: string;
   finalChangedFiles?: string[];
   finalAudit?: FinalAuditReport;
   mergedCommitSha?: string;

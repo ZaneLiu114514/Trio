@@ -942,6 +942,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.errorMessage = undefined;
     run.finalAudit = undefined;
     run.finalDiffPatch = undefined;
+    run.finalDiffSha = undefined;
     run.finalChangedFiles = undefined;
 
     if (stageKey === 'baseline') {
@@ -993,8 +994,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
-  async mergeRunToMainRepo(runId: string): Promise<TaskRun> {
+  async mergeRunToMainRepo(runId: string, displayedSha?: string): Promise<TaskRun> {
     const initial = this.mustGetRun(runId);
+    if (displayedSha !== undefined && displayedSha !== (initial.finalDiffSha ?? initial.deliveryEvidence?.sha ?? ''))
+      throw new Error('显示的交付版本已过期，请重新查看差异。');
     if (initial.executionMode === 'workflow_graph' && initial.status !== 'ready_to_merge') {
       throw new Error('该工作流尚未完成交付验收，不能直接合并。');
     }
@@ -1031,8 +1034,37 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
+  private async refreshDelivery(run: TaskRun, sha: string) {
+    const diff = await this.gitMgr.readDiff(run.worktreePath, run.baselineSha, sha);
+    run.finalDiffSha = sha;
+    run.finalChangedFiles = diff.changedFiles;
+    run.finalDiffPatch = diff.diffPatch;
+    run.finalAudit = undefined;
+    run.deliveryEvidence = undefined;
+    const runtime = run.workflowRuntime;
+    if (runtime) {
+      runtime.cache = undefined;
+      for (const node of run.workflowGraph?.nodes ?? []) {
+        if (node.kind !== 'delivery_output') continue;
+        delete runtime.outputs[node.id];
+        runtime.finalForced = runtime.finalForced?.filter(id => id !== node.id);
+        const state = run.nodeStates?.[node.id];
+        if (state) Object.assign(state, { status: 'pending', summary: '交付内容已变化，旧签发失效。' });
+      }
+    }
+    if (run.acceptance) return this.requestFreshAcceptance(run);
+    run.status = 'ready_to_merge';
+    run.activeStageSlot = undefined;
+    run.statusMessage = '交付内容已变化，尚未合并。请查看最新完整差异，确认后再次合并。';
+    this.broadcastRun(run);
+    return run;
+  }
+
   private async mergeSandbox(run: TaskRun): Promise<TaskRun> {
-    let sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
+    await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
+    const sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
+    if (sha !== (run.finalDiffSha ?? run.deliveryEvidence?.sha) ||
+        (run.deliveryEvidence && run.deliveryEvidence.sha !== sha)) return this.refreshDelivery(run, sha);
     if (run.acceptance && (run.deliveryEvidence?.sha !== sha || run.deliveryEvidence.decision === 'pending')) {
       return this.requestFreshAcceptance(run);
     }
@@ -1091,15 +1123,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       }
       run = this.mustGetRun(run.id);
       run.baselineSha = upstream;
-      const diff = await this.gitMgr.captureDiffAgainst(run.worktreePath, upstream);
-      run.finalDiffPatch = diff.diffPatch;
-      run.finalChangedFiles = diff.changedFiles;
-      if (run.acceptance) return this.requestFreshAcceptance(run);
-      sha = await runGit(['rev-parse', 'HEAD'], run.worktreePath);
-      this.broadcastRun(run);
-      this.emitTelemetry(run, 'executor_lead', 'phase', '沙箱变基完成，重新合并主仓库',
-        '已更新最终变更，共 ' + diff.changedFiles.length + ' 个文件。');
-      merged = await merge();
+      return this.refreshDelivery(run, await runGit(['rev-parse', 'HEAD'], run.worktreePath));
     }
     run.mergedCommitSha = merged?.sha;
     run.mergeParents = merged?.parents;
@@ -1132,8 +1156,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
     this.editingSandboxes.add(runId);
     try {
+      await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
       const diff = await this.gitMgr.discardFileInWorktree(run.worktreePath, run.baselineSha, relFilePath);
       const latest = this.mustGetRun(runId);
+      const sha = await runGit(['rev-parse', 'HEAD'], run.worktreePath);
+      latest.finalDiffSha = sha;
+      latest.finalAudit = undefined;
       latest.finalDiffPatch = diff.diffPatch;
       latest.finalChangedFiles = diff.changedFiles;
       latest.deliveryEvidence = undefined;
@@ -1143,7 +1171,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         round.diffPreview = roundDiff.diffPatch;
         round.changedFiles = roundDiff.changedFiles;
       }
-      if (latest.acceptance && latest.status === 'ready_to_merge') this.requestFreshAcceptance(latest);
+      if (latest.status === 'ready_to_merge') await this.refreshDelivery(latest, sha);
       else this.broadcastRun(latest);
       return { ok: true, run: latest };
     } finally {
@@ -1301,7 +1329,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.integrationBranch,
       run.sourceBranch,
       recreateFromMain,
-      run.deliveryEvidence?.sha ?? run.rounds.at(-1)?.latestCommitSha,
+      run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.rounds.at(-1)?.latestCommitSha,
     );
     this.mustGetRun(run.id);
 
@@ -1320,6 +1348,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
   private appendIncrementalRound(run: TaskRun, item: QueuedUserMessage, baseCommitSha: string, title: string): RoundSpec {
     run.deliveryEvidence = undefined;
+    run.finalDiffSha = undefined;
     if (!run.plan) {
       run.plan = {
         summary: `增量演进计划：${run.instruction.slice(0, 60)}`,
@@ -2403,9 +2432,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         // =========================================================================
         run = this.mustGetRun(runId);
         const finalStageCfg = normalizeStageConfig(run.stageConfig, run.switches);
+        const finalDiffSha = await this.gitMgr.commitAll(run.worktreePath, 'chore: snapshot before delivery');
         const { diffPatch: fullDiff, changedFiles: finalChangedFiles } =
-          await this.gitMgr.captureDiffAgainst(run.worktreePath, run.baselineSha);
+          await this.gitMgr.readDiff(run.worktreePath, run.baselineSha, finalDiffSha);
         signal.throwIfAborted();
+        run.finalDiffSha = finalDiffSha;
         run.finalDiffPatch = fullDiff;
         run.finalChangedFiles = finalChangedFiles;
 
@@ -2441,7 +2472,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             this.broadcastRun(run);
           } else if (run.switches.autoMergeOnPass) {
             this.broadcastRun(run);
-            await this.mergeRunToMainRepo(run.id);
+            if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return;
             signal.throwIfAborted();
             this.emit('attention_needed', {
               runId: run.id,
@@ -2522,6 +2553,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         });
 
         run = this.mustGetRun(runId);
+        run.finalDiffSha = finalDiffSha;
         run.finalDiffPatch = fullDiff;
         run.finalChangedFiles = finalChangedFiles;
         run.finalAudit = {
@@ -2565,7 +2597,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         // Check Toggle Switch: autoMergeOnPass
         if (run.switches.autoMergeOnPass && run.finalAudit.passed) {
           this.broadcastRun(run);
-          await this.mergeRunToMainRepo(run.id);
+          if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return;
           signal.throwIfAborted();
           this.emit('attention_needed', {
             runId: run.id,
@@ -3034,9 +3066,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.statusMessage = `${carbonSpec.displayName} × ${astraSpec.displayName} 正在执行 SOP 执行后双盲合规与收尾终审...`;
     this.broadcastRun(run);
 
-    const { diffPatch: fullDiff, changedFiles } = await this.gitMgr.captureDiffAgainst(
+    const finalDiffSha = await this.gitMgr.commitAll(run.worktreePath, 'chore: snapshot before SOP audit');
+    const { diffPatch: fullDiff, changedFiles } = await this.gitMgr.readDiff(
       run.worktreePath,
       run.baselineSha,
+      finalDiffSha,
     );
     run.finalDiffPatch = fullDiff;
     run.finalChangedFiles = changedFiles;
@@ -3097,6 +3131,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     });
 
     run = this.mustGetRun(runId);
+    run.finalDiffSha = finalDiffSha;
     run.finalDiffPatch = fullDiff;
     run.finalChangedFiles = changedFiles;
     run.finalAudit = {
@@ -3158,7 +3193,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       signal.throwIfAborted();
       if (this.getRunQueue(runId).length && await this.dequeueNextQueuedMessageIntoRound(runId, signal)) return true;
       if (!isOpsWorkspace && hasNonOpsRepoChanges) {
-        await this.mergeRunToMainRepo(run.id);
+        this.broadcastRun(run);
+        if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return false;
         signal.throwIfAborted();
       } else {
         run.mergedCommitSha = undefined;

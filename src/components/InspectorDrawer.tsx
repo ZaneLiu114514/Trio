@@ -226,10 +226,10 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
     setDeliveryBanner(null);
     setSelectedFile(null);
     setDiscardError('');
-    setDiffMode('round');
+    setDiffMode(run?.finalDiffSha ? 'full' : 'round');
     setSelectedRoundIdx(0);
     setSelectedAttemptIdx(-1);
-  }, [run?.id]);
+  }, [run?.id, run?.finalDiffSha]);
 
   const rounds = run?.rounds || [];
   const safeRoundIdx = Math.min(selectedRoundIdx, Math.max(0, rounds.length - 1));

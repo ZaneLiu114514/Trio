@@ -417,7 +417,10 @@ export class QqInboundRemoteController {
         if (!run || !statuses.includes(run.status)) {
           response = result(false, arg ? '任务不存在或当前状态不支持该指令。' : '暂无符合该指令的任务。');
         } else {
-          if (command === 'merge') await orchestrator.mergeRunToMainRepo(run.id);
+          if (command === 'merge') {
+            const merged = await orchestrator.mergeRunToMainRepo(run.id);
+            if (merged.status !== 'completed_merged') throw new Error(merged.statusMessage);
+          }
           else if (command === 'pause') orchestrator.pauseRun(run.id);
           else if (run.status === 'waiting_human_arbitration') {
             await orchestrator.resolveHumanArbitration(run.id, 'force_pass_round');

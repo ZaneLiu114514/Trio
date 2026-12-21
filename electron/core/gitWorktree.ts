@@ -337,8 +337,13 @@ export class GitWorktreeManager {
     // Intent-to-add untracked files so git diff includes brand-new files without committing
     await runGit(['add', '-N', '.'], worktreePath).catch(() => {});
 
-    const diffPatch = await runGit(['diff', '--unified=4', baseSha], worktreePath);
-    const namesRaw = await runGit(['diff', '--find-renames', '--name-only', '-z', baseSha], worktreePath);
+    return this.readDiff(worktreePath, baseSha);
+  }
+
+  async readDiff(worktreePath: string, baseSha: string, headSha?: string) {
+    const range = headSha ? [baseSha, headSha] : [baseSha];
+    const diffPatch = await runGit(['diff', '--find-renames', '--unified=4', ...range], worktreePath);
+    const namesRaw = await runGit(['diff', '--find-renames', '--name-only', '-z', ...range], worktreePath);
     const changedFiles = namesRaw.split('\0').filter(Boolean);
 
     return { diffPatch, changedFiles };

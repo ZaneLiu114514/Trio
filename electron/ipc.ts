@@ -732,8 +732,8 @@ export function registerIpcHandlers(params: {
     },
   );
 
-  ipcMain.handle('hub:merge-run', async (_event, runId: string) => {
-    return orchestrator.mergeRunToMainRepo(runId);
+  ipcMain.handle('hub:merge-run', async (_event, runId: string, displayedSha: string) => {
+    return orchestrator.mergeRunToMainRepo(runId, displayedSha ?? '');
   });
 
   ipcMain.handle('hub:discard-run-file', (_event, runId: string, relativePath: string) =>

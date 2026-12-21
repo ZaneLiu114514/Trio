@@ -1190,7 +1190,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       run.currentRoundIndex++;
       svc.publish(run);
     }
-    const { diffPatch, changedFiles } = await svc.git.captureDiffAgainst(run.worktreePath, run.baselineSha);
+    const reviewSha = await svc.git.commitAll(run.worktreePath, 'chore: snapshot before delivery');
+    const { diffPatch, changedFiles } = await svc.git.readDiff(run.worktreePath, run.baselineSha, reviewSha);
+    run.finalDiffSha = reviewSha;
     run.finalDiffPatch = diffPatch;
     run.finalChangedFiles = changedFiles;
     for (const node of deliveries) {
@@ -1225,8 +1227,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       }
     }
     const deliverySha = await svc.git.commitAll(run.worktreePath, 'chore: record delivery verification');
-    if (deliverySha !== run.rounds.at(-1)?.latestCommitSha) {
-      const final = await svc.git.captureDiffAgainst(run.worktreePath, run.baselineSha);
+    if (deliverySha !== reviewSha) {
+      const final = await svc.git.readDiff(run.worktreePath, run.baselineSha, deliverySha);
+      run.finalDiffSha = deliverySha;
+      run.finalAudit = undefined;
       run.finalDiffPatch = final.diffPatch;
       run.finalChangedFiles = final.changedFiles;
     }

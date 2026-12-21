@@ -129,6 +129,29 @@ test('剔除改名同时恢复旧路径，不把删除带回目标分支', async
   assert.equal(fs.readFileSync(path.join(repoPath, original), 'utf8'), 'original');
 });
 
+test('合并核对完整交付提交，新增文件和后续提交都需重新确认', async context => {
+  const { run, repoPath, app, gitMgr } = await quickTask(context);
+  const file = 'extra.txt';
+  const target = path.join(repoPath, file);
+  const edit = path.join(run.worktreePath, file);
+  fs.writeFileSync(edit, 'first');
+  const refreshed = await app.mergeRunToMainRepo(run.id, run.finalDiffSha);
+  assert.equal(refreshed.status, 'ready_to_merge');
+  assert.ok(refreshed.finalChangedFiles?.includes(file));
+  assert.equal(refreshed.deliveryEvidence, undefined);
+  assert.ok(!fs.existsSync(target));
+  await assert.rejects(app.mergeRunToMainRepo(run.id, run.finalDiffSha), /过期/);
+  fs.writeFileSync(edit, 'second');
+  const tip = await gitMgr.commitAll(run.worktreePath, 'test(git): 添加后续修改');
+  const changed = await app.mergeRunToMainRepo(run.id, refreshed.finalDiffSha);
+  assert.equal(changed.finalDiffSha, tip);
+  assert.ok(changed.finalDiffPatch?.includes('second'));
+  assert.ok(!fs.existsSync(target));
+  const merged = await app.mergeRunToMainRepo(run.id, tip);
+  assert.equal(merged.mergeParents?.taskSha, tip);
+  assert.equal(fs.readFileSync(target, 'utf8'), 'second');
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';
@@ -193,6 +216,7 @@ for (const mode of ['normal', 'manual', 'sop'] as const) {
     }
     const before = await git('rev-parse', 'HEAD');
     db.upsertRun({ id: mode, createdAt: new Date().toISOString(), repoPath, worktreePath, baselineSha,
+      finalDiffSha: await git('rev-parse', 'task'),
       updatedAt: new Date().toISOString(), topology: 'scheme_a', statusMessage: '', stageConfig: db.getConfig().defaultStageConfig,
       integrationBranch: 'task', sourceBranch: 'main', instruction: '检查', status: 'ready_to_merge',
       switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false }, roleBindings: createDefaultRoleBindings(),

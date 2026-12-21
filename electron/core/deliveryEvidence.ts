@@ -132,11 +132,11 @@ function scriptReferences(command: string, directory: string, files: Set<string>
           break;
         }
         if (/^(?:-e|--eval)(?:=|$)/.test(arg)) {
-          // Tokenization removes quotes. Accept only standalone literal loads,
-          // not a business module referenced inside a longer test expression.
+          // Match direct loads, calls and assignments, including async imports.
+          // A comparison involving a business module is not a script entry.
           const source = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[i + 1];
-          const file = source?.match(/^\s*(?:await\s+)?(?:require|import)\(\s*(\.{1,2}\/[^()]+?)\s*\)\s*;?\s*$/)?.[1];
-          if (file) operand(file);
+          const loads = /(?:^|[;\n])\s*(?:(?:const|let|var)\s+[\w$]+\s*=\s*)?(?:await\s+)?(?:require|import)\(\s*(\.{1,2}\/[^()]+?)\s*\)(?=\s*(?:[;(]|$|\.[\w$]+\s*\())/g;
+          for (const [, file] of source?.matchAll(loads) ?? []) operand(file);
           break;
         }
       }
@@ -259,7 +259,11 @@ async function originalCheckModules(cwd: string, sha: string, paths: string[]) {
   const python = paths.filter(file => /\.py$/i.test(file));
   const sources = paths.filter(file => !/\.py$/i.test(file));
   for (const group of [python, sources]) {
-    const pattern = group === python ? imports + '|^[[:space:]]*assert[[:space:](]' : imports;
+    // A wrapper may import an otherwise unmarked check that sets the exit
+    // code directly. Treat an existing exit-status check as reviewable.
+    const pattern = imports + (group === python
+      ? '|^[[:space:]]*assert[[:space:](]|(raise[[:space:]]+SystemExit|sys[.]exit)[[:space:]]*[(]'
+      : '|process[.](exit[[:space:]]*[(]|exitCode[[:space:]]*=)');
     for (let i = 0; i < group.length;) {
       const batch: string[] = [];
       let size = 0;

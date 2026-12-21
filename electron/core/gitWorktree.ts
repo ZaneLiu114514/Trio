@@ -184,6 +184,39 @@ export class GitWorktreeManager {
     return Boolean(await runGit(['status', '--porcelain', '--untracked-files=normal', '--ignored=matching'], tree));
   }
 
+  /** Git merges can overwrite ignored files even with --no-overwrite-ignore on the ort path. */
+  private async protectIgnoredFiles(tree: string, from: string, to: string) {
+    const ignored = await runGit(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], tree);
+    if (!ignored) return;
+    const key = (file: string) => process.platform === 'win32' || process.platform === 'darwin'
+      ? file.normalize('NFC').toLowerCase() : file;
+    const local = new Set(ignored.split('\0').filter(Boolean).map(key));
+    const changed = await runGit(['diff', '--name-only', '-z', '--no-renames', '--diff-filter=AMT', from, to, '--'], tree);
+    const incoming = new Set(changed.split('\0').filter(Boolean));
+    const collision = (name: string): never => {
+      throw new Error('操作会覆盖被 Git 忽略的本地文件，请先另行保存并移开：' + name);
+    };
+    const ancestors = (name: string) => name.split('/').slice(0, -1)
+      .map((_, i, dirs) => dirs.slice(0, i + 1).join('/'));
+    const targets = new Set([...incoming].map(key));
+    for (const file of local) {
+      if (targets.has(file.replace(/\/$/, '')) || ancestors(file).some(dir => targets.has(dir))) collision(file);
+    }
+    for (const name of incoming) {
+      // Git collapses ignored directories. Check only affected paths within them, without walking dependency caches.
+      let insideIgnored = false;
+      for (const dir of ancestors(name)) {
+        if (local.has(key(dir))) collision(dir);
+        insideIgnored ||= local.has(key(dir) + '/');
+        if (insideIgnored) {
+          const entry = fs.lstatSync(path.join(tree, dir), { throwIfNoEntry: false });
+          if (entry && !entry.isDirectory()) collision(dir);
+        }
+      }
+      if (insideIgnored && fs.lstatSync(path.join(tree, name), { throwIfNoEntry: false })) collision(name);
+    }
+  }
+
   async cleanupFinishedSandbox(run: {
     id: string; worktreePath: string; repoPath: string; integrationBranch: string;
   }): Promise<number | undefined> {
@@ -425,6 +458,7 @@ export class GitWorktreeManager {
   ): Promise<{ conflicted: boolean; conflictSummary?: string }> {
     // Commit pending work in integration worktree first so merge is clean
     await this.commitAll(integrationWorktreePath, 'chore: pre-merge snapshot');
+    await this.protectIgnoredFiles(integrationWorktreePath, 'HEAD', sourceBranchName);
 
     try {
       await runGit(['merge', '--no-ff', '-m', commitMsg, sourceBranchName], integrationWorktreePath);
@@ -532,6 +566,7 @@ export class GitWorktreeManager {
     const sourceSha = await runGit(['rev-parse', 'HEAD'], repoPath);
     const taskSha = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath);
     if (taskSha !== expectedTaskSha) throw new Error('任务分支已变化，请核对沙箱后重新合并。');
+    await this.protectIgnoredFiles(repoPath, sourceSha, taskSha);
     try {
       await runGit(['merge', '--no-ff', '-m', summary, taskSha], repoPath);
     } catch (error) {
@@ -576,6 +611,7 @@ export class GitWorktreeManager {
   }
 
   async rebaseWorktreeOnto(worktreePath: string, upstreamSha: string): Promise<string[]> {
+    await this.protectIgnoredFiles(worktreePath, 'HEAD', upstreamSha);
     return this.rebaseStep(worktreePath, ['rebase', '--rebase-merges', upstreamSha]);
   }
 
@@ -659,6 +695,7 @@ export class GitWorktreeManager {
     if (await runGit(['show', '-s', '--format=%P', mergedSha], repoPath) !== parents.sourceSha + ' ' + parents.taskSha ||
         await runGit(['merge-base', mergedSha, 'HEAD'], repoPath) !== mergedSha)
       throw new Error('无法确认此任务的合并提交属于当前分支，已停止撤销。');
+    await this.protectIgnoredFiles(repoPath, mergedSha, parents.sourceSha);
     try {
       await runGit(['revert', '-m', '1', '--no-edit', mergedSha], repoPath);
     } catch (error) {

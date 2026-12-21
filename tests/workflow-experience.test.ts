@@ -328,6 +328,40 @@ test('历史终审结构异常仍可查看和导出，剔除无效值并取消�
   }
 });
 
+test('主线合并保护忽略文件及子目录，允许无关配置与不冲突的同目录文件', async context => {
+  const { root, gitMgr } = setup(context);
+  for (const mode of ['direct', 'diverged', 'nested', 'unrelated']) {
+    const repo = path.join(root, mode);
+    const name = mode === 'nested' || mode === 'unrelated' ? 'settings/local.json' : 'local.json';
+    fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'local.json\nsettings/\n');
+    fs.writeFileSync(path.join(repo, name), 'personal');
+    const task = await gitMgr.createRunSandbox(repo, mode);
+    const relative = mode === 'unrelated' ? 'settings/other.json' : name;
+    const incoming = path.join(task.worktreePath, relative);
+    fs.mkdirSync(path.dirname(incoming), { recursive: true });
+    fs.writeFileSync(incoming, 'template');
+    await runGit(['add', '-f', '--', relative], task.worktreePath);
+    const tip = await gitMgr.commitAll(task.worktreePath, 'test(git): 添加同名配置样本');
+    if (mode === 'diverged') {
+      fs.writeFileSync(path.join(repo, 'independent.txt'), 'upstream');
+      await gitMgr.commitAll(repo, 'test(git): 写入主线独立修改');
+    }
+    const before = await runGit(['rev-parse', 'HEAD'], repo);
+    assert.equal(await runGit(['status', '--porcelain'], repo), '');
+    const action = gitMgr.mergeBackToMainRepo(repo, task.integrationBranch, 'test(git): 合入样本', task.sourceBranch, tip);
+    if (mode === 'unrelated') {
+      assert.ok(await action);
+      assert.equal(fs.readFileSync(path.join(repo, relative), 'utf8'), 'template');
+    } else {
+      await assert.rejects(action, /被 Git 忽略/);
+      assert.equal(await runGit(['rev-parse', 'HEAD'], repo), before);
+    }
+    assert.equal(fs.readFileSync(path.join(repo, name), 'utf8'), 'personal');
+    assert.equal(await runGit(['status', '--porcelain'], repo), '');
+  }
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

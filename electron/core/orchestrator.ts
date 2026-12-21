@@ -1459,6 +1459,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     if (run.executionMode !== 'workflow_graph') run.executionMode = 'standard';
 
+    // When a workflow uses plan commands for its verification node, re-run
+    // the latest applicable checks on the new round instead of copying a verdict.
+    const previousChecks = run.executionMode === 'workflow_graph' &&
+      run.workflowGraph?.nodes.some(node => node.kind === 'shell_verify' && !node.bypassed && node.config.usePlanVerificationCommands)
+      ? run.plan.rounds.findLast(round => round.verificationCommands?.some(cmd => cmd.trim()))?.verificationCommands
+      : undefined;
     const followUpSpec: RoundSpec = {
       roundIndex: run.plan.rounds.length + 1,
       title,
@@ -1467,7 +1473,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       neonTasks: [`在既有代码基础上落实前端/胶水增量改动：${item.prompt}`],
       solBackendTasks: [`在既有代码基础上落实后端模块增量改动：${item.prompt}`],
       algorithmAuditFocus: ['本次增量变更的边界条件、复杂度退化与对既有功能的回归风险'],
-      verificationCommands: [],
+      verificationCommands: [...(previousChecks ?? [])],
       acceptanceChecklist: ['完整交付本次追问增量需求，禁止遗留 TODO/FIXME/Not implemented 占位代码'],
     };
 

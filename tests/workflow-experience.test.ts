@@ -1652,3 +1652,23 @@ test('并行编码后置校验在合并两路输出后执行一次', async conte
   assert.deepEqual(row.finalChangedFiles!.sort(), ['first.txt', 'second.txt']);
   assert.equal(db.listEvents(id).filter(e => e.kind === 'command').length, 1);
 });
+
+test('回归工作流追问沿用已执行的计划命令并重新记录结果', async context => {
+  const { app, root, wait } = setup(context);
+  const workflowGraph = structuredClone(SCENARIOS.find(g => g.id === 'regression')!);
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'regression'), instruction: '修改按钮颜色',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph,
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false },
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false,
+      enableAutoSopRouting: false } });
+  const start = await wait(id, 'ready_to_merge');
+  const commands = start.plan!.rounds.at(-1)!.verificationCommands;
+  assert.ok(commands.length);
+  await app.submitFollowUp(id, { prompt: '补一个空输入处理的回归用例' });
+  const followUp = await wait(id, 'ready_to_merge');
+  assert.deepEqual(followUp.plan!.rounds.at(-1)!.verificationCommands, commands);
+  assert.equal(followUp.rounds.at(-1)?.verificationStatus, 'passed');
+  assert.ok(followUp.rounds.at(-1)?.verificationSources?.includes('plan'));
+  assert.equal(followUp.deliveryEvidence?.commandStatus, 'passed');
+  assert.notEqual(followUp.deliveryEvidence?.sha, start.deliveryEvidence?.sha);
+});

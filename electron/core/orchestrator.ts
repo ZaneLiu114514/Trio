@@ -761,6 +761,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   }
 
   pauseRun(runId: string, message?: string): TaskRun {
+    const run = this.mustGetRun(runId);
+    if (FOLLOW_UP_STATUSES.has(run.status) || run.status === 'waiting_plan_approval' ||
+      run.status === 'waiting_human_arbitration') return run;
     this.activeAborts.get(runId)?.abort();
     this.steeringRunIds.delete(runId);
     const pendingSteers = this.pendingSteers.get(runId);
@@ -768,7 +771,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       this.setRunQueue(runId, [...pendingSteers, ...this.getRunQueue(runId)]);
       this.pendingSteers.delete(runId);
     }
-    const run = this.mustGetRun(runId);
     run.status = 'paused';
     if (run.executionMode === 'workflow_graph') {
       run.activeNodeIds = [];
@@ -1038,8 +1040,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (this.editingSandboxes.has(runId)) throw new Error('沙箱正在处理其他变更，请稍后重试。');
     if (this.activeAborts.get(runId)?.signal.aborted) await this.pipelineStops.get(runId);
     const run = this.mustGetRun(runId);
-    if (run.status === 'waiting_plan_approval' ||
-      (run.executionMode === 'workflow_graph' && run.status === 'waiting_human_arbitration')) return run;
+    if (run.status !== 'paused' && run.status !== 'failed') return run;
+    if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) throw new Error('沙箱正在处理其他变更，请稍后重试。');
     run.errorMessage = undefined;
     run.status = run.plan ? 'executing_round' : 'queued';
     this.broadcastRun(run);
@@ -1609,7 +1611,17 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.status = 'executing_round';
       run.statusMessage = '⚡ 已中断当前调用并注入中途插话转向指令，继续执行...';
     }
-    if (run.executionMode === 'workflow_graph') restartWorkflowExecution(run, restartGraphPlanning);
+    if (run.executionMode === 'workflow_graph') {
+      // Steering rewrites this round's instructions, but keeps the integrated work of its writers.
+      const previous = run.workflowRuntime;
+      const committed = previous?.roundIndex === run.currentRoundIndex ? previous.intermediateSha : undefined;
+      const replay = previous?.roundIndex === run.currentRoundIndex ? previous.replay : undefined;
+      restartWorkflowExecution(run, restartGraphPlanning);
+      if (run.workflowRuntime) {
+        run.workflowRuntime.intermediateSha = committed;
+        run.workflowRuntime.replay = replay;
+      }
+    }
     this.broadcastRun(run);
     void this.drivePipeline(runId);
     return this.mustGetRun(runId);

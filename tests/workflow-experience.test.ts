@@ -1188,3 +1188,63 @@ test('项目误选 Git 子目录时不初始化父仓，旧记录也不能覆盖
   assert.equal(await runGit(['rev-parse', 'HEAD'], repo), task.baselineSha);
   assert.equal(fs.readFileSync(path.join(repo, 'sample-cache.txt'), 'utf8'), 'local stash');
 });
+
+test('交叉复核时立即插话保留本轮提交，再次编码仍保护外部草稿', async context => {
+  const { app, root, wait, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'gate';
+  graph.nodes.push(makeWorkflowNode('reviewer', 'review', 0, 0, 'review', { auditFocus: 'architecture' }),
+    makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, 'gate', { maxReworkLoops: 1 }));
+  graph.edges.push({ ...edge, id: 'review-in', target: 'review' },
+    { id: 'verdict', source: 'review', sourcePort: 'verdict', target: 'gate', targetPort: 'verdicts' },
+    { ...edge, id: 'to-delivery', source: 'gate', target: 'delivery' });
+  let reviews = 0, writes = 0, dirty = false;
+  const prompt = 'change description 141';
+  context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: { cwd: string; purposeTag: string; userPrompt: string }) => {
+    if (opts.purposeTag.startsWith('cross_review')) {
+      if (++reviews === 1) {
+        if (dirty) fs.writeFileSync(path.join(db.getRun(id)!.worktreePath, 'local.txt'), 'draft');
+        await app.sendRunMessage(id, { mode: 'steer', prompt });
+        throw new DOMException('steer', 'AbortError');
+      }
+      return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+    }
+    const original = path.join(opts.cwd, 'feature.txt');
+    if (++writes === 1) fs.writeFileSync(original, 'first');
+    else {
+      assert.match(opts.userPrompt, /change description 141/);
+      assert.equal(fs.readFileSync(original, 'utf8'), 'first');
+      fs.writeFileSync(original, 'updated');
+    }
+    return { finalText: 'done' };
+  });
+  for (dirty of [false, true]) {
+    reviews = writes = 0;
+    const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'steer-' + dirty),
+      instruction: '修改按钮颜色', topology: 'scheme_a', workflowGraph: graph,
+      roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    const row = await wait(id, dirty ? 'failed' : 'ready_to_merge');
+    assert.equal(writes, dirty ? 1 : 2);
+    assert.equal(reviews, writes);
+    assert.equal(row.followUps?.at(-1)?.prompt, prompt);
+    if (dirty) {
+      assert.match(row.statusMessage, /内容已经变化/);
+      assert.equal(fs.readFileSync(path.join(row.worktreePath, 'local.txt'), 'utf8'), 'draft');
+    } else assert.match(row.finalDiffPatch!, /updated/);
+  }
+});
+
+test('延迟送达的暂停或继续不能重新打开待合并、已合并或已撤销任务', async context => {
+  const { app, db, run, repoPath } = await quickTask(context);
+  for (const status of ['ready_to_merge', 'completed_merged', 'reverted'] as const) {
+    if (status === 'completed_merged') await app.mergeRunToMainRepo(run.id, run.finalDiffSha);
+    if (status === 'reverted') await app.revertMergedRun(run.id);
+    const before = await runGit(['rev-parse', 'HEAD'], repoPath);
+    assert.equal(app.pauseRun(run.id).status, status);
+    assert.equal((await app.resumeRun(run.id)).status, status);
+    assert.equal(db.getRun(run.id)!.status, status);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), before);
+  }
+});

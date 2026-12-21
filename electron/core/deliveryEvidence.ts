@@ -91,9 +91,35 @@ function scriptReferences(command: string, directory: string, files: Set<string>
         for (const suffix of ['.js', '.json', '.node']) add(file + suffix);
       }
     };
+    const python = /^(?:python(?:3(?:\.\d+)?)?|py)$/.test(exe);
+    const module = (name: string) => {
+      // Both package initializers and the final module run under python -m.
+      // unittest also accepts a dotted module followed by a class or method.
+      const parts = name.split('.');
+      for (let i = 1; i <= parts.length; i++) {
+        const folder = parts.slice(0, i).join('/');
+        add(folder + '/__init__.py');
+        add(folder + '.py');
+        if (i === parts.length) add(folder + '/__main__.py');
+      }
+    };
     let multiple = false;
+    let possibleValue = false;
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
+      if (python && (arg === '-m' || /^-m[^-]/.test(arg))) {
+        const name = arg.slice(2) || args[++i];
+        if (!name) break;
+        module(name);
+        if (name === 'unittest') {
+          for (const item of args.slice(i + 1)) {
+            if (item.startsWith('-') || item === 'discover') continue;
+            if (/^[\w.]+$/.test(item) && !item.endsWith('.py')) module(item);
+            else add(item);
+          }
+        }
+        break;
+      }
       if (['-e', '-c', '-p', '--check', '--eval', '--print', '-Command'].includes(arg)) break;
       if (arg === '--test') multiple = true;
       const preload = /^(?:-r|--require|--import|--loader|--experimental-loader)(?:=(.*))?$/.exec(arg);
@@ -102,13 +128,22 @@ function scriptReferences(command: string, directory: string, files: Set<string>
         if (file) operand(file);
         continue;
       }
-      if (/^(?:-X|-W|--test-name-pattern|--test-reporter|-ExecutionPolicy)$/i.test(arg)) {
-        i++;
+      if (/^(?:-X|-W|--test-name-pattern|--test-reporter|--conditions|-C|--title|--env-file|--env-file-if-exists|-ExecutionPolicy)$/.test(arg)) {
+        if (args[i + 1]) {
+          const value = args[++i];
+          if (arg.startsWith('--env-file')) add(value);
+        }
         continue;
       }
-      if (arg.startsWith('-')) continue;
+      if (arg.startsWith('-')) {
+        // An unknown switch may consume a separate value. In that case the
+        // next word and the word following it are both possible entry points.
+        possibleValue = arg !== '--' && !arg.includes('=');
+        continue;
+      }
       operand(arg);
-      if (!multiple) break;
+      if (!multiple && !possibleValue) break;
+      possibleValue = false;
     }
   }
 }
@@ -156,32 +191,44 @@ async function acceptanceScripts(command: string, cwd: string, sha: string) {
   return files;
 }
 
-// A wrapper may select a script dynamically. Keep the first in-tree frame
-// of each assertion failure, never the temporary worktree or callers.
+// Keep only in-tree assertion locations. Node puts the innermost frame
+// first after the error, Python puts it last before the error.
 function failedAssertions(output: string, cwd: string) {
   const files = new Set<string>();
+  const relativeFile = (file: string) => {
+    if (file.startsWith('file:')) {
+      try { file = fileURLToPath(file); }
+      catch { return; }
+    }
+    if (!path.isAbsolute(file)) return;
+    const relative = path.relative(cwd, file);
+    if (!path.isAbsolute(relative) && relative.split(path.sep)[0] !== '..') return relative.split(path.sep).join('/');
+  };
   let pending = false;
+  let python: string | undefined;
   for (const line of output.split(/\r?\n/)) {
+    if (line.startsWith('Traceback ')) python = undefined;
+    const location = /^\s*File "(.+)", line \d+/.exec(line);
+    if (location) python = relativeFile(location[1]);
+    if (/^AssertionError\b/.test(line) && python) {
+      files.add(python);
+      python = undefined;
+      continue;
+    }
     if (/\bAssertionError\b/.test(line)) pending = true;
     if (!pending) continue;
     const frame = /(?:^|\s)at (?:.*? \()?((?:file:\/\/\/|[a-z]:[\\/]|\/).+):\d+:\d+\)?\s*$/i.exec(line);
-    if (!frame) continue;
-    let file = frame[1];
-    if (file.startsWith('file:')) {
-      try { file = fileURLToPath(file); }
-      catch { continue; }
+    const file = frame && relativeFile(frame[1]);
+    if (file) {
+      files.add(file);
+      pending = false;
     }
-    const relative = path.relative(cwd, file);
-    if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') continue;
-    files.add(relative.split(path.sep).join('/'));
-    pending = false;
   }
   return [...files];
 }
 
 // Inspect original sources, including deleted files and scripts loaded by
-// wrappers. Only explicit framework imports count here, not arbitrary text
-// containing "test" or an application helper named "assert".
+// wrappers. Look for framework imports and native Python assertions.
 async function originalCheckModules(cwd: string, sha: string, paths: string[]) {
   const checks = new Set<string>();
   const imports = [
@@ -189,17 +236,22 @@ async function originalCheckModules(cwd: string, sha: string, paths: string[]) {
     String.raw`^[[:space:]]*(from|import)[[:space:]]+(pytest|unittest)([.[:space:]]|$)`,
   ].join('|');
   // Bound the argument list on Windows. Git returns <tree>:<path> separated by NULs.
-  for (let i = 0; i < paths.length;) {
-    const batch: string[] = [];
-    let size = 0;
-    do {
-      const file = paths[i++];
-      batch.push(file);
-      size += file.length + 3;
-    } while (i < paths.length && size + paths[i].length < 16000);
-    const matches = await runGit(['grep', '-IlzE', '-e', imports, sha, '--', ...batch], cwd,
-      { GIT_LITERAL_PATHSPECS: '1' });
-    for (const match of matches.split('\0')) if (match.startsWith(sha + ':')) checks.add(match.slice(sha.length + 1));
+  const python = paths.filter(file => /\.py$/i.test(file));
+  const sources = paths.filter(file => !/\.py$/i.test(file));
+  for (const group of [python, sources]) {
+    const pattern = group === python ? imports + '|^[[:space:]]*assert[[:space:](]' : imports;
+    for (let i = 0; i < group.length;) {
+      const batch: string[] = [];
+      let size = 0;
+      do {
+        const file = group[i++];
+        batch.push(file);
+        size += file.length + 3;
+      } while (i < group.length && size + group[i].length < 16000);
+      const matches = await runGit(['grep', '-IlzE', '-e', pattern, sha, '--', ...batch], cwd,
+        { GIT_LITERAL_PATHSPECS: '1' });
+      for (const match of matches.split('\0')) if (match.startsWith(sha + ':')) checks.add(match.slice(sha.length + 1));
+    }
   }
   return checks;
 }

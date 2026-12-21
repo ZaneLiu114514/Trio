@@ -3480,3 +3480,56 @@ test('剔除草稿后本地合并也只收录交付文件', async context => {
   assert.equal(await runGit(['diff', '--name-only', run.baselineSha, 'HEAD'], repoPath), '');
   assert.equal(await history('HEAD'), '');
 });
+
+test('模块入口和独立选项取值不能掩盖验收脚本的变化', async context => {
+  const { app, root, gitMgr, db } = setup(context);
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  for (const mode of ['module','options','package','stack','normal']) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const edge = graph.edges.find(e => e.target === 'delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+    const command = mode === 'options' ? 'node --conditions development tools/check.cjs'
+      : mode === 'package' ? py + ' -B -m tools'
+      : mode === 'stack' ? py + ' run.py' : py + ' -m tools.check';
+    graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '检查',
+      { commands: [command], usePlanVerificationCommands: false }));
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+    const repoPath = path.join(root, mode);
+    const file = mode === 'options' ? 'tools/check.cjs' : mode === 'package' ? 'tools/__main__.py' : 'tools/check.py';
+    const put = (cwd: string, expected: number) => {
+      const script = mode === 'options' ? "if (+require('node:fs').readFileSync('total.txt','utf8') !== " + expected + ") process.exitCode = 1;"
+        : "from pathlib import Path\nvalue = int(Path('total.txt').read_text())\n" +
+          (mode === 'stack' ? "assert value == " + expected : "raise SystemExit(value != " + expected + ")");
+      fs.writeFileSync(path.join(cwd, file), script + '\n');
+    };
+    fs.mkdirSync(path.join(repoPath, 'tools'), { recursive: true });
+    fs.writeFileSync(path.join(repoPath, '.gitignore'), '__pycache__/\n');
+    fs.writeFileSync(path.join(repoPath, 'tools/__init__.py'), '');
+    fs.writeFileSync(path.join(repoPath, 'run.py'), 'from tools import check\n');
+    fs.writeFileSync(path.join(repoPath, 'total.txt'), '1');
+    put(repoPath, 2);
+    await runGit(['init', '-b', 'main'], repoPath);
+    const base = await gitMgr.commitAll(repoPath, 'test(git): 建立验收样本');
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+      if (mode === 'normal') fs.writeFileSync(path.join(opts.cwd, 'total.txt'), '2');
+      else put(opts.cwd, 1);
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修复总数', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: { criteria: '', command, compareBaseline: true },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    agent.mock.restore();
+    const run = db.getRun(id)!;
+    assert.equal(run.acceptanceBaseline?.status, 'failed', run.acceptanceBaseline?.output);
+    assert.equal(run.rounds[0].verificationStatus, 'passed');
+    if (mode === 'stack') assert.deepEqual(run.acceptanceBaseline?.assertionFiles, ['tools/check.py']);
+    const fix = mode === 'normal';
+    assert.equal(run.status, fix ? 'completed_merged' : 'waiting_human_arbitration');
+    assert.deepEqual(run.deliveryEvidence?.changedChecks, fix ? [] : [file]);
+    assert.equal(run.deliveryEvidence?.commandStatus, fix ? 'passed' : 'blocked');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), fix ? run.mergedCommitSha : base);
+  }
+});

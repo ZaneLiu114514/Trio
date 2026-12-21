@@ -142,17 +142,11 @@ function invokeDsh(ctx: DriverInvokeContext, dshBin: string, args: string[], eff
     let stdoutBuf = '';
     let stderrBuf = '';
 
-    const onAbort = () => {
-      stopCliProcess(child);
-      reject(new Error('Task cancelled or paused by user.'));
-    };
-    if (ctx.signal) {
-      if (ctx.signal.aborted) {
-        onAbort();
-        return;
-      }
-      ctx.signal.addEventListener('abort', onAbort, { once: true });
-    }
+    // The Windows launcher can keep the sandbox open after its worker exits.
+    let stopping: Promise<void> | undefined;
+    const onAbort = () => { stopping ??= stopCliProcess(child); };
+    if (ctx.signal?.aborted) onAbort();
+    else ctx.signal?.addEventListener('abort', onAbort, { once: true });
 
     child.stdout.setEncoding('utf8').on('data', (text: string) => {
       if (ctx.signal?.aborted) return;
@@ -166,7 +160,7 @@ function invokeDsh(ctx: DriverInvokeContext, dshBin: string, args: string[], eff
     });
 
     child.stdin.once('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(error);
+      if (error.code !== 'EPIPE' && !stopping) reject(error);
     });
     child.stdin.end(input, 'utf8');
 
@@ -179,9 +173,12 @@ function invokeDsh(ctx: DriverInvokeContext, dshBin: string, args: string[], eff
       reject(new Error(`启动 DeepSeek dsh CLI 失败 (${dshBin}): ${err.message}`));
     });
 
-    child.on('close', (code) => {
+    child.on('close', async (code) => {
       ctx.signal?.removeEventListener('abort', onAbort);
-      if (ctx.signal?.aborted) return reject(ctx.signal.reason);
+      if (stopping) {
+        await stopping;
+        return reject(new Error('Task cancelled or paused by user.'));
+      }
       const finalText = stdoutBuf.trim();
 
       if (code !== 0 || !finalText) {

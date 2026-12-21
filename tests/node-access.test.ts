@@ -849,3 +849,34 @@ test('stdio MCP 区分同编号的反向请求、通知与原始响应', async t
   assert.deepEqual(status.tools.map(tool => tool.toolName), ['lookup']);
   assert.deepEqual(await mcpManager.callTool([server], status.tools[0].qualifiedName, {}), {result:'ok', isError:false});
 });
+
+test('全部已启用 MCP 服务的配置随节点固定，局部重跑不复用变更前的结果', async t => {
+  const { db, dir, calls, models, state, servers, opts } = await loopback(t);
+  const graph = graphWith([]);
+  delete graph.nodes[1].config.mcpBindings;
+  const visible = [servers[0], { ...servers[1], enabled:false }, { ...servers[2], nodeOnly:true }];
+  db.saveConfig({mcpServers:visible});
+  const gitMgr = new GitWorktreeManager(path.join(dir,'worktrees'));
+  const control = new ControlPlaneOrchestrator({db,gitMgr,agyBridgeScriptPath:''});
+  state.request = ['mcp__catalog__lookup'];
+  const { id } = await control.createAndStartRun({instruction:'global tools',repoPath:path.join(dir,'repo'),topology:'scheme_a',
+    workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,autoMergeOnPass:false,enableAutoSopRouting:false,enableAutoFailover:false}});
+  await control['pipelineStops'].get(id);
+  const done = db.getRun(id)!;
+  assert.equal(done.status,'ready_to_merge',done.errorMessage || done.statusMessage);
+  assert.equal(calls.filter(([,method]) => method === 'tools/call').length,1);
+  assert.ok(calls.every(([url]) => url === '/mcp/catalog'));
+  const changed = visible.map(s => ({ ...s, url:s.url + '/new' }));
+  db.saveConfig({mcpServers:changed});
+  await assert.rejects(control.rerunWorkflowNode(id,'worker'), /MCP.*变更/);
+  assert.ok(done.nodeMcpDigests?.advisor);
+  await assert.rejects(invokeRoleAgent({...opts,mcpBindings:undefined,nodeMcpDigest:done.nodeMcpDigests.advisor}), /变更/);
+  assert.equal(models.length,3);
+  db.saveConfig({mcpServers:[visible[0],...changed.slice(1)]});
+  assert.deepEqual(checkNodeAccess(db,activeModelNodes(graph),dir,done.nodeMcpDigests), done.nodeMcpDigests);
+  state.beforeReply = () => { db.saveConfig({mcpServers:[]}); };
+  state.request = ['mcp__catalog__lookup'];
+  await assert.rejects(invokeRoleAgent({...opts, mcpBindings:undefined}), /变更/);
+  assert.equal(calls.filter(([,method]) => method === 'tools/call').length,1);
+});

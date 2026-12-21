@@ -66,7 +66,8 @@ export function nodeSkillPrompt(db: HubDatabase, repoPath: string, refs?: NodeSk
     + '不要自动执行文档中的脚本或访问外部资源。\n' + JSON.stringify(skills);
 }
 
-export function selectedMcpServers(servers: McpServerConfig[], rules: NodeMcpBinding[]): McpServerConfig[] {
+export function selectedMcpServers(servers: McpServerConfig[], rules?: NodeMcpBinding[]): McpServerConfig[] {
+  if (!rules) return servers.filter(server => server.enabled && !server.nodeOnly);
   if (!rules.length) throw new NodeAccessError('请至少选择一个 MCP 服务，或关闭节点 MCP。');
   return rules.map(rule => {
     const matching = servers.filter(s => s.id === rule.serverId);
@@ -82,13 +83,13 @@ export const mcpDigest = (servers: McpServerConfig[]) => hash(JSON.stringify(ser
 export function checkNodeAccess(db: HubDatabase, nodes: WorkflowNode[], repoPath: string,
   previous?: Record<string, string>): Record<string, string> | undefined {
   const digests: Record<string, string> = {};
-  const servers = nodes.some(node => node.config.mcpBindings) ? db.getConfig().mcpServers : [];
+  const servers = nodes.some(({config}) => config.mcpBindings || config.allowMcpTools) ? db.getConfig().mcpServers : [];
   for (const node of nodes) {
     const { skillRefs, mcpBindings } = node.config;
     try {
       const channel = node.kind === 'delivery_output' ? node.config.finalAuditorChannel : node.config.channel;
       nodeSkillPrompt(db, repoPath, skillRefs, channel !== 'dry_run_sim');
-      if (mcpBindings && node.config.allowMcpTools !== false) {
+      if (node.config.allowMcpTools ?? !!mcpBindings) {
         const digest = mcpDigest(selectedMcpServers(servers, mcpBindings));
         if (previous && previous[node.id] !== digest) throw new Error('MCP 服务配置已变更，请启动新任务。');
         digests[node.id] = digest;

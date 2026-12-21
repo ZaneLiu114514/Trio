@@ -121,17 +121,16 @@ async function dispatchSingleBinding(
   }
   const cfg = opts.db.getConfig();
   const rules = opts.allowMcpTools === false ? undefined : opts.mcpBindings;
-  const servers = opts.allowMcpTools === false ? [] : rules ? selectedMcpServers(cfg.mcpServers, rules) :
-    cfg.mcpServers.filter(server => !server.nodeOnly);
-  const pinned = rules && (opts.nodeMcpDigest ?? mcpDigest(servers));
+  const servers = opts.allowMcpTools === false ? [] : selectedMcpServers(cfg.mcpServers, rules);
+  const pinned = rules || opts.allowMcpTools === true ? opts.nodeMcpDigest ?? mcpDigest(servers) : undefined;
   const resolveSkills = () => opts.nodeSkills
     ? nodeSkillPrompt(opts.db, opts.nodeSkills.repoPath, opts.nodeSkills.refs) : '';
   const confirmNodeAccess = () => {
-    if (rules && mcpDigest(selectedMcpServers(opts.db.getConfig().mcpServers, rules)) !== pinned)
+    if (pinned && mcpDigest(selectedMcpServers(opts.db.getConfig().mcpServers, rules)) !== pinned)
       throw new NodeAccessError('MCP 服务已变更，请重新启动任务。');
     resolveSkills();
   };
-  if (rules && mcpDigest(servers) !== pinned) throw new NodeAccessError('MCP 服务已变更，请重新启动任务。');
+  if (pinned && mcpDigest(servers) !== pinned) throw new NodeAccessError('MCP 服务已变更，请重新启动任务。');
 
   const resolvedCliModel =
     binding.customModelOverride?.trim() ||
@@ -158,7 +157,7 @@ async function dispatchSingleBinding(
     notificationSettings: cfg.notificationSettings,
     mcpServers: servers,
     mcpBindings: rules,
-    confirmNodeAccess: rules || opts.nodeSkills ? confirmNodeAccess : undefined,
+    confirmNodeAccess: pinned || opts.nodeSkills ? confirmNodeAccess : undefined,
     beforeRequest: () => opts.onBeforeInvoke?.(opts.slotId),
     onPartialUsage,
     customBaseUrl: route?.kind === 'api' ? route.base : undefined,

@@ -1446,3 +1446,21 @@ test('长任务读取最新一页日志并保持先后顺序', context => {
   assert.equal(latest.at(-1)?.title, 'event-1001');
   assert.deepEqual(db.listEvents('log', 2).map(evt => evt.title), ['event-1000', 'event-1001']);
 });
+
+test('修改通道上游模型后拒绝复用旧节点，运行快照不含通道密钥', async context => {
+  const { app, db, root, wait } = setup(context);
+  const route = (modelId: string) => ({ kind: 'api' as const, baseUrl: 'http://127.0.0.1:1/v1',
+    apiKey: 'TEST_MODEL_ROUTE_ONLY', protocol: 'openai_compatible' as const, modelId });
+  db.saveConfig({ modelRoutes: { neon: [route('sample-A')] } });
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(n => n.id === 'coder')!.config.modelSpecId = 'neon';
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'cache'), instruction: '提交文案更新',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const ready = await wait(id, 'ready_to_merge');
+  assert.ok(ready.workflowRuntime?.cache?.targets.coder);
+  assert.ok(!JSON.stringify(ready.workflowRuntime).includes('TEST_MODEL_ROUTE_ONLY'));
+  db.saveConfig({ modelRoutes: { neon: [route('sample-B')] } });
+  await assert.rejects(app.rerunWorkflowNode(id, 'coder'), /缓存已失效/);
+  assert.equal(db.getRun(id)?.status, 'ready_to_merge');
+});

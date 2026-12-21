@@ -1,7 +1,7 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride } from './workflowCatalog.ts';
-import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
+import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowModelKey } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
@@ -937,7 +937,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           throw new Error('原 SOP 已变更或撤销，请启动新任务。');
       }
       checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests);
-      prepareNodeReplay(run, nodeId, head);
+      prepareNodeReplay(run, nodeId, head, workflowModelKey(run, this.db.getConfig()));
       this.broadcastRun(run);
       this.emitTelemetry(run, undefined, 'phase', run.statusMessage,
         '沿用交付提交 ' + head.slice(0, 8) + '，从「' + run.workflowGraph!.nodes.find(node => node.id === nodeId)!.title + '」增量执行。');
@@ -1849,6 +1849,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       if (run.executionMode === 'workflow_graph') {
         checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests);
         await executeWorkflowGraphRun(run, {
+          modelConfigKey: () => workflowModelKey(run, this.db.getConfig()),
           git: this.gitMgr, signal,
           onDelivery: snapshot => {
             if (snapshot.practice || snapshot.workflowRuntime?.replay) return;

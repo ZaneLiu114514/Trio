@@ -37,6 +37,8 @@ interface Output {
 }
 
 export interface WorkflowRuntime {
+  /** Task-specific digest only. Never persist route credentials in the workflow snapshot. */
+  modelConfigKey?: string;
   cache?: { sha: string; key: string; outputs: Record<string, string>; targets: Record<string, string[]> };
   replay?: { nodeId: string; baseSha: string; reused: string[]; invalidated: string[]; sequence: number };
   outputs: Record<string, Output>;
@@ -60,6 +62,7 @@ type ModelTurn = Pick<RoleTurnOptions, 'systemPrompt' | 'userPrompt'>;
 type DriverTurn = Omit<RoleTurnOptions, 'db' | 'agyBridgeScriptPath' | 'onBeforeInvoke' | 'onUsage' | 'onFailover'>;
 
 interface EngineServices {
+  modelConfigKey?: () => string;
   onDelivery: (run: TaskRun) => void;
   confirmSop: (run: TaskRun) => void;
   git: GitWorktreeManager;
@@ -221,10 +224,21 @@ function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
+export function workflowModelKey(run: TaskRun, config: import('./db.ts').AppPersistedConfig) {
+  const ids = new Set(Object.values(run.roleBindings).flatMap(binding =>
+    [binding.modelSpecId, binding.fallbackModelSpecId]));
+  for (const node of run.workflowGraph?.nodes ?? []) {
+    ids.add(node.config.modelSpecId);
+    ids.add(node.config.finalAuditorModelSpecId);
+  }
+  const routes = Object.entries(config.modelRoutes ?? {}).filter(([id]) => ids.has(id));
+  return digest([run.id, config.credentials, config.customModels.filter(model => ids.has(model.id)), routes]);
+}
+
+function nodeCache(run: TaskRun, sha: string, modelKey?: string): WorkflowRuntime['cache'] {
   const runtime = run.workflowRuntime;
   const graph = run.workflowGraph;
-  if (!runtime || !graph || hasPlanOverride(run) || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
+  if (!runtime || runtime.modelConfigKey !== modelKey || !graph || hasPlanOverride(run) || run.status !== 'ready_to_merge' || run.mergedCommitSha || run.maskedSecretsCount
     || runtime.waiting || runtime.finalForced?.length || run.finalAudit?.passed === false || run.deliveryEvidence?.decision === 'waived'
     || !run.rounds.length || runtime.roundIndex !== run.rounds.length - 1 || run.currentRoundIndex !== run.rounds.length
     || run.rounds.some(record => record.status !== 'passed' || record.verificationStatus === 'waived'
@@ -253,17 +267,17 @@ function nodeCache(run: TaskRun, sha: string): WorkflowRuntime['cache'] {
       && other.config.postVerifyCommands?.length && kind !== 'reviewer')) continue;
     targets[node.id] = [...affected].filter(id => used.has(id));
   }
-  const key = digest([1, run.id, run.repoPath, run.baselineSha, sha, run.instruction, run.userPlanFeedback,
+  const key = digest([2, modelKey, run.id, run.repoPath, run.baselineSha, sha, run.instruction, run.userPlanFeedback,
     run.followUps, run.attachments, run.pinnedFiles, run.acceptance, run.acceptanceBaseline, run.roleBindings,
     run.switches, run.sopExecution, run.matchedSopId, graph, run.plan, runtime.roundIndex,
     ...(run.nodeMcpDigests ? [run.nodeMcpDigests] : [])]);
   return { sha, key, outputs, targets };
 }
 
-export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string) {
+export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string, modelKey: string) {
   const runtime = run.workflowRuntime;
   const cache = runtime?.cache;
-  const current = nodeCache(run, sha);
+  const current = nodeCache(run, sha, modelKey);
   if (!runtime || !cache || !current || cache.key !== current.key || cache.sha !== sha ||
     run.deliveryEvidence?.sha !== sha || digest(cache.outputs) !== digest(current.outputs)) {
     throw new Error('节点缓存已失效，任务、模型、工作流或交付版本已变化。请启动新任务。');
@@ -397,6 +411,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   const slotFor = (node: WorkflowNode): RoleSlotId => usesSop(node) ? 'auto_chore' : defaultSlot(node);
   const runtime: WorkflowRuntime = run.workflowRuntime ??= { outputs: Object.create(null), attempts: Object.create(null),
     commanderSteps: Object.create(null), roundIndex: -1, failedScopes: Object.create(null) };
+  runtime.modelConfigKey ??= svc.modelConfigKey?.();
   const out = runtime.outputs;
   const roundDiffs = new Map<string, ReturnType<GitWorktreeManager['captureDiffAgainst']>>();
   run.nodeStates ??= Object.create(null);
@@ -1496,7 +1511,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     run.activeStageSlot = undefined;
     run.activeNodeIds = [];
     svc.onDelivery(run);
-    runtime.cache = nodeCache(run, deliverySha);
+    runtime.cache = nodeCache(run, deliverySha, svc.modelConfigKey?.());
     svc.publish(run);
     if (fileCount && !runtime.replay && canAutoMerge(run)
       && deliveries.every((node) => !node.bypassed && node.config.autoMergeOnPass)) {

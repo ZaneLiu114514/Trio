@@ -366,6 +366,12 @@ export class HubDatabase {
 
   private normalizeRun(raw: TaskRun): TaskRun {
     if (raw.finalAudit != null) raw.finalAudit = normalizeStoredFinalAudit(raw.finalAudit);
+    if (raw.workflowRuntime?.finalAudits != null) {
+      const entries = raw.workflowRuntime.finalAudits;
+      raw.workflowRuntime.finalAudits = Array.isArray(entries) ? entries.flatMap(entry =>
+        entry?.report && typeof entry.nodeId === 'string' && typeof entry.sha === 'string'
+          ? [{ nodeId: entry.nodeId, sha: entry.sha, report: normalizeStoredFinalAudit(entry.report) }] : []) : [];
+    }
     raw.roleBindings = normalizeRoleBindings(raw.roleBindings);
     for (const node of raw.workflowGraph?.nodes ?? []) node.config = normalizeModelBinding(node.config);
     raw.stageConfig = normalizeStageConfig(raw.stageConfig, raw.switches);

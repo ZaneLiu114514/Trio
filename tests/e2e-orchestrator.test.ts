@@ -1767,7 +1767,7 @@ rl.on('line', (line) => {
     assert.ok(bundle.prMarkdown.includes('## 2. Carbon Architecture Summary'));
     assert.ok(bundle.prMarkdown.includes('## 3. Per-Round Cross-Review Table'));
     assert.ok(bundle.prMarkdown.includes('Claude Engineering & Security'));
-    assert.ok(bundle.prMarkdown.includes('## 4. Astra Final Holistic Audit'));
+    assert.ok(bundle.prMarkdown.includes('## 4. Final Holistic Audit'));
     assert.ok(fs.existsSync(bundle.reportFilePath), 'pr-audit-report.md must exist on disk');
     assert.ok(fs.existsSync(bundle.patchFilePath), 'changes.patch must exist on disk');
     assert.ok(fs.readFileSync(bundle.patchFilePath, 'utf-8').length > 0, 'Unified patch must be non-empty');

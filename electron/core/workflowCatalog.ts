@@ -54,9 +54,16 @@ export function finalAuditWaived(run: TaskRun): boolean {
     && run.workflowRuntime?.finalForced?.includes(node.id));
 }
 
-export function finalAuditLabel(run: TaskRun): string {
-  if (finalAuditWaived(run)) return '终审未通过，人工放行';
-  return run.finalAudit?.passed ? '终局签发通过' : '终审未通过';
+export function finalAuditRows(run: TaskRun) {
+  if (!run.finalAudit) return [];
+  const runtime = run.workflowRuntime;
+  const reports = runtime?.finalAudits?.filter(entry => entry.sha === run.finalDiffSha);
+  const rows = reports?.length ? reports.map(({ nodeId, report }) => ({
+    nodeId, report, waived: Boolean(runtime?.finalForced?.includes(nodeId)),
+    title: run.workflowGraph?.nodes.find(n => n.id === nodeId)?.title ?? nodeId,
+  })) : [{ nodeId: '', report: run.finalAudit, waived: finalAuditWaived(run), title: '' }];
+  return rows.map(row => ({ ...row, label: row.waived ? '终审未通过，人工放行'
+    : row.report.passed ? '终局签发通过' : '终审未通过' }));
 }
 
 /** A later review supersedes only an earlier attempt at the same gate. */

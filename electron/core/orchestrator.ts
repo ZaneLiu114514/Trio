@@ -1,6 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
-import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditWaived, supportsWorkflowSop } from './workflowCatalog.ts';
+import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
@@ -3444,21 +3444,17 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         ? crossReviewRows
         : ['| - | - | 0 | N/A | N/A | N/A | 0 | N/A |']),
       '',
-      '## 4. Astra Final Holistic Audit',
-      run.finalAudit
-        ? [
-            `- **Auditor**: ${run.finalAudit.auditorModel}`,
-            `- **Verdict**: ${finalAuditWaived(run) ? 'FAILED (human override)' : run.finalAudit.passed ? 'PASSED' : 'FAILED'}`,
-            `- **Executive Summary**: ${run.finalAudit.executiveSummary}`,
-            `- **Algorithmic Complexity Verdict**: ${run.finalAudit.algorithmicComplexityVerdict}`,
-            `- **Security & Concurrency Verdict**: ${run.finalAudit.securityAndConcurrencyVerdict}`,
-            `- **Residual Risks**: ${
-              run.finalAudit.residualRisks.length > 0
-                ? run.finalAudit.residualRisks.join('; ')
-                : 'None'
-            }`,
-          ].join('\n')
-        : '_Final audit has not completed yet._',
+      '## 4. Final Holistic Audit',
+      ...(run.finalAudit ? finalAuditRows(run).flatMap(({ title, nodeId, report, waived }) => [
+        ...(nodeId ? [`### ${title} (${nodeId})`] : []),
+        `- **Auditor**: ${report.auditorModel}`,
+        `- **Verdict**: ${waived ? 'FAILED (human override)' : report.passed ? 'PASSED' : 'FAILED'}`,
+        `- **Executive Summary**: ${report.executiveSummary}`,
+        `- **Algorithmic Complexity Verdict**: ${report.algorithmicComplexityVerdict}`,
+        `- **Security & Concurrency Verdict**: ${report.securityAndConcurrencyVerdict}`,
+        `- **Residual Risks**: ${report.residualRisks.join('; ') || 'None'}`,
+        '',
+      ]) : ['_Final audit has not completed yet._']),
       '',
     ];
 

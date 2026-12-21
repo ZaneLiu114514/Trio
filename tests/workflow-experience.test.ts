@@ -1084,3 +1084,42 @@ test('终端校验留空仅重试，填写指导或普通消息均将要求交�
     assert.equal(calls, 2);
   }
 });
+
+test('人工豁免只作用于该次终审，仍要执行后置命令并分别显示双终审意见', async context => {
+  const { app, root, db, wait } = setup(context);
+  context.mock.method(app as any, 'invokeRunAgent', async (_: string, opts: { purposeTag: string; cwd: string; binding: { modelSpecId: string } }) => {
+    if (opts.purposeTag === 'final_audit_astra') {
+      const passed = opts.binding.modelSpecId === 'neon';
+      return { finalText: JSON.stringify({ passed, executiveSummary: passed ? 'SECOND_APPROVED' : 'FIRST_REJECTED',
+        residualRisks: passed ? [] : ['FIRST_RISK'] }) };
+    }
+    fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'new');
+    return { finalText: 'done' };
+  });
+  for (const dual of [true, false]) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { enableFinalAudit: true,
+      finalAuditorModelSpecId: 'astra', postVerifyCommands: [dual ? 'git rev-parse HEAD' : 'node -e "process.exit(8)"'] });
+    if (dual) {
+      graph.nodes.push(makeWorkflowNode('delivery_output', 'second', 0, 0, 'Second',
+        { enableFinalAudit: true, finalAuditorModelSpecId: 'neon' }));
+      graph.edges.push({ id: 'second-out', source: 'coder', sourcePort: 'workspace', target: 'second', targetPort: 'workspace' });
+    }
+    const { id } = await app.createAndStartRun({ repoPath: path.join(root, String(dual)), instruction: 'modify feature',
+      topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    await wait(id, 'waiting_human_arbitration');
+    await app.resolveHumanArbitration(id, 'force_pass_round');
+    const result = await wait(id, dual ? 'ready_to_merge' : 'failed');
+    assert.equal(db.listEvents(id).filter(e => e.kind === 'command').length, 1);
+    if (!dual) {
+      assert.match(result.statusMessage, /后置校验失败/);
+      continue;
+    }
+    const doc = (await app.exportPrBundle(id)).prMarkdown;
+    assert.match(doc, /Astra[\s\S]*FAILED \(human override\)[\s\S]*FIRST_REJECTED[\s\S]*FIRST_RISK[\s\S]*Neon[\s\S]*PASSED[\s\S]*SECOND_APPROVED/);
+    for (const { html } of await renderDeliveryViews(result)) {
+      assert.match(html, /Astra[\s\S]*终审未通过，人工放行[\s\S]*FIRST_RISK[\s\S]*Neon[\s\S]*终局签发通过/);
+    }
+  }
+});

@@ -1,5 +1,5 @@
 import { useDelivery } from './useDelivery';
-import { finalAuditLabel, finalAuditWaived } from '../../electron/core/workflowCatalog.ts';
+import { finalAuditRows } from '../../electron/core/workflowCatalog.ts';
 import { PlanConsensusDetails } from './PlanConsensusDetails';
 import { RunBudgetControl } from './RunBudgetControl';
 import type { WorkflowGraph, WorkflowNodeRunState } from '../../electron/core/workflowGraph.ts';
@@ -513,37 +513,38 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               </div>
             )}
 
-            {run?.finalAudit && (
-              <div className="rounded-xl bg-[#151519] border border-white/[0.08] p-3.5 space-y-2">
+            {run && finalAuditRows(run).map(({ nodeId, title, report, waived, label }) => (
+              <div key={nodeId} className="rounded-xl bg-[#151519] border border-white/[0.08] p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-semibold text-zinc-100">
-                    Stage 4 · {run.finalAudit.auditorModel} 终局审计
+                    {title || 'Stage 4'} · {report.auditorModel} 终局审计
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      finalAuditWaived(run) ? 'bg-amber-500/15 text-amber-300' : run.finalAudit.passed
+                      waived ? 'bg-amber-500/15 text-amber-300' : report.passed
                         ? 'bg-emerald-500/15 text-emerald-300'
                         : 'bg-rose-500/15 text-rose-300'
                     }`}
                   >
-                    {finalAuditLabel(run)}
+                    {label}
                   </span>
                 </div>
                 <p className="text-[12px] text-zinc-300 leading-relaxed">
-                  {run.finalAudit.executiveSummary}
+                  {report.executiveSummary}
+                  {report.residualRisks.length > 0 && <span className="block text-amber-200">剩余风险 · {report.residualRisks.join('、')}</span>}
                 </p>
                 <div className="text-[11px] text-zinc-400 space-y-1 pt-1 border-t border-white/[0.06]">
                   <div>
                     <span className="text-zinc-500">算法复杂度：</span>
-                    {run.finalAudit.algorithmicComplexityVerdict}
+                    {report.algorithmicComplexityVerdict}
                   </div>
                   <div>
                     <span className="text-zinc-500">并发与安全：</span>
-                    {run.finalAudit.securityAndConcurrencyVerdict}
+                    {report.securityAndConcurrencyVerdict}
                   </div>
                 </div>
               </div>
-            )}
+            ))}
 
             {!activeReview ? (
               <div className="py-12 text-center text-[12px] text-zinc-500">

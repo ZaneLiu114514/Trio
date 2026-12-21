@@ -49,6 +49,7 @@ export interface WorkflowRuntime {
   guidance?: string;
   finalForced?: string[];
   deliveryReviewSha?: string;
+  finalAudits?: Array<{ nodeId: string; sha: string; report: NonNullable<TaskRun['finalAudit']> }>;
   /** Integrated writer output awaiting this round's verification. Never a delivery or a passed checkpoint. */
   intermediateSha?: string;
   /** Repeat checks attached to retained writers without invoking the writers again. */
@@ -182,6 +183,7 @@ function resetRound(runtime: WorkflowRuntime, ids: Iterable<string>, roundIndex:
   runtime.decision = undefined;
   runtime.guidance = undefined;
   runtime.deliveryReviewSha = undefined;
+  runtime.finalAudits = undefined;
   runtime.intermediateSha = undefined;
   runtime.pendingPostChecks = undefined;
   runtime.finalForced = [];
@@ -301,6 +303,7 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string) {
   run.checkpoints = run.checkpoints.filter(checkpoint => checkpoint.stageKey !== `round_${record.roundIndex}_done`);
   run.activeNodeIds = [];
   runtime.deliveryReviewSha = undefined;
+  runtime.finalAudits = undefined;
   runtime.intermediateSha = sha;
   run.finalDiffSha = undefined;
   run.finalAudit = undefined;
@@ -344,6 +347,7 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   runtime.intermediateSha = sha;
   runtime.cache = undefined;
   runtime.deliveryReviewSha = undefined;
+  runtime.finalAudits = undefined;
   runtime.waiting = undefined;
   runtime.guidance = undefined;
   runtime.decision = undefined;
@@ -1165,6 +1169,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     run.deliveryEvidence = undefined;
     runtime.cache = undefined;
     runtime.deliveryReviewSha = undefined;
+    runtime.finalAudits = undefined;
     for (const node of deliveries) {
       delete out[node.id];
       runtime.finalForced = runtime.finalForced?.filter(id => id !== node.id);
@@ -1235,10 +1240,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       }
       if (waiting.kind === 'code' || waiting.kind === 'plan') await postVerify(node, out[node.id], run.worktreePath);
       if (waiting.kind === 'verify') (runtime.finalForced ??= []).push('verify');
-      if (waiting.kind === 'final') {
-        (runtime.finalForced ??= []).push(node.id);
-        out[node.id] = { done: true };
-      }
+      // Waive only the human-reviewed verdict. The node still owes its post-verification commands.
+      if (waiting.kind === 'final') (runtime.finalForced ??= []).push(node.id);
       finish(node, waiting.kind === 'plan' ? 'passed' : 'waived',
         waiting.kind === 'final' ? '终审未通过，人工放行' : '人工确认放行');
     } else {
@@ -1349,7 +1352,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       run.statusMessage = `${node.title}正在准备交付…`;
       start(node);
       try {
-        if (node.config.enableFinalAudit) {
+        if (node.config.enableFinalAudit && !runtime.finalForced?.includes(node.id)) {
           const text = await turn(node, 'final_audit_astra', buildFinalAstraAuditPrompts({
             instruction: run.instruction, plan: run.plan!, followUps: run.followUps,
             fullDiffPatch: diffPatch, projectMemoryBlock: memory(),
@@ -1359,6 +1362,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
             passed: raw.passed === true, executiveSummary: raw.executiveSummary || text.slice(0, 1300),
             algorithmicComplexityVerdict: raw.algorithmicComplexityVerdict || '',
             securityAndConcurrencyVerdict: raw.securityAndConcurrencyVerdict || '', residualRisks: raw.residualRisks || [] };
+          runtime.finalAudits = (runtime.finalAudits ?? []).filter(entry => entry.nodeId !== node.id);
+          runtime.finalAudits.push({ nodeId: node.id, sha: reviewSha, report: run.finalAudit });
           if (!run.finalAudit.passed) {
             wait(node, 'final', '终局签发未通过，等待重新审核或人工裁决。');
             return;
@@ -1367,7 +1372,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         const delivered: Output = { done: true };
         await postVerify(node, delivered, run.worktreePath);
         out[node.id] = delivered;
-        finish(node, 'passed', run.finalAudit?.executiveSummary ?? `已汇总 ${changedFiles.length} 个变更文件`);
+        finish(node, 'passed', runtime.finalAudits?.find(entry => entry.nodeId === node.id)?.report.executiveSummary ?? `已汇总 ${changedFiles.length} 个变更文件`);
       } catch (error) {
         finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
         throw error;

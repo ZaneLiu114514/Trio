@@ -1,6 +1,6 @@
 import { useDelivery } from './useDelivery';
 import { PlanConsensusDetails } from './PlanConsensusDetails';
-import { canLearnWorkflowSop, finalAuditLabel, finalAuditWaived } from '../../electron/core/workflowCatalog.ts';
+import { canLearnWorkflowSop, finalAuditRows, finalAuditWaived } from '../../electron/core/workflowCatalog.ts';
 import { TokenTelemetryBar } from './TokenTelemetryBar';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -584,37 +584,26 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
         {/* Inline Gate Card 3: Ready to Merge / Final Sign-Off */}
         {run.status === 'ready_to_merge' && run.finalAudit && (
           <div className={`rounded-2xl bg-[#16161a] border p-4 space-y-3 ${signedOff ? 'border-emerald-500/30' : 'border-amber-500/35'}`}>
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2 text-[12.5px] font-semibold text-zinc-100">
-                {signedOff ? <ShieldCheck className="w-4 h-4 text-emerald-400" /> : <AlertTriangle className="w-4 h-4 text-amber-400" />}
-                {run.finalAudit.auditorModel} {finalAuditLabel(run)}
+            {finalAuditRows(run).map(({ nodeId, title, report, label, waived }) => (
+              <div key={nodeId} className="space-y-2">
+                <div className="flex items-center gap-2 text-[12.5px] font-semibold text-zinc-100">
+                  {report.passed && !waived ? <ShieldCheck className="w-4 h-4 text-emerald-400" /> : <AlertTriangle className="w-4 h-4 text-amber-400" />}
+                  {title && title + ' · '}{report.auditorModel} {label}
+                </div>
+                <p className="text-[12.5px] text-zinc-300 leading-relaxed">{report.executiveSummary}</p>
+                {report.residualRisks.length > 0 && <p className="text-[12px] text-amber-200">剩余风险 · {report.residualRisks.join('、')}</p>}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11.5px] text-zinc-400">
+                  <div>算法复杂度 · {report.algorithmicComplexityVerdict}</div>
+                  <div>并发与安全 · {report.securityAndConcurrencyVerdict}</div>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => onOpenInspector('diff')}
-                className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-100 transition-colors"
-              >
-                查看全量 Diff
-                <ArrowRight className="w-3 h-3" />
-              </button>
-            </div>
-
-            <p className="text-[12.5px] text-zinc-300 leading-relaxed">
-              {run.finalAudit.executiveSummary}
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11.5px] text-zinc-400">
-              <div className="px-3 py-2 rounded-xl bg-[#0f0f12] border border-white/[0.06]">
-                <span className="text-zinc-500">算法复杂度：</span>
-                {run.finalAudit.algorithmicComplexityVerdict}
-              </div>
-              <div className="px-3 py-2 rounded-xl bg-[#0f0f12] border border-white/[0.06]">
-                <span className="text-zinc-500">并发与安全：</span>
-                {run.finalAudit.securityAndConcurrencyVerdict}
-              </div>
-            </div>
+            ))}
 
             <div className="pt-0.5 flex items-center gap-2 flex-wrap">
+              <button type="button" onClick={() => onOpenInspector('diff')}
+                className="inline-flex items-center gap-1 text-[11.5px] text-zinc-400 hover:text-zinc-100">
+                查看全量 Diff <ArrowRight className="w-3 h-3" />
+              </button>
               <button
                 type="button"
                 onClick={onMergeRun}

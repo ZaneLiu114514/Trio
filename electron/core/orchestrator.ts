@@ -997,6 +997,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (stageKey === 'baseline') {
       // A non-baseline replay keeps and reruns later plan rounds with their original inputs.
       run.followUps = [];
+      run.userPlanFeedback = undefined;
       run.plan = undefined;
       run.planAuditHistory = [];
       run.planConsensusPassed = undefined;
@@ -1336,7 +1337,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       return this.approvePlanAndContinue(runId, { replan: true, feedback: item.prompt });
     }
     if (run.status === 'waiting_human_arbitration') {
-      this.mergeMessageContext(run, [item]);
+      const round = run.rounds[run.currentRoundIndex] ?? run.rounds.at(-1);
+      if (run.executionMode === 'workflow_graph' && round) this.recordFollowUp(run, item, round.roundIndex);
+      else this.mergeMessageContext(run, [item]);
       this.broadcastRun(run);
       return this.resolveHumanArbitration(runId, 'retry_more_loops', item.prompt);
     }

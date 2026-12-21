@@ -1959,3 +1959,41 @@ test('审计明确拒绝须阻断，审计放行时按门禁设置处理重大�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
   }
 });
+
+test('裁决期间的对话消息随整改进入终审，从基线重跑清除追加上下文', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  Object.assign(graph.nodes.find(node => node.id === 'delivery')!.config,
+    { enableFinalAudit: true, finalAuditorModelSpecId: 'astra' });
+  const seen: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string; purposeTag: string; userPrompt: string }) => {
+    if (opts.purposeTag === 'final_audit_astra') {
+      seen.push(opts.userPrompt);
+      return { finalText: JSON.stringify({ passed: true, executiveSummary: 'ok', residualRisks: [] }) };
+    }
+    fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), opts.userPrompt.includes('APPLY_BLUE') ? 'blue' : 'red');
+    return { finalText: 'done' };
+  });
+  const repoPath = path.join(root, 'follow');
+  fs.mkdirSync(repoPath);
+  fs.writeFileSync(path.join(repoPath, 'brief.txt'), 'instructions');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: 'change color', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false },
+    acceptance: { criteria: '', compareBaseline: false,
+      command: "node -e \"if(require('fs').readFileSync('feature.txt','utf8')!=='blue')process.exit(1)\"" } });
+  const pending = await wait(id, 'waiting_human_arbitration');
+  assert.equal(pending.workflowRuntime?.waiting?.kind, 'acceptance');
+  await app.sendRunMessage(id, { mode: 'queue', prompt: 'APPLY_BLUE', pinnedFiles: ['brief.txt'] });
+  const fixed = await wait(id, 'ready_to_merge');
+  assert.match(seen.at(-1)!, /APPLY_BLUE/);
+  assert.equal(fixed.followUps?.[0].prompt, 'APPLY_BLUE');
+  assert.deepEqual(fixed.followUps?.[0].pinnedFiles, ['brief.txt']);
+  assert.equal(canLearnWorkflowSop(fixed), false);
+  await app.rerunFromCheckpoint(id, 'baseline');
+  const reset = await wait(id, 'waiting_human_arbitration');
+  assert.equal(reset.followUps?.length ?? 0, 0);
+  assert.equal(reset.pinnedFiles?.length ?? 0, 0);
+  assert.doesNotMatch(reset.userPlanFeedback ?? '', /APPLY_BLUE/);
+  assert.doesNotMatch(seen.at(-1)!, /APPLY_BLUE/);
+});

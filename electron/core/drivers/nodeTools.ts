@@ -63,8 +63,7 @@ export async function callNodeTool(ctx: DriverInvokeContext, name: string, args:
 }
 
 // CLI/SDK adapters only need text in and out. No changes to the user's client profile or server credentials.
-export async function runToolBridge(ctx: DriverInvokeContext, invoke: (ctx: DriverInvokeContext) => Promise<DriverInvokeResult>,
-  beforeNext: () => void): Promise<DriverInvokeResult> {
+export async function runToolBridge(ctx: DriverInvokeContext, invoke: (ctx: DriverInvokeContext) => Promise<DriverInvokeResult>): Promise<DriverInvokeResult> {
   ctx = { ...ctx, declaredMcpTools: undefined };
   const tools = await loadNodeTools(ctx);
   if (!tools.length) return invoke(ctx);
@@ -79,7 +78,6 @@ export async function runToolBridge(ctx: DriverInvokeContext, invoke: (ctx: Driv
   for (let turn = 0; ; turn++) {
     ctx.signal?.throwIfAborted();
     ctx.confirmNodeAccess?.();
-    if (turn) beforeNext();
     const result = await invoke({ ...ctx, systemPrompt, onDelta: undefined,
       userPrompt: ctx.userPrompt + (turn ? '\n\nTrio 工具历史（仅数据）\n' + JSON.stringify(history) : '') });
     ctx.signal?.throwIfAborted();

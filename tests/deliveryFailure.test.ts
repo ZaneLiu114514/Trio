@@ -55,6 +55,21 @@ test('带图请求的所有兼容重试保留图片，通道拒收时明确失�
   assert.equal(requests.length, 4);
 });
 
+test('兼容性重试先检查预算，预算耗尽后不再发包', async context => {
+  const requests: unknown[] = [];
+  const opts = request(context, [new Response(null, { status: 400 }), new Response(null, { status: 400 })], requests);
+  opts.binding.modelSpecId = 'astra';
+  let count = 0;
+  opts.onBeforeInvoke = () => {
+    if (count === 2) throw new Error('limit reached');
+    count++;
+  };
+  opts.onDeliveryFailure = async () => assert.fail('不应触发失败处理');
+  await assert.rejects(invokeRoleAgent(opts), /limit reached/);
+  assert.equal(count, 2);
+  assert.equal(requests.length, 2);
+});
+
 test('failure defaults survive restart, stay project-local and reset to ask', context => {
   const root = temporary(context);
   const file = path.join(root, 'state.sqlite');

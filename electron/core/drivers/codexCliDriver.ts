@@ -40,6 +40,7 @@ export interface DriverInvokeContext {
   declaredMcpTools?: Set<string>;
   skillTools?: import('./nodeTools.ts').SkillTool[];
   confirmNodeAccess?: () => void;
+  beforeRequest?: () => void;
   customBaseUrl?: string;
   customApiKey?: string;
   extraEnv?: Record<string, string>;
@@ -52,6 +53,7 @@ export interface DriverInvokeContext {
 export interface DriverInvokeResult {
   finalText: string;
   attempts?: string[];
+  requestCount?: number;
   toolTurns?: number;
   truncated?: boolean;
   sessionId?: string;

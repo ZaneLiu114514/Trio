@@ -58,7 +58,7 @@ interface EngineServices {
   signal: AbortSignal;
   publish: (run: TaskRun) => void;
   read: () => TaskRun;
-  invoke: (turn: DriverTurn) => Promise<{ finalText: string; attempts?: string[]; toolTurns?: number; usage?: { totalTokens: number } }>;
+  invoke: (turn: DriverTurn) => Promise<{ finalText: string; attempts?: string[]; requestCount?: number; toolTurns?: number; usage?: { totalTokens: number } }>;
   modelName: (id: string) => string;
   memory: (run: TaskRun, extraPinned?: string[]) => string;
   log: (slot: RoleSlotId | undefined, kind: TelemetryEvent['kind'], title: string, text: string, model?: string) => void;
@@ -455,7 +455,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       ...opts,
     });
     const previous = run.nodeStates![node.id];
-    state(node, { calls: (previous?.calls ?? 0) + (result.attempts?.length || 1) + (result.toolTurns || 0),
+    state(node, { calls: (previous?.calls ?? 0) + (result.requestCount ?? (result.attempts?.length || 1) + (result.toolTurns || 0)),
       routeAttempts: result.attempts,
       totalTokens: (previous?.totalTokens ?? 0) + (result.usage?.totalTokens ?? 0) });
     return svc.scrub(result.finalText);

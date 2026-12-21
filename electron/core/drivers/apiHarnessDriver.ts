@@ -13,8 +13,10 @@ import {
 const MAX_TOOL_TURNS = 24;
 
 async function requestModel(ctx: DriverInvokeContext, endpoint: string, options: RequestInit) {
+  ctx.signal?.throwIfAborted();
   ctx.confirmNodeAccess?.();
   if (!ctx.connectivityTest) {
+    ctx.beforeRequest?.();
     const timeout = AbortSignal.timeout(180_000);
     return fetch(endpoint, { ...options, redirect: 'error',
       signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout });
@@ -402,7 +404,7 @@ async function runAnthropicNativeLoop(
     }
 
     const calls = content.filter((block) => block.type === 'tool_use');
-    if (truncated || !calls.length) return { finalText, truncated, usage: usage.finish() };
+    if (truncated || !calls.length) return { finalText, truncated, toolTurns: turn, usage: usage.finish() };
     messages.push({ role: 'assistant', content });
     const results = [];
     const checked = calls.map(call => {
@@ -555,7 +557,7 @@ async function runOpenAiCompatibleLoop(
     messages.push(msg as Record<string, unknown>);
 
     if (truncated || !msg.tool_calls || msg.tool_calls.length === 0) {
-      return { finalText: (msg.content || '').trim(), truncated, usage: usage.finish() };
+      return { finalText: (msg.content || '').trim(), truncated, toolTurns: step, usage: usage.finish() };
     }
 
     if (local && ctx.localTools === false) throw new Error('本地模型返回了已禁用的工具调用。');
@@ -701,7 +703,7 @@ async function runGeminiNativeLoop(
     }
     contents.push({ role: 'model', parts });
     const fnCalls = parts.flatMap((part) => part.functionCall ? [part.functionCall] : []);
-    if (truncated || !fnCalls.length) return { finalText: finalText.trim(), truncated, usage: usage.finish() };
+    if (truncated || !fnCalls.length) return { finalText: finalText.trim(), truncated, toolTurns: step, usage: usage.finish() };
 
     const responseParts: Array<Record<string, unknown>> = [];
     const checked = fnCalls.map(fc => ({ name: fc.name, args: toolArguments(fc.name, fc.args) }));

@@ -6,7 +6,7 @@ export function RunBudgetControl({ value, used, onChange }: {
   const options = limits.includes(value) ? limits : [...limits, value].sort((a, b) => a - b);
   return (
     <label className="flex items-center justify-between gap-3 text-[12px]">
-      <span>Paperclip 单任务调用熔断上限
+      <span title="每次模型 API 请求、CLI 或 SDK 调用都计一次，包括重试和工具结果回传。客户端内部请求和实际费用以服务商为准。">单任务模型调用上限
         {used !== undefined && <span className="ml-2 text-[11px] text-zinc-400">已用 {used} 次</span>}
       </span>
       <select value={value} onChange={(event) => onChange(Number(event.target.value))}

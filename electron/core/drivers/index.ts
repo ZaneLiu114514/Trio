@@ -148,6 +148,7 @@ async function dispatchSingleBinding(
     mcpServers: servers,
     mcpBindings: rules,
     confirmNodeAccess: rules || opts.nodeSkills ? confirmNodeAccess : undefined,
+    beforeRequest: () => opts.onBeforeInvoke?.(opts.slotId),
     customBaseUrl: route?.kind === 'api' ? route.base : undefined,
     customApiKey: route?.kind === 'api' ? route.key : undefined,
     extraEnv: opts.extraEnv,
@@ -170,14 +171,17 @@ async function dispatchSingleBinding(
     }
     return runApiHarnessDriver({ ...baseCtx, localTools: spec.localTools }, spec.preferredApiProtocol, spec.vendor);
   }
-  const invoke = (ctx: DriverInvokeContext) => dispatchCli(spec, ctx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
+  const invoke = (ctx: DriverInvokeContext) => {
+    ctx.signal?.throwIfAborted();
+    ctx.beforeRequest?.();
+    return dispatchCli(spec, ctx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
+  };
   if (spec.preferredCliDriver === 'codex_cli' && !permitsTerminal(baseCtx)) {
     baseCtx.skillTools = [...(baseCtx.skillTools ?? []), ...fileBridgeTools(baseCtx)];
   }
   if (rules || opts.allowMcpTools === true || baseCtx.skillTools?.length) {
     // Non-graph requests may still rely on the API's legacy defaults, never implicitly opt CLI into global MCP.
-    return runToolBridge({ ...baseCtx, mcpServers: rules || opts.allowMcpTools ? servers : [] }, invoke,
-      () => opts.onBeforeInvoke?.(opts.slotId));
+    return runToolBridge({ ...baseCtx, mcpServers: rules || opts.allowMcpTools ? servers : [] }, invoke);
   }
   return invoke(baseCtx);
 }
@@ -216,6 +220,18 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
   let priority = 0;
   let candidates: ResolvedRoute[] | undefined;
   const attempts: string[] = [];
+  let requestCount = 0;
+  let budgetBlocked = false;
+  const beforeRequest = () => {
+    try {
+      opts.onBeforeInvoke?.(opts.slotId);
+    } catch (error) {
+      // Budget errors are control flow, never a reason to retry on a different route.
+      budgetBlocked = true;
+      throw error;
+    }
+    requestCount++;
+  };
   while (true) {
     opts.signal?.throwIfAborted();
     const spec = opts.db.resolveModelSpec(binding.modelSpecId);
@@ -229,9 +245,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
         throw new NodeAccessError(name + ' 的节点选择了 MCP 或 Skill 脚本，请启用本机模型工具。');
     }
     const route = candidates[priority];
-    if (!simulation && opts.nodeSkills?.refs.some(ref => ref.scripts?.length))
-      nodeSkillPrompt(opts.db, opts.nodeSkills.repoPath, opts.nodeSkills.refs);
-    if (simulation || route) opts.onBeforeInvoke?.(opts.slotId);
+    if (simulation) beforeRequest();
     if (route) attempts.push(route.label);
     const startedAtMs = Date.now();
     const primary = binding === original;
@@ -247,16 +261,16 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       } catch { unknownWrites = true; }
     }
     try {
-      const result = await dispatchSingleBinding({ ...opts, onToolCall(tool, detail) {
+      const result = await dispatchSingleBinding({ ...opts, onBeforeInvoke: beforeRequest, onToolCall(tool, detail) {
         if (!isReadOnlyFileTool(tool) && !/^(list_files|search_files|glob|grep)$/i.test(tool)) usedTool = true;
         opts.onToolCall?.(tool, detail);
       } }, binding, prompt, primary, route);
       opts.signal?.throwIfAborted();
       if (result.usage) opts.onUsage?.(result.usage, name, opts.purposeTag, startedAtMs);
       verifyDelivery(opts, result);
-      return attempts.length ? { ...result, attempts } : result;
+      return { ...result, requestCount, ...(attempts.length ? { attempts } : {}) };
     } catch (error) {
-      if (opts.signal?.aborted || error instanceof SopDiagnosisRequested || error instanceof NodeAccessError ||
+      if (budgetBlocked || opts.signal?.aborted || error instanceof SopDiagnosisRequested || error instanceof NodeAccessError ||
           /Scope Guard|路径越界|sandbox escape|超出.*预算|用户已取消/i.test(String(error))) throw error;
       const { reason, kind } = classifyFailure(error);
       const irreversible = opts.purposeTag === 'sop_execute_destructive' || usedTool || (unknownWrites && kind !== 'configuration');

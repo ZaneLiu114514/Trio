@@ -243,6 +243,30 @@ async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatib
 }
 
 for (const protocol of ['openai_compatible','anthropic_native','gemini_native'] as const) {
+  test(protocol + ' 逐请求检查预算，工具回传触顶时不重试、不切换', async t => {
+    const { opts, models, state, db, api } = await loopback(t, protocol);
+    db.saveConfig({ modelRoutes: { neon: [api, { ...api, baseUrl: api.baseUrl + '/second' }] } });
+    let count = 7;
+    let limit = 8;
+    const invoke = () => invokeRoleAgent({ ...opts, onBeforeInvoke: () => {
+      if (count >= limit) throw new Error('limit reached');
+      count++;
+    }, onDeliveryFailure: async () => assert.fail('不应要求用户处理预算错误'),
+      onFailover: () => assert.fail('不应切换') });
+    state.request = ['mcp__catalog__lookup'];
+    await assert.rejects(invoke(), /limit reached/);
+    assert.equal(count, 8);
+    assert.equal(models.length, 1);
+    limit = 10;
+    state.request = ['mcp__catalog__lookup'];
+    const result = await invoke();
+    assert.equal(count, 10);
+    assert.equal(models.length, 3);
+    assert.equal(result.requestCount, 2);
+    assert.equal(result.attempts?.length, 1);
+    assert.equal(result.toolTurns, 1);
+  });
+
   test(protocol + ' filters discovery, declarations and actual MCP calls independently', async t => {
     const { calls, models, opts, state } = await loopback(t, protocol);
     state.request = ['mcp__catalog__lookup', 'mcp__catalog__report', 'mcp__extra__lookup'];

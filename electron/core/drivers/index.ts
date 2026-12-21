@@ -54,6 +54,8 @@ export interface RoleTurnOptions {
   extraEnv?: Record<string, string>;
   enableAutoFailover?: boolean;
   onUsage?: RoleUsageObserver;
+  /** Incremental accounting for the invoking node, even if no response is returned. */
+  onAccounting?: (calls: number, tokens: number) => void;
   onDeliveryFailure?: FailureHandler;
   onBeforeInvoke?: (slotId: RoleSlotId) => void;
   onFailover?: (fromDesc: string, toDesc: string, errMsg: string) => void;
@@ -233,6 +235,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       throw error;
     }
     requestCount++;
+    opts.onAccounting?.(1, 0);
   };
   while (true) {
     opts.signal?.throwIfAborted();
@@ -250,7 +253,10 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (simulation) beforeRequest();
     if (route) attempts.push(route.label);
     const startedAtMs = Date.now();
-    const reportUsage = (usage: DriverUsageMetrics) => opts.onUsage?.(usage, name, opts.purposeTag, startedAtMs);
+    const reportUsage = (usage: DriverUsageMetrics) => {
+      opts.onUsage?.(usage, name, opts.purposeTag, startedAtMs);
+      opts.onAccounting?.(0, usage.totalTokens);
+    };
     const primary = binding === original;
     const prompt = primary || !simulation ? opts.userPrompt : opts.userPrompt.replace(/\[SIM_PRIMARY_429\]/g, '').trim();
     let usedTool = false;

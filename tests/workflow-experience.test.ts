@@ -244,6 +244,47 @@ test('终审拒绝后人工放行保留拒绝记录，节点、时间线、审�
   }
 });
 
+for (const stopAtBudget of [false, true]) {
+  test('按节点归集失败通道用量，覆盖' + (stopAtBudget ? '预算暂停' : '成功切换'), async context => {
+    const { app, root, db, wait } = setup(context);
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    graph.nodes.find(node => node.id === 'coder')!.config.channel = 'model';
+    const route = (port: number) => ({ kind: 'api' as const, protocol: 'openai_compatible' as const,
+      baseUrl: 'http://127.0.0.1:' + port + '/v1', apiKey: 'fixture' });
+    db.saveConfig({ modelRoutes: { neon: [route(1), route(2)] } });
+    let posted = 0;
+    context.mock.method(globalThis, 'fetch', async (url: string) => {
+      posted++;
+      const first = new URL(url).port === '1';
+      const usage = first ? { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 }
+        : { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 };
+      return Response.json({ choices: [{ finish_reason: first ? 'length' : 'stop',
+        message: { content: first ? 'partial' : 'done' } }], usage });
+    });
+    if (stopAtBudget) {
+      const consume = app['consumeCallBudget'].bind(app);
+      context.mock.method(app as any, 'consumeCallBudget', (id: string, slot: Parameters<typeof consume>[1]) => {
+        if (!posted) {
+          const fresh = db.getRun(id)!;
+          fresh.agentCallCount = 7;
+          db.upsertRun(fresh);
+        }
+        consume(id, slot);
+      });
+    }
+    const task = await app.createAndStartRun({ repoPath: path.join(root, 'usage'), instruction: '总结',
+      topology: 'scheme_a', roleBindings: createDefaultRoleBindings('model'), workflowGraph: graph,
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false,
+        enableAutoSopRouting: false, enableAutoFailover: true, maxAgentCallsPerRun: 8 } });
+    const run = await wait(task.id, stopAtBudget ? 'paused' : 'completed_merged');
+    assert.equal(posted, stopAtBudget ? 1 : 2);
+    assert.equal(run.agentCallCount, stopAtBudget ? 8 : 2);
+    assert.equal(run.usageMetrics?.totalTokens, stopAtBudget ? 30 : 80);
+    assert.equal(run.nodeStates?.coder.calls, posted);
+    assert.equal(run.nodeStates?.coder.totalTokens, run.usageMetrics?.totalTokens);
+  });
+}
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';

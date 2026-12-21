@@ -1785,3 +1785,69 @@ test('没有规划节点的工作流在基线验收期间插话会改变首轮�
     assert.equal(done.followUps?.[0].prompt, 'WRITE_BLUE');
   }
 });
+
+test('方案等待时更改沙箱不能混进首轮基线或随任务自动合并', async context => {
+  const { app, root, wait, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const delivery = graph.nodes.find(n => n.id === 'delivery')!;
+  delivery.config.autoMergeOnPass = true;
+  graph.nodes.push(makeWorkflowNode('planner', 'planner', 0, 0, 'planner', { userPromptTemplate: 'Design {{task}}' }),
+    makeWorkflowNode('reviewer', 'design', 0, 0, 'design', { auditFocus: 'algorithm' }),
+    makeWorkflowNode('plan_consensus_gate', 'pg', 0, 0, 'pg', { maxLoops: 1, requireHumanApproval: true }),
+    makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', { commands: ['git rev-parse HEAD'], usePlanVerificationCommands: false }));
+  graph.edges[0].target = 'planner';
+  graph.edges.find(e => e.target === 'delivery')!.target = 'verify';
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'edge' + graph.edges.length, source, target, sourcePort, targetPort });
+  link('planner', 'design', 'plan');
+  link('planner', 'pg', 'plan');
+  link('design', 'pg', 'verdict', 'verdicts');
+  link('pg', 'coder', 'plan');
+  link('verify', 'delivery', 'workspace');
+  for (const mode of ['dirty', 'committed']) {
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '更新文案', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: true, autoMergeOnPass: true },
+      acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+    const plan = await wait(id, 'waiting_plan_approval');
+    fs.writeFileSync(path.join(plan.worktreePath, 'draft.txt'), 'draft');
+    if (mode === 'committed') {
+      await runGit(['add', 'draft.txt'], plan.worktreePath);
+      await runGit(['commit', '-m', 'local'], plan.worktreePath);
+    }
+    const before = await runGit(['rev-parse', 'HEAD'], plan.worktreePath);
+    await app.approvePlanAndContinue(id);
+    await app['pipelineStops'].get(id);
+    assert.equal(db.getRun(id)?.status, 'failed');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), plan.baselineSha);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], plan.worktreePath), before);
+    assert.equal(fs.readFileSync(path.join(plan.worktreePath, 'draft.txt'), 'utf8'), 'draft');
+    assert.equal(fs.existsSync(path.join(repoPath, 'draft.txt')), false);
+  }
+});
+
+test('终端校验只收录自身生成的报告，保留并发写入的用户草稿', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const marker = path.join(root, 'started.txt').replaceAll('\\', '/');
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'check', {
+    commands: [`node -e "const fs=require('fs');fs.writeFileSync('${marker}','');setTimeout(()=>fs.writeFileSync('report.txt','ok'),800)"`],
+    usePlanVerificationCommands: false }));
+  const link = graph.edges.find(edge => edge.target === 'delivery')!;
+  link.target = 'verify';
+  graph.edges.push({ ...link, id: 'last', source: 'verify', target: 'delivery' });
+  const repoPath = path.join(root, 'repo');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '更新文案', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  for (let i = 0; i < 800 && !fs.existsSync(marker); i++) await delay(50);
+  assert.ok(fs.existsSync(marker));
+  const tree = db.getRun(id)!.worktreePath;
+  fs.writeFileSync(path.join(tree, 'draft.txt'), 'draft');
+  await app['pipelineStops'].get(id);
+  assert.equal(db.getRun(id)?.status, 'failed');
+  assert.equal(await runGit(['status', '--porcelain'], tree), '?? draft.txt');
+  assert.equal(fs.readFileSync(path.join(tree, 'draft.txt'), 'utf8'), 'draft');
+  assert.equal(fs.existsSync(path.join(tree, 'report.txt')), false);
+});

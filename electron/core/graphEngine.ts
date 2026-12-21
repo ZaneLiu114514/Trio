@@ -907,6 +907,34 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     return { sha: (await runGit(['rev-parse', 'HEAD'], run.worktreePath)).trim(), verifications: verifications(node) };
   }
 
+  // Only incorporate reports produced by the command itself. A user can edit
+  // the visible worktree at any time, including while a slow check is running.
+  async function isolatedCheck(commands: string[], delivery = false) {
+    const base = runtime.intermediateSha ?? activeRound()?.baseCommitSha ?? runtime.deliveryReviewSha ?? run.baselineSha;
+    await requireVersion(base);
+    if (!commands.length) return runShellVerification([], run.worktreePath, 90_000, svc.signal);
+    const child = await svc.git.createChildWorktree(run.repoPath, run.id, 'check-' + crypto.randomUUID().slice(0, 8), base);
+    try {
+      const result = await runShellVerification(commands, child.worktreePath, 90_000, svc.signal);
+      svc.signal.throwIfAborted();
+      const changes = await runGit(['status', '--porcelain', '--untracked-files=all', '-z'], child.worktreePath);
+      if (await runGit(['rev-parse', 'HEAD'], child.worktreePath) !== base ||
+          (!delivery && changes.split('\0').some(entry => entry && !entry.startsWith('?? ')))) {
+        throw new Error('终端校验改动了受跟踪文件或提交，结果无效。');
+      }
+      const next = changes ? await svc.git.commitAll(child.worktreePath, 'chore: record workflow verification outputs') : base;
+      if (next !== base) {
+        await svc.git.applyWorkflowOutput(run.repoPath, run.worktreePath, run.integrationBranch, base, next, svc.signal);
+        runtime.intermediateSha = next;
+      } else {
+        await requireVersion(base);
+      }
+      return result;
+    } finally {
+      await svc.git.removeChildWorktree(run.repoPath, child.worktreePath, child.branchName);
+    }
+  }
+
   const blockedPost = (node: WorkflowNode): Verification | undefined =>
     !node.bypassed && node.config.untrustedFromImport && node.config.postVerifyCommands?.some(cmd => cmd.trim())
       ? { nodeId: node.id + '-post', passed: false, skipped: true, text: '外部后置校验命令尚未确认信任，已跳过执行。', sources: [] }
@@ -917,6 +945,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (!commands?.length) return;
     const blocked = blockedPost(node);
     const result = blocked ? { passed: false, skipped: true, combinedOutput: blocked.text }
+      : cwd === run.worktreePath ? await isolatedCheck(commands, executionKind(node) === 'delivery_output')
       : await runShellVerification(commands, cwd, 90_000, svc.signal);
     const text = svc.scrub(result.combinedOutput).slice(0, 12000);
     const report: Verification = { nodeId: node.id + '-post', passed: result.passed, skipped: result.skipped, text,
@@ -1178,19 +1207,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         const fixed = (node.config.commands ?? []).filter(command => command.trim());
         const planned = node.config.usePlanVerificationCommands ? roundFor(node).verificationCommands.filter(command => command.trim()) : [];
         const commands = [...new Set([...fixed, ...planned])];
-        const expected = runtime.intermediateSha ?? activeRound().baseCommitSha;
-        await requireVersion(expected);
         const result = blocked ? { passed: false, skipped: true, combinedOutput: '外部导入的终端命令尚未确认信任，已跳过执行。' }
-          : await runShellVerification(commands, run.worktreePath, 90_000, svc.signal);
+          : await isolatedCheck(commands);
         svc.signal.throwIfAborted();
-        const changes = await runGit(['status', '--porcelain', '--untracked-files=all', '-z'], run.worktreePath);
-        // Preserve generated reports from a trusted workflow command. Never bless edits to tracked files.
-        if (changes && changes.split('\0').filter(Boolean).every(entry => entry.startsWith('?? ')) &&
-          await runGit(['rev-parse', 'HEAD'], run.worktreePath) === expected) {
-          runtime.intermediateSha = await svc.git.commitAll(run.worktreePath, 'chore: record workflow verification outputs');
-        } else if (changes) {
-          throw new Error('终端校验改动了受跟踪文件，结果无效。请恢复任务版本后继续。');
-        }
         const text = svc.scrub(result.combinedOutput).slice(0, 12_000);
         const sources: Verification['sources'] = [];
         if (!result.skipped && fixed.length) sources.push('workflow');
@@ -1424,7 +1443,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (head !== expected || changes)
       throw new Error('沙箱提交或工作区内容已经变化。请保留本地改动并恢复任务版本后继续，原验证结果不能用于新内容。');
   }
-  if (runtime.roundIndex === run.currentRoundIndex && activeRound()) {
+  if (!run.rounds.length) {
+    await requireVersion(runtime.intermediateSha ?? run.baselineSha);
+  } else if (runtime.roundIndex === run.currentRoundIndex && activeRound()) {
     await requireVersion(runtime.intermediateSha ?? activeRound().baseCommitSha);
   }
   await resumeDecision();
@@ -1443,9 +1464,11 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       svc.signal.throwIfAborted();
       const record = activeRound();
       if (runtime.roundIndex !== run.currentRoundIndex) {
+        const base = runtime.intermediateSha ?? record.baseCommitSha;
+        await requireVersion(base);
+        record.baseCommitSha = base;
         resetRound(runtime, roundIds, run.currentRoundIndex);
         for (const id of roundIds) state(nodes.get(id)!, { status: 'pending', summary: '' });
-        record.baseCommitSha = await svc.git.commitAll(run.worktreePath, `chore: workflow round ${record.roundIndex} baseline`);
       }
       run.status = 'executing_round';
       run.statusMessage = `${record.title} · 正在执行节点工作流…`;
@@ -1493,9 +1516,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         wait(target, 'verify', failed.length ? '终端校验失败，等待重试或人工豁免。' : '缺少有效验证记录，等待人工豁免或调整工作流。', retry);
         return;
       }
-      if (checks.length || record.crossReviews.length)
-        await requireVersion(runtime.intermediateSha ?? record.baseCommitSha);
-      const sha = await svc.git.commitAll(run.worktreePath, `feat: workflow round ${record.roundIndex}`);
+      const sha = runtime.intermediateSha ?? record.baseCommitSha;
+      await requireVersion(sha);
+      const nextRound = run.rounds[run.currentRoundIndex + 1];
+      if (nextRound) nextRound.baseCommitSha = sha;
       record.status = 'passed';
       record.latestCommitSha = sha;
       runtime.intermediateSha = undefined;
@@ -1556,7 +1580,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         throw error;
       }
     }
-    const deliverySha = await svc.git.commitAll(run.worktreePath, 'chore: record delivery verification');
+    const deliverySha = runtime.intermediateSha ?? reviewSha;
+    await requireVersion(deliverySha);
+    runtime.intermediateSha = undefined;
     if (deliverySha !== reviewSha) {
       const final = await svc.git.readDiff(run.worktreePath, run.baselineSha, deliverySha);
       run.finalDiffSha = deliverySha;

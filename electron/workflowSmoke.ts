@@ -97,9 +97,23 @@ function workflowSmokeScript(port: number): string {
     click('[data-channel="deepseek"]', checks);
     await wait(() => checks.querySelector('[data-channel="deepseek"][data-result="skipped"]') &&
       checks.querySelectorAll('[data-result="idle"]').length === 7, 'single offline test triggered other channels');
-    clickText('一键测试全部通道', checks);
-    await wait(() => checks.querySelectorAll('[data-result="running"]').length === 3 &&
-      checks.querySelectorAll('[data-result="queued"]').length === 5, 'batch did not limit concurrency');
+    // A hidden renderer may throttle timers past the first offline replies.
+    // Observe the first committed batch state and cancel in the same microtask checkpoint.
+    await new Promise((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        if (checks.querySelectorAll('[data-result="running"]').length !== 3 ||
+            checks.querySelectorAll('[data-result="queued"]').length !== 5) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve();
+      });
+      const timer = setTimeout(() => {
+        observer.disconnect();
+        reject(new Error('Workflow UI: batch did not limit concurrency'));
+      }, 5000);
+      observer.observe(checks, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-result'] });
+      clickText('一键测试全部通道', checks);
+    });
     clickText('停止测试', checks);
     await wait(() => checks.querySelectorAll('[data-result="cancelled"]').length === 8, 'batch did not cancel');
     click('[data-channel="deepseek"]', checks);

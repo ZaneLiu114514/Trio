@@ -1146,7 +1146,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
-  private async refreshDelivery(run: TaskRun, sha: string) {
+  private async refreshDelivery(run: TaskRun, sha: string, discardedDelivery = false) {
     const diff = await this.gitMgr.readDiff(run.worktreePath, run.baselineSha, sha);
     run.finalDiffSha = sha;
     run.finalChangedFiles = diff.changedFiles;
@@ -1158,6 +1158,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
     run.finalAudit = undefined;
     run.deliveryEvidence = undefined;
+    const emptyDelivery = !diff.changedFiles.length && (run.status === 'ready_to_merge' || discardedDelivery);
     const runtime = run.workflowRuntime;
     if (runtime) {
       runtime.cache = undefined;
@@ -1166,10 +1167,20 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         delete runtime.outputs[node.id];
         runtime.finalForced = runtime.finalForced?.filter(id => id !== node.id);
         const state = run.nodeStates?.[node.id];
-        if (state) Object.assign(state, { status: 'pending', summary: '交付内容已变化，旧签发失效。' });
+        if (state) Object.assign(state, emptyDelivery
+          ? { status: 'skipped', summary: '无文件变更，无需验收。' }
+          : { status: 'pending', summary: '交付内容已变化，旧签发失效。' });
       }
     }
-    if (!diff.changedFiles.length && run.status === 'ready_to_merge') {
+    if (emptyDelivery) {
+      if (runtime) {
+        runtime.waiting = undefined;
+        runtime.decision = undefined;
+        runtime.guidance = undefined;
+        runtime.deliveryReviewSha = undefined;
+        runtime.finalAudits = undefined;
+        runtime.pendingPostChecks = [];
+      }
       run.status = 'completed_merged';
       run.activeStageSlot = undefined;
       run.activeNodeIds = [];
@@ -1322,7 +1333,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         round.diffPreview = roundDiff.diffPatch;
         round.changedFiles = roundDiff.changedFiles;
       }
-      if (latest.status === 'ready_to_merge') await this.refreshDelivery(latest, sha);
+      // Discarding the last item from a delivery also ends an outstanding
+      // acceptance or final review. Intermediate round checks stay resumable.
+      const discardedDelivery = !diff.changedFiles.length && !!(run.finalDiffSha || run.deliveryEvidence?.sha);
+      if (latest.status === 'ready_to_merge' || discardedDelivery)
+        await this.refreshDelivery(latest, sha, discardedDelivery);
       else {
         invalidateWorkspaceChecks(latest, sha);
         this.broadcastRun(latest);

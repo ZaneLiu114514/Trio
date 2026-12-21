@@ -3874,3 +3874,41 @@ test('嵌套命令解释器中的验收脚本变更不能自动合入', async co
   assert.equal(run.deliveryEvidence?.commandStatus,'blocked');
   assert.equal(await runGit(['rev-parse','HEAD'],repoPath),base);
 });
+
+test('文字验收中剔除最后一项后结束空交付并撤销旧验收', async context => {
+  const { app, root, db } = setup(context);
+  context.mock.method(app as any,'invokeRunAgent',async (_id:string, opts:{cwd:string;purposeTag:string}) => {
+    if (opts.purposeTag === 'final_audit_astra')
+      return {finalText:JSON.stringify({passed:true,executiveSummary:'ok',residualRisks:[]})};
+    fs.writeFileSync(path.join(opts.cwd,'memo.txt'),'draft');
+    return {finalText:'done'};
+  });
+  for (const mode of ['direct','post','final']) {
+    const repoPath = path.join(root,mode);
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    if (mode === 'post') graph.nodes.find(n => n.id === 'coder')!.config.postVerifyCommands = ['git rev-parse HEAD'];
+    if (mode === 'final') Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config,
+      {enableFinalAudit:true,finalAuditorModelSpecId:'astra'});
+    const {id} = await app.createAndStartRun({repoPath, instruction:'写备忘录',topology:'scheme_a',
+      workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+      acceptance:{criteria:'确认备忘录',command:''},
+      switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:false}});
+    await app['pipelineStops'].get(id);
+    const pending = db.getRun(id)!;
+    assert.equal(pending.workflowRuntime?.waiting?.kind,'acceptance',mode);
+    await app.discardRunFile(id,'memo.txt',pending.finalDiffSha);
+    const run = db.getRun(id)!;
+    assert.deepEqual(run.finalChangedFiles,[]);
+    assert.equal(run.status,'completed_merged',mode);
+    assert.equal(run.workflowRuntime?.waiting,undefined);
+    assert.equal(run.workflowRuntime?.cache,undefined);
+    assert.equal(run.finalAudit,undefined);
+    assert.equal(run.deliveryEvidence,undefined);
+    assert.equal(canLearnWorkflowSop(run),false);
+    assert.throws(() => app.previewWorkflowSop(id),/仅可提炼/);
+    assert.equal(await runGit(['rev-parse','HEAD'],repoPath),pending.baselineSha);
+    const [{html}] = await renderDeliveryViews(run);
+    assert.match(html,/已完成，无文件变更/);
+    assert.doesNotMatch(html,/重新验收|确认验收|撤销合并/);
+  }
+});

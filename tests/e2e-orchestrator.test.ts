@@ -4088,9 +4088,11 @@ async function testGraphCommanderBypassAndFollowUps(): Promise<void> {
     assert.equal(followUp.callsBySlot?.planner, ready.callsBySlot?.planner);
     assert.equal(followUp.nodeStates?.astra.status, 'passed');
     assert.equal(followUp.rounds[0].verificationStatus, 'passed');
-    assert.equal(followUp.nodeStates?.verify.status, 'skipped');
-    assert.equal(followUp.rounds[1].verificationStatus, 'skipped');
-    assert.match(followUp.nodeStates?.verify.summary ?? '', /未配置额外验证命令/);
+    assert.equal(followUp.nodeStates?.verify.status, 'passed');
+    assert.equal(followUp.rounds[1].verificationStatus, 'passed');
+    assert.deepEqual(followUp.rounds[1].verificationSources, ['plan']);
+    assert.notEqual(followUp.nodeStates?.verify.startedAt, ready.nodeStates?.verify.startedAt);
+    assert.match(followUp.nodeStates?.verify.summary ?? '', /smoke verification ok/);
     assert.equal(followUp.nodeStates?.delivery.status, 'passed');
     assert.notEqual(followUp.nodeStates?.eng.startedAt, ready.nodeStates?.eng.startedAt);
     assert.equal(followUp.rounds[1].crossReviews.at(-1)?.workflowReports?.length, 3);
@@ -4103,6 +4105,8 @@ async function testGraphCommanderBypassAndFollowUps(): Promise<void> {
     assert.equal(afterMerge.executionMode, 'workflow_graph');
     assert.equal(afterMerge.baselineSha, merged.mergedCommitSha);
     assert.equal(afterMerge.rounds[2].crossReviews.at(-1)?.workflowGateId, 'code-gate');
+    assert.equal(afterMerge.rounds[2].verificationStatus, 'passed');
+    assert.match(afterMerge.rounds[2].crossReviews.at(-1)?.verificationOutput ?? '', /smoke verification ok/);
     assert.match(afterMerge.finalDiffPatch ?? '', /computeFollowUpAdjustmentFollowUp2/);
 
     const noCoder = minimalWorkflow();

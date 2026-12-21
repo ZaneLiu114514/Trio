@@ -1,4 +1,4 @@
-import { mcpManager, type McpToolInfo } from '../mcpManager.ts';
+import { limitToolResult, mcpManager, type McpToolInfo } from '../mcpManager.ts';
 import { NodeAccessError } from '../nodeAccess.ts';
 import type { DriverInvokeContext, DriverInvokeResult } from './codexCliDriver.ts';
 import { UsageTracker } from './usage.ts';
@@ -107,6 +107,10 @@ async function runToolTurns(ctx: DriverInvokeContext, invoke: (ctx: DriverInvoke
     if (turn >= 8) throw new NodeAccessError('CLI / SDK 已达到单次 8 轮工具调用上限。');
     ctx.onToolCall?.(call.name, '通过 Trio 调用');
     const reply = await callNodeTool(ctx, call.name, call.arguments);
-    history.push({ name: call.name, arguments: call.arguments, result: reply.result.slice(0, 16_000), isError: !!reply.isError });
+    // Skill stdout is already bounded to 64 KiB. Apply the same MCP limit
+    // as the API route and keep file previews bounded on text-only clients.
+    const text = call.name.startsWith('trio_skill_') ? reply.result
+      : limitToolResult(reply.result, call.name.startsWith('mcp__') ? 32_000 : 16_000);
+    history.push({ name: call.name, arguments: call.arguments, result: text, isError: !!reply.isError });
   }
 }

@@ -402,6 +402,15 @@ class HttpMcpSession {
   }
 }
 
+// Keep both the context and the final verdict, without splitting a surrogate pair.
+export function limitToolResult(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const marker = '\n…[Trio 已截断中间内容]…\n';
+  const size = Math.floor((limit - marker.length) / 2);
+  return text.slice(0, size).replace(/[\uD800-\uDBFF]$/, '') + marker
+    + text.slice(-size).replace(/^[\uDC00-\uDFFF]/, '');
+}
+
 export class McpClientManager {
   private sessions = new Map<string, { fingerprint: string; session: StdioMcpSession | HttpMcpSession }>();
 
@@ -542,7 +551,7 @@ export class McpClientManager {
         : structured ? '' : typeof raw === 'string' ? raw : JSON.stringify(raw);
       const text = structured && structured !== content ? [content, structured].filter(Boolean).join('\n') : content;
       return {
-        result: text.slice(0, 32_000) || '(empty MCP tool response)',
+        result: limitToolResult(text, 32_000) || '(empty MCP tool response)',
         isError: Boolean(obj.isError),
       };
     } catch (err: unknown) {

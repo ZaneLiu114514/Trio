@@ -568,7 +568,7 @@ for (const mode of ['cli', 'sdk'] as const) {
   test(mode + ' can invoke an approved script then a scoped MCP on the same route', async t => {
     const { db, dir, opts, calls, models } = await loopback(t);
     const pkg = importSkillPackage(db, [{ path:'SKILL.md',text:'# Tool sequence' },
-      { path:'scripts/check.cjs',text:'console.log("reply-"+process.argv[2])' }]);
+      { path:'scripts/check.cjs',text:'console.log("A".repeat(20500)+"reply-"+process.argv[2])' }]);
     const fixture = path.join(dir, 'local-driver.cjs');
     writeFileSync(fixture, [
       "const data=JSON.parse(require('node:fs').readFileSync(0,'utf8'));",
@@ -879,4 +879,31 @@ test('全部已启用 MCP 服务的配置随节点固定，局部重跑不复用
   state.request = ['mcp__catalog__lookup'];
   await assert.rejects(invokeRoleAgent({...opts, mcpBindings:undefined}), /变更/);
   assert.equal(calls.filter(([,method]) => method === 'tools/call').length,1);
+});
+
+test('Skill 在 64 KiB 内完整回传脚本结论，超限明确失败', async t => {
+  const { opts, db, dir, models, state } = await loopback(t);
+  const skill = importSkillPackage(db,[{path:'SKILL.md',text:'# Long result'},
+    {path:'scripts/reply.cjs',text:'process.stdout.write("A".repeat(Number(process.argv[2] ?? 65530))+"结论")'}]);
+  const refs = [{...ref(skill),scripts:skill.entries}];
+  const [tool] = nodeScriptTools(db,refs);
+  const long = await tool.run({});
+  assert.equal(Buffer.byteLength(long.result),65536);
+  assert.ok(long.result.endsWith('结论'));
+  assert.equal((await tool.run({args:['65531']})).isError,true);
+  state.request = [tool.name];
+  await invokeRoleAgent({...opts,allowMcpTools:false,mcpBindings:undefined,nodeSkills:{repoPath:dir,refs}});
+  const response = JSON.parse(models[1].messages.find((m:{role:string}) => m.role === 'tool').content);
+  assert.equal(response.result.length,long.result.length);
+  assert.ok(response.result.endsWith('结论'));
+});
+
+test('MCP 超长文本保留首尾和截断提示，支持多字节字符', async t => {
+  const { servers, state } = await loopback(t);
+  state.answer = {content:[{type:'text',text:'开始'+'🌐'.repeat(20000)+'结束'}]};
+  const {result, isError} = await mcpManager.callTool(servers, 'mcp__catalog__lookup', {});
+  assert.equal(isError,false);
+  assert.ok(result.length <= 32000);
+  assert.equal(Buffer.from(result).toString('utf8'),result);
+  assert.match(result,/^开始[\s\S]*已截断[\s\S]*结束$/);
 });

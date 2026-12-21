@@ -205,7 +205,7 @@ export function nodeScriptTools(db: HubDatabase, refs: NodeSkillRef[], signal?: 
         description: '运行已授权的 ' + skill.name + ' / ' + script + '。args 为命令行参数数组，stdin 为标准输入，返回标准输出。',
         parameters: { type: 'object', properties: { args: { type: 'array', items:{type:'string'} }, stdin:{type:'string'} } },
         async run({ args, stdin }) {
-          try { return { result: (await runSkill(db, ref, script, args, stdin, signal)).slice(0, 32_000) }; }
+          try { return { result: await runSkill(db, ref, script, args, stdin, signal) }; }
           catch (error) {
             signal?.throwIfAborted();
             if (error instanceof NodeAccessError) throw error;

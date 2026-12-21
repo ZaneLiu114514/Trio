@@ -418,6 +418,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       nodeMcpDigests,
       workflowGraph: workflowGraph ?? buildGraphFromLegacyConfig(effectiveStageConfig, params.topology, defaultRoleBindings, effectiveSwitches),
       matchedSopId: matchedSop?.id,
+      matchedSopVersion: matchedSop?.version,
       matchedSopName: matchedSop?.name,
       sopExecution,
       maskedSecretsCount: secretCount > 0 ? secretCount : undefined,
@@ -853,6 +854,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     // Handle DeepSeek SOP Pre-Shutdown Audit arbitration
     if (run.executionMode === 'deepseek_sop') {
+      if (run.status !== 'waiting_human_arbitration') return run;
+      this.requireAuthorizedSop(run);
       if (decision === 'force_pass_round') {
         run.status = 'executing_round';
         run.statusMessage = '人工已确认放行高危关机步骤，继续执行收尾与终审...';
@@ -1059,6 +1062,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (this.activeAborts.get(runId)?.signal.aborted) await this.pipelineStops.get(runId);
     const run = this.mustGetRun(runId);
     if (run.status !== 'paused' && run.status !== 'failed') return run;
+    if (run.executionMode === 'deepseek_sop') this.requireAuthorizedSop(run);
     if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) throw new Error('沙箱正在处理其他变更，请稍后重试。');
     run.errorMessage = undefined;
     run.status = run.plan ? 'executing_round' : 'queued';
@@ -2842,6 +2846,16 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     };
   }
 
+  private requireAuthorizedSop(run: TaskRun): SopPlaybook {
+    const current = run.matchedSopId && this.db.getSopPlaybook(run.matchedSopId);
+    if (!current || !current.authorizedForDeepseek || current.ignoredByUser ||
+        (run.matchedSopVersion !== undefined && current.version !== run.matchedSopVersion) ||
+        (current.projectKey && current.projectKey !== sopProjectKey(run.repoPath))) {
+      throw new Error('SOP 已删除、撤销授权或发生变更，请核对后启动新任务。');
+    }
+    return current;
+  }
+
   private async invokeRunAgent(runId: string, opts: RoleTurnOptions) {
     const active = opts.signal ?? this.activeAborts.get(runId)?.signal;
     const standalone = active ? undefined : new AbortController();
@@ -2884,9 +2898,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     failoverHook: (slotId: RoleSlotId, fromDesc: string, toDesc: string, errMsg: string) => void,
   ): Promise<boolean> {
     let run = this.mustGetRun(runId);
-    let sop =
-      (run.matchedSopId ? this.db.getSopPlaybook(run.matchedSopId) : null) ||
-      synthesizeSopFromRun(run, true);
+    let sop = this.requireAuthorizedSop(run);
 
     // Track SOP usage count
     sop = this.db.upsertSopPlaybook({

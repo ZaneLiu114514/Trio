@@ -2300,3 +2300,29 @@ test('交付后提炼 SOP 不改变执行输入，原任务可以局部重跑且
   assert.equal(db.hasActiveSopRun(sop.id, ['ready_to_merge']), false);
   assert.equal(db.getSopPlaybook(sop.id)?.authorizedForDeepseek, true);
 });
+
+test('已暂停的 SOP 被删除、撤权或更新后禁止继续，不合成替代授权', async context => {
+  const { app, db, root, wait } = setup(context);
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const agent = context.mock.method(app as any, 'invokeRunAgent', async () => {
+    throw new Error('已停用的 SOP 不得派发');
+  });
+  for (const mode of ['revoke', 'delete', 'update']) {
+    const sop = db.upsertSopPlaybook({
+      ...parseSkillMarkdownToSop('---\nname: paused-' + mode + '\n---\n## 标准步骤\n1. 核对: 标记内容'),
+      authorizedForDeepseek: true,
+    });
+    const { id } = await app.createAndStartRun({ instruction: '核对样例', explicitSopId: sop.id, repoPath: path.join(root, mode),
+      topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES });
+    app.pauseRun(id);
+    await wait(id, 'paused');
+    if (mode === 'delete') db.deleteSopPlaybook(sop.id);
+    else if (mode === 'update') db.upsertSopPlaybook({ ...sop, version: sop.version + 1 });
+    else db.upsertSopPlaybook({ ...sop, authorizedForDeepseek: false });
+    const before = db.listSopPlaybooks();
+    await assert.rejects(app.resumeRun(id), /SOP.*撤销|SOP.*删除|SOP.*变更/);
+    assert.equal(db.getRun(id)?.status, 'paused');
+    assert.equal(agent.mock.callCount(), 0);
+    assert.deepEqual(db.listSopPlaybooks(), before);
+  }
+});

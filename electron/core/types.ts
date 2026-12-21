@@ -522,6 +522,7 @@ export interface TaskRun {
     recorded?: boolean;
   };
   matchedSopId?: string;
+  matchedSopVersion?: number;
   matchedSopName?: string;
   maskedSecretsCount?: number;
   sopSuggestion?: {

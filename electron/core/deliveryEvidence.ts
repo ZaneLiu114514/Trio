@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
 import type { DeliveryEvidence, TaskRun } from './types.ts';
 import { allCodeGatesPassed, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
@@ -83,13 +84,22 @@ function scriptReferences(command: string, directory: string, files: Set<string>
       add(entry);
       continue;
     }
+    const operand = (file: string) => {
+      add(file);
+      // Node's CommonJS resolver also tries these suffixes for extensionless paths.
+      if (exe === 'node' && !path.posix.extname(file)) {
+        for (const suffix of ['.js', '.json', '.node']) add(file + suffix);
+      }
+    };
     let multiple = false;
     for (let i = 0; i < args.length; i++) {
       const arg = args[i];
       if (['-e', '-c', '-p', '--check', '--eval', '--print', '-Command'].includes(arg)) break;
       if (arg === '--test') multiple = true;
-      if (/^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(arg)) {
-        if (args[i + 1]) add(args[++i]);
+      const preload = /^(?:-r|--require|--import|--loader|--experimental-loader)(?:=(.*))?$/.exec(arg);
+      if (preload) {
+        const file = preload[1] ?? args[++i];
+        if (file) operand(file);
         continue;
       }
       if (/^(?:-X|-W|--test-name-pattern|--test-reporter|-ExecutionPolicy)$/i.test(arg)) {
@@ -97,7 +107,7 @@ function scriptReferences(command: string, directory: string, files: Set<string>
         continue;
       }
       if (arg.startsWith('-')) continue;
-      add(arg);
+      operand(arg);
       if (!multiple) break;
     }
   }
@@ -146,6 +156,54 @@ async function acceptanceScripts(command: string, cwd: string, sha: string) {
   return files;
 }
 
+// A wrapper may select a script dynamically. Keep the first in-tree frame
+// of each assertion failure, never the temporary worktree or callers.
+function failedAssertions(output: string, cwd: string) {
+  const files = new Set<string>();
+  let pending = false;
+  for (const line of output.split(/\r?\n/)) {
+    if (/\bAssertionError\b/.test(line)) pending = true;
+    if (!pending) continue;
+    const frame = /(?:^|\s)at (?:.*? \()?((?:file:\/\/\/|[a-z]:[\\/]|\/).+):\d+:\d+\)?\s*$/i.exec(line);
+    if (!frame) continue;
+    let file = frame[1];
+    if (file.startsWith('file:')) {
+      try { file = fileURLToPath(file); }
+      catch { continue; }
+    }
+    const relative = path.relative(cwd, file);
+    if (path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') continue;
+    files.add(relative.split(path.sep).join('/'));
+    pending = false;
+  }
+  return [...files];
+}
+
+// Inspect original sources, including deleted files and scripts loaded by
+// wrappers. Only explicit framework imports count here, not arbitrary text
+// containing "test" or an application helper named "assert".
+async function originalCheckModules(cwd: string, sha: string, paths: string[]) {
+  const checks = new Set<string>();
+  const imports = [
+    String.raw`(require|import|from)[[:space:]]*[(]?[[:space:]]*['"]((node:)?(assert(/strict)?|test)|vitest|mocha|@jest/globals|@playwright/test|chai)['"]`,
+    String.raw`^[[:space:]]*(from|import)[[:space:]]+(pytest|unittest)([.[:space:]]|$)`,
+  ].join('|');
+  // Bound the argument list on Windows. Git returns <tree>:<path> separated by NULs.
+  for (let i = 0; i < paths.length;) {
+    const batch: string[] = [];
+    let size = 0;
+    do {
+      const file = paths[i++];
+      batch.push(file);
+      size += file.length + 3;
+    } while (i < paths.length && size + paths[i].length < 16000);
+    const matches = await runGit(['grep', '-IlzE', '-e', imports, sha, '--', ...batch], cwd,
+      { GIT_LITERAL_PATHSPECS: '1' });
+    for (const match of matches.split('\0')) if (match.startsWith(sha + ':')) checks.add(match.slice(sha.length + 1));
+  }
+  return checks;
+}
+
 export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, signal: AbortSignal,
   scrub: (value: string) => string, sha: string): Promise<NonNullable<DeliveryEvidence['baseline']>> {
   const copy = await git.createChildWorktree(run.repoPath, run.id, 'acceptance', sha);
@@ -155,7 +213,9 @@ export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, 
       && !await runGit(['status', '--porcelain', '--untracked-files=no'], copy.worktreePath);
     const invalid = !clean || result.skipped || result.interrupted;
     const output = (clean ? '' : '校验期间已跟踪文件发生变化，结果无效。\n') + scrub(result.combinedOutput).slice(0, 8000);
-    return { sha, status: invalid ? 'invalid' : result.passed ? 'passed' : 'failed', output };
+    const assertionFiles = invalid || result.passed ? [] : failedAssertions(result.combinedOutput, copy.worktreePath);
+    return { sha, status: invalid ? 'invalid' : result.passed ? 'passed' : 'failed', output,
+      ...(assertionFiles.length ? { assertionFiles } : {}) };
   } finally {
     await git.removeChildWorktree(run.repoPath, copy.worktreePath, copy.branchName);
   }
@@ -167,13 +227,28 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
   const sha = await runGit(['rev-parse', 'HEAD'], cwd);
   const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
   const paths = changes.split('\0').filter(Boolean);
-  const scripts = paths.length ? await acceptanceScripts(run.acceptance?.command ?? '', cwd, sha) : new Set<string>();
+  const command = run.acceptance?.command;
+  // An unchanged commit does not imply the same installed tools or environment.
+  // Pair a new delivery check with a baseline from this execution only.
+  if (command && run.acceptance?.compareBaseline &&
+      (freshBaselineSha !== run.baselineSha || run.acceptanceBaseline?.sha !== run.baselineSha)) {
+    run.acceptanceBaseline = await runAcceptanceCheck(run, git, signal, scrub, run.baselineSha);
+  }
+  const scripts = command && paths.length ? await acceptanceScripts(command, cwd, sha) : new Set<string>();
+  if (run.acceptance?.compareBaseline && run.acceptanceBaseline?.sha === run.baselineSha) {
+    for (const file of run.acceptanceBaseline.assertionFiles ?? []) scripts.add(scriptKey(file));
+  }
   const selectors = [...scripts];
-  const changedChecks = paths.filter(file => {
+  const known = new Set(paths.filter(file => {
     const key = scriptKey(file);
     return checkPath(file) || scripts.has(key) || selectors.some(pattern =>
       key.startsWith(pattern + '/') || path.posix.matchesGlob(key, pattern));
-  });
+  }));
+  if (command) {
+    const candidates = paths.filter(file => !known.has(file) && /(?:\.[cm]?[jt]sx?|\.py|^[^.]+)$/i.test(file));
+    for (const file of await originalCheckModules(cwd, run.baselineSha, candidates)) known.add(file);
+  }
+  const changedChecks = paths.filter(file => known.has(file));
   const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',
     decision: run.acceptance?.criteria ? 'pending' : 'not_required' };
   if (!run.acceptance?.command) return evidence;
@@ -181,12 +256,6 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
     evidence.commandStatus = 'blocked';
     evidence.output = '原有测试或运行配置已修改，未执行预设命令。请核对差异或要求返工。';
   } else {
-    // An unchanged commit does not imply the same installed tools or environment.
-    // Pair a new delivery check with a baseline from this execution only.
-    if (run.acceptance.compareBaseline && freshBaselineSha !== run.baselineSha) {
-      run.acceptanceBaseline = await runAcceptanceCheck(run, git, signal, scrub, run.baselineSha);
-      evidence.baseline = run.acceptanceBaseline;
-    }
     const result = await runAcceptanceCheck(run, git, signal, scrub, sha);
     evidence.commandStatus = result.status === 'passed' ? 'passed' : 'failed';
     evidence.output = result.output;

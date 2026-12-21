@@ -450,7 +450,7 @@ export interface AcceptanceSpec {
 }
 
 export interface DeliveryEvidence {
-  baseline?: { sha: string; status: 'passed' | 'failed' | 'invalid'; output: string };
+  baseline?: { sha: string; status: 'passed' | 'failed' | 'invalid'; output: string; assertionFiles?: string[] };
   sha: string;
   changedChecks: string[];
   commandStatus: 'passed' | 'failed' | 'blocked' | 'absent';

@@ -46,7 +46,9 @@ async function executeGit(args: string[], cwd: string, env?: NodeJS.ProcessEnv):
     });
     return stdout.trimEnd();
   } catch (err: unknown) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
+    const e = err as { code?: number; stdout?: string; stderr?: string; message?: string };
+    // A successful scan with no matching paths is normal for git grep.
+    if (args[0] === 'grep' && e.code === 1 && !e.stderr && !e.stdout) return '';
     throw new Error(`git ${args.join(' ')} failed: ${e.stderr || e.stdout || e.message}`);
   }
 }

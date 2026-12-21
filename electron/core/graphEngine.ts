@@ -428,7 +428,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (template.includes('{{changed_files}}')) {
       values.changed_files = (await svc.git.captureDiffAgainst(run.worktreePath, activeRound()?.baseCommitSha ?? run.baselineSha)).changedFiles.join('\n');
     }
-    return template.replace(/\{\{(task|plan|directive|verify_log|verdicts|changed_files|memory)\}\}/g, (_, key: string) => values[key]);
+    const prompt = template.replace(/\{\{(task|plan|directive|verify_log|verdicts|changed_files|memory)\}\}/g, (_, key: string) => values[key]);
+    const directives = runtime.failedScopes[node.id]?.filter(item => item.file === '(human-directive)');
+    return directives?.length ? prompt + '\n\n人工补充整改要求：\n' + directives.map(item => item.suggestedFix).join('\n') : prompt;
   }
 
   const protocols: Record<string, string> = {
@@ -1109,6 +1111,29 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     runtime.waiting = undefined;
     runtime.decision = undefined;
     runtime.guidance = undefined;
+    if ((waiting.kind === 'final' || waiting.kind === 'acceptance') && !approve && guidance) {
+      run.userPlanFeedback = [run.userPlanFeedback, guidance].filter(Boolean).join('\n');
+      run.currentRoundIndex = run.rounds.length - 1;
+      const record = activeRound();
+      const replay = runtime.replay;
+      resetRound(runtime, roundIds, run.currentRoundIndex);
+      runtime.replay = replay;
+      invalidateDelivery();
+      run.finalDiffSha = undefined;
+      run.finalDiffPatch = undefined;
+      run.finalChangedFiles = undefined;
+      run.checkpoints = run.checkpoints.filter(item => item.stageKey !== `round_${record.roundIndex}_done`);
+      record.status = 'reworking';
+      record.latestCommitSha = undefined;
+      record.verificationStatus = undefined;
+      record.verificationSummary = undefined;
+      record.verificationSources = undefined;
+      for (const worker of roundNodes.filter(isWorker)) {
+        runtime.failedScopes[worker.id] = [finding(`${waiting.kind}-${worker.id}`, '人工补充整改', guidance, '(human-directive)')];
+      }
+      clear(roundIds, true);
+      return;
+    }
     if (waiting.kind === 'acceptance') {
       const evidence = run.deliveryEvidence;
       if (approve && evidence && evidence.decision === 'pending'
@@ -1119,15 +1144,6 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         finish(node, waived ? 'waived' : 'passed', waived ? '用户豁免预设验收' : '用户确认验收条件');
       } else {
         run.deliveryEvidence = undefined;
-        if (guidance && !approve) {
-          run.currentRoundIndex = run.rounds.length - 1;
-          run.finalAudit = undefined;
-          resetRound(runtime, roundIds, run.currentRoundIndex);
-          activeRound().status = 'reworking';
-          for (const worker of roundNodes.filter(isWorker)) {
-            runtime.failedScopes[worker.id] = [finding(`acceptance-${worker.id}`, '用户验收打回', guidance, '(human-directive)')];
-          }
-        }
       }
       return;
     }

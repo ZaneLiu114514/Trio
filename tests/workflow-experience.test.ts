@@ -269,6 +269,41 @@ test('验收等待期间更改文件后重审新提交，不能沿用旧签发�
   assert.match((await app.exportPrBundle(id)).prMarkdown, /version 3/);
 });
 
+test('终审重试留空时仅重审，附意见时通过自定义模板返工并替换最后一轮检查点', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(n => n.id === 'coder')!.config.userPromptTemplate = '实现 {{task}}';
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { enableFinalAudit: true, finalAuditorModelSpecId: 'astra' });
+  const prompts: string[] = [];
+  const stages: string[] = [];
+  const instruction = '改成青色并添加图标';
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
+    stages.push(opts.purposeTag);
+    if (opts.purposeTag === 'final_audit_astra')
+      return { finalText: JSON.stringify({ passed: prompts.length === 2, executiveSummary: '检查样式' }) };
+    prompts.push(opts.userPrompt);
+    fs.writeFileSync(path.join(opts.cwd, 'style.txt'), opts.userPrompt.includes(instruction) ? 'cyan icon' : 'blue');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'feedback'), instruction: '修改按钮颜色', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const first = await wait(id, 'waiting_human_arbitration');
+  assert.equal(first.workflowRuntime?.waiting?.kind, 'final');
+  await app.resolveHumanArbitration(id, 'retry_more_loops', '  ');
+  const retry = await wait(id, 'waiting_human_arbitration');
+  assert.equal(retry.finalDiffSha, first.finalDiffSha);
+  assert.equal(prompts.length, 1);
+  await app.resolveHumanArbitration(id, 'retry_more_loops', instruction);
+  const ready = await wait(id, 'ready_to_merge');
+  assert.deepEqual(stages, ['single_direct_exec', 'final_audit_astra', 'final_audit_astra', 'single_direct_exec', 'final_audit_astra']);
+  assert.ok(prompts[1].includes(instruction));
+  assert.notEqual(ready.finalDiffSha, first.finalDiffSha);
+  assert.equal(fs.readFileSync(path.join(ready.worktreePath, 'style.txt'), 'utf8'), 'cyan icon');
+  assert.deepEqual(ready.checkpoints.filter(item => item.stageKey === 'round_1_done').map(item => item.gitSha), [ready.finalDiffSha]);
+  assert.equal(ready.finalAudit?.passed, true);
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

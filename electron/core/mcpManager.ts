@@ -109,10 +109,19 @@ class StdioMcpSession {
     const rl = readline.createInterface({ input: child.stdout });
     rl.on('line', (rawLine) => {
       const line = rawLine.trim();
-      if (!line || !line.startsWith('{')) return;
+      if (this.child !== child || !line.startsWith('{')) return;
       try {
-        const msg = JSON.parse(line) as JsonRpcResponse;
-        if (typeof msg.id === 'number' && this.pending.has(msg.id)) {
+        const msg = JSON.parse(line) as JsonRpcResponse & { method?: string };
+        // The two peers have independent request IDs. A reverse request
+        // can share the exact same ID as a still-pending outbound call.
+        if ('method' in msg) {
+          if (typeof msg.id === 'string' || typeof msg.id === 'number') {
+            this.sendRaw({ jsonrpc: '2.0', id: msg.id, ...(msg.method === 'ping'
+              ? { result: {} } : { error: { code: -32601, message: 'Method not found' } }) });
+          }
+          return;
+        }
+        if (typeof msg.id === 'number' && this.pending.has(msg.id) && matchesResponse(msg, msg.id)) {
           const entry = this.pending.get(msg.id)!;
           this.pending.delete(msg.id);
           clearTimeout(entry.timer);
@@ -127,18 +136,8 @@ class StdioMcpSession {
       }
     });
 
-    child.on('exit', (code) => {
-      for (const [, entry] of this.pending) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error(`MCP stdio server "${this.config.name}" exited (code=${code ?? 'null'})`));
-      }
-      this.pending.clear();
-      this.child = null;
-      this.initialized = false;
-      this.initPromise = null;
-    });
-
-    child.on('error', (err) => {
+    const disconnect = (err: Error) => {
+      if (this.child !== child) return;
       for (const [, entry] of this.pending) {
         clearTimeout(entry.timer);
         entry.reject(err);
@@ -147,7 +146,11 @@ class StdioMcpSession {
       this.child = null;
       this.initialized = false;
       this.initPromise = null;
-    });
+      if (child.exitCode === null && !child.killed) child.kill();
+    };
+    child.on('exit', code => disconnect(new Error(`MCP stdio server "${this.config.name}" exited (code=${code ?? 'null'})`)));
+    child.on('error', disconnect);
+    child.stdin.on('error', disconnect);
   }
 
   private sendRaw(payload: Record<string, unknown>): void {
@@ -194,7 +197,7 @@ class StdioMcpSession {
     if (this.initialized && this.child && this.child.exitCode === null) return;
     if (this.initPromise) return this.initPromise;
 
-    this.initPromise = (async () => {
+    const init = (async () => {
       await this.request('initialize', {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: {},
@@ -204,10 +207,11 @@ class StdioMcpSession {
       this.initialized = true;
     })();
 
+    this.initPromise = init;
     try {
-      await this.initPromise;
+      await init;
     } finally {
-      this.initPromise = null;
+      if (this.initPromise === init) this.initPromise = null;
     }
   }
 

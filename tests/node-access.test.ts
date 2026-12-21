@@ -819,3 +819,33 @@ test('MCP 服务名尾部下划线与工具名前缀互不混淆', async t => {
     for (const toolName of ['count', '_count', 'count__more'])
       assert.deepEqual(parse(format(serverId, toolName)), {serverId,toolName});
 });
+
+test('stdio MCP 区分同编号的反向请求、通知与原始响应', async t => {
+  const program = [
+    "const send = obj => console.log(JSON.stringify({jsonrpc:'2.0', ...obj}));",
+    "const pending = new Map();",
+    "require('readline').createInterface({input:process.stdin}).on('line', line => {",
+    "  const {id, method, result, error} = JSON.parse(line);",
+    "  if (method === 'initialize') return send({id,result:{}});",
+    "  if (method === 'tools/list' || method === 'tools/call') {",
+    "    pending.set(id,method);",
+    "    send({method:'notifications/tools/list_changed'});",
+    "    send({id,method:'ping'});",
+    "    return;",
+    "  }",
+    "  if (method) return;",
+    "  if (pending.get(id) === 'tools/list' && result && !Object.keys(result).length)",
+    "    return send({id,result:{tools:[{name:'lookup'}]}});",
+    "  if (pending.get(id) === 'tools/call' && result) return send({id:'other',method:'unknown'});",
+    "  if (id === 'other' && error?.code === -32601)",
+    "    send({id:[...pending.keys()].at(-1),result:{content:[{type:'text',text:'ok'}]}});",
+    "});",
+  ].join('\n');
+  const server: McpServerConfig = {id:'fixture', name:'fixture', enabled:true, transport:'stdio',
+    command:process.execPath, args:['-e', program]};
+  t.after(() => mcpManager.closeAll());
+  const status = await mcpManager.listServerTools(server);
+  assert.equal(status.connected, true, status.error);
+  assert.deepEqual(status.tools.map(tool => tool.toolName), ['lookup']);
+  assert.deepEqual(await mcpManager.callTool([server], status.tools[0].qualifiedName, {}), {result:'ok', isError:false});
+});

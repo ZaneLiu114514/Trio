@@ -154,6 +154,30 @@ test('portable skill directories roundtrip with explicit script authority, run i
   assert.throws(()=>nodeScriptTools(destination.db,node.config.skillRefs!),/未安装|依赖/);
 });
 
+test('分享码和分享包分别恢复地址脱敏后同名的 MCP 服务，不复用本机待配置项', t => {
+  const graph = graphWith([]);
+  const servers: McpServerConfig[] = ['a', 'b'].map(id => ({
+    id, name: 'Workspace', enabled: true, transport: 'http', url: 'https://docs.example.org/mcp?workspace=' + id,
+  }));
+  graph.nodes[1].config.mcpBindings = servers.map(s => ({ serverId: s.id }));
+  graph.nodes[2].config.mcpBindings = [{ serverId: 'b' }];
+  const share = exportShareableWorkflow(graph, { includeResources: true }, [], { skills: [], servers });
+  for (const text of [share.shareCode, share.json]) {
+    const { db } = local(t);
+    const decoded = importShareableWorkflow(text);
+    const original = { ...decoded.resources!.servers[0], enabled: false };
+    db.saveConfig({ mcpServers: [original] });
+    const restored = applySharedResources(db, decoded.graph, decoded.resources!, decoded.bindings!);
+    const ids = restored.nodes[1].config.mcpBindings!.map(rule => rule.serverId);
+    assert.equal(new Set(ids).size, 2);
+    assert.ok(!ids.includes(original.id));
+    assert.equal(restored.nodes[2].config.mcpBindings![0].serverId, ids[1]);
+    const saved = db.getConfig().mcpServers;
+    assert.equal(saved.length, 3);
+    assert.ok(saved.every(s => s.setupRequired && !s.enabled && !s.url?.includes('?')));
+  }
+});
+
 test('bound SOP reference is project-specific and pinned to approved steps, never includes traces', t => {
   const { db, dir } = local(t);
   const sop = { ...parseSkillMarkdownToSop('---\nname: inspect\n---\n## 标准步骤\n1. 核对: 标记内容'),

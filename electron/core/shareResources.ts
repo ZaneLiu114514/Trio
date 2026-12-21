@@ -37,7 +37,7 @@ export function verifyShareResources(resources: WorkflowShareResources) {
 }
 
 function sameServer(a: McpServerConfig, b: McpServerConfig) {
-  if (a.transport !== b.transport || a.enabled !== b.enabled || !!a.setupRequired !== !!b.setupRequired ||
+  if (a.transport !== b.transport || a.enabled !== b.enabled || a.setupRequired || b.setupRequired ||
       a.name !== b.name || Object.keys(a.env ?? {}).length || Object.keys(b.env ?? {}).length) return false;
   return a.transport === 'http' ? a.url === b.url :
     a.command === b.command && JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? []);
@@ -50,15 +50,20 @@ export function applySharedResources<T extends WorkflowNode | { nodes: WorkflowN
   const current = db.getConfig().mcpServers;
   const imported: McpServerConfig[] = [];
   const serverMap = new Map<string, string>();
+  const assigned = new Set<string>();
   for (const item of resources.servers) {
+    if (serverMap.has(item.id)) throw new Error('分享包中的 MCP 服务标识重复。');
     const server = { ...item, enabled: item.enabled && !item.setupRequired };
-    const existing = [...current, ...imported].find(s => sameServer(s, server));
+    // A redacted endpoint is not an identity. Even complete bindings must map one-to-one.
+    const existing = current.find(s => !assigned.has(s.id) && s.id === item.id && sameServer(s, server))
+      ?? current.find(s => !assigned.has(s.id) && sameServer(s, server));
     let id = existing?.id ?? item.id;
     if (!existing) {
       if ([...current, ...imported].some(s => s.id === id)) id = 'shared-' + randomUUID();
       imported.push({ ...server, id, nodeOnly: true });
     }
     serverMap.set(item.id, id);
+    assigned.add(id);
   }
 
   const replacements = db.importResources(() => {

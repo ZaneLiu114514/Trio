@@ -1,5 +1,5 @@
 import { watch, type FSWatcher } from 'node:fs';
-import type { DeepseekToolDelegateFn } from './sandboxTools.ts';
+import { isReadOnlyFileTool, type DeepseekToolDelegateFn } from './sandboxTools.ts';
 import type { HubDatabase } from '../db.ts';
 import { classifyFailure, SopDiagnosisRequested, type FailureHandler } from '../deliveryFailure.ts';
 import { extractJsonObject } from '../jsonExtract.ts';
@@ -248,7 +248,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     }
     try {
       const result = await dispatchSingleBinding({ ...opts, onToolCall(tool, detail) {
-        if (!/^(read_file|list_files|search_files|glob|grep)$/i.test(tool)) usedTool = true;
+        if (!isReadOnlyFileTool(tool) && !/^(list_files|search_files|glob|grep)$/i.test(tool)) usedTool = true;
         opts.onToolCall?.(tool, detail);
       } }, binding, prompt, primary, route);
       opts.signal?.throwIfAborted();

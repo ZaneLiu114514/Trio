@@ -40,6 +40,14 @@ async function fixture(context: TestContext) {
     if (url.startsWith('/busy/')) return res.writeHead(429).end('private-error-text');
     if (url.startsWith('/redirect/')) return res.writeHead(307, { Location: '/wrong' }).end();
     if (url.startsWith('/fail/')) return res.writeHead(503).end('private-error-text');
+    const toolName = url.match(/^\/tool-([a-z_]+)\//)?.[1];
+    if (toolName) {
+      if (calls.at(-1)!.body.messages.at(-1).role === 'tool') return res.writeHead(503).end();
+      const args = { path: toolName === 'list_directory' ? '.' : 'sample.txt', query: 'fixture', content: 'written' };
+      const call = { id: 'fixture', type: 'function', function: { name: toolName, arguments: JSON.stringify(args) } };
+      return res.writeHead(200, { 'Content-Type': 'application/json' })
+        .end(JSON.stringify({ choices: [{ message: { role: 'assistant', tool_calls: [call] } }] }));
+    }
     const reply = url.startsWith('/probe/') ? 'TRIO_OK' : url.startsWith('/invalid/') ? 'invalid' : verdict;
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify(url.includes(':') ? { candidates: [{ content: { parts: [{ text: reply }] } }] }
@@ -173,6 +181,32 @@ test('exhaustion asks once, irreversible operations never switch, error text sta
   assert.equal(prompts, 1);
   await assert.rejects(invokeRoleAgent({ ...opts, purposeTag: 'sop_execute_destructive' }), /429/);
   assert.equal(calls.length, 3);
+});
+
+test('只读文件工具后允许切换通道，写入及未知工具后暂停', async context => {
+  const { opts, calls, save, api, dir } = await fixture(context);
+  writeFileSync(join(dir, 'sample.txt'), 'fixture');
+  for (const name of ['list_directory', 'search_code', 'read_file', 'write_file', 'unknown']) {
+    calls.length = 0;
+    save(api('tool-' + name), api('good'));
+    let paused = false;
+    const pending = invokeRoleAgent({ ...opts, writable: true, onDeliveryFailure: async failure => {
+      assert.equal(failure.irreversible, true);
+      paused = true;
+      return 'pause';
+    } });
+    if (name === 'write_file' || name === 'unknown') {
+      await assert.rejects(pending, /503/);
+      assert.equal(paused, true);
+      assert.equal(calls.length, 2);
+      assert.equal(readFileSync(join(dir, 'sample.txt'), 'utf8'), 'written');
+    } else {
+      assert.equal((await pending).finalText, verdict);
+      assert.equal(paused, false);
+      assert.equal(calls.length, 3);
+      assert.match(calls[2].url, /^\/good\//);
+    }
+  }
 });
 
 test('invalid addresses and missing independent keys are rejected, local models never inherit cloud routes', async context => {

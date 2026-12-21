@@ -91,11 +91,11 @@ export async function runShellVerification(
         buf += `\n[TIMEOUT after ${timeoutMs}ms]`;
       }, timeoutMs);
 
-      child.stdout.on('data', (d) => {
-        buf += d.toString();
+      child.stdout.setEncoding('utf8').on('data', (d) => {
+        buf += d;
       });
-      child.stderr.on('data', (d) => {
-        buf += d.toString();
+      child.stderr.setEncoding('utf8').on('data', (d) => {
+        buf += d;
       });
       child.on('close', async (code) => {
         clearTimeout(timer);

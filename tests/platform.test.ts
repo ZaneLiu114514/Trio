@@ -8,7 +8,7 @@ import { HubDatabase } from '../electron/core/db.ts';
 import { DEFAULT_CREDENTIALS } from '../electron/core/defaults.ts';
 import { runCodexCliDriver } from '../electron/core/drivers/codexCliDriver.ts';
 import { runShellVerification } from '../electron/core/gitWorktree.ts';
-import { shellCommand } from '../electron/core/platform.ts';
+import { powerShellUtf8, shellCommand } from '../electron/core/platform.ts';
 
 test('新安装不推送，保存其他设置不会改变用户的通知选择', () => {
   const db = new HubDatabase(':memory:');
@@ -26,7 +26,7 @@ test('新安装不推送，保存其他设置不会改变用户的通知选择',
 
 test('select the host shell without expanding the command or the working directory', () => {
   const input = 'echo "hello world"';
-  assert.deepEqual(shellCommand(input, 'win32'), ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', input]]);
+  assert.deepEqual(shellCommand(input, 'win32'), ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', powerShellUtf8 + input]]);
   for (const platform of ['darwin', 'linux'] as const) {
     assert.deepEqual(shellCommand(input, platform), ['/bin/sh', ['-c', input]]);
   }
@@ -99,4 +99,14 @@ test('run verification in a non-ASCII directory and stop after a failure', async
   assert.equal(failure.attempted, 1);
   assert.match(failure.combinedOutput, /exit=7/);
   assert.doesNotMatch(failure.combinedOutput, /not-run/);
+});
+
+test('Windows 终端校验保留中文标准输出和错误内容', { skip: process.platform !== 'win32' }, async () => {
+  const result = await runShellVerification([
+    "Write-Output ('中文' + '通过'); [Console]::Error.WriteLine('中文' + '错误'); exit 3",
+  ], process.cwd());
+  assert.equal(result.passed, false);
+  assert.match(result.combinedOutput, /中文通过/);
+  assert.match(result.combinedOutput, /中文错误/);
+  assert.match(result.combinedOutput, /exit=3/);
 });

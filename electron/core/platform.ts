@@ -51,9 +51,12 @@ export async function stopCliProcess(child: ChildProcess, ownGroup = false): Pro
   });
 }
 
+export const powerShellUtf8 = '[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n'
+  + '$OutputEncoding = [Console]::OutputEncoding\n';
+
 export function shellCommand(command: string, platform = process.platform): [string, string[]] {
   return platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command]]
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', powerShellUtf8 + command]]
     : ['/bin/sh', ['-c', command]];
 }
 

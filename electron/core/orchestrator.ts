@@ -1,6 +1,6 @@
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
-import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
+import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, publishableCommit, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowConflictTurns, workflowHasPlanner, workflowModelKey } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
 import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
@@ -3607,8 +3607,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       '',
     ];
 
-    const prMarkdown = prLines.join('\n');
-    const bundleDir = path.join(this.gitMgr.getWorktreesBaseDir(), 'pr-bundles', run.id);
+    return this.writePrBundle(run, prTitle, prLines.join('\n'), patch);
+  }
+
+  private writePrBundle(run: TaskRun, prTitle: string, prMarkdown: string, patch: Buffer, snapshot = ''): PrBundleResult {
+    const bundleDir = path.join(this.gitMgr.getWorktreesBaseDir(), 'pr-bundles', run.id, snapshot);
     fs.mkdirSync(bundleDir, { recursive: true });
     const reportFilePath = path.join(bundleDir, 'pr-audit-report.md');
     const patchFilePath = path.join(bundleDir, 'changes.patch');
@@ -3633,43 +3636,60 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return stdout;
   }
 
-  private async pushDelivery(run: TaskRun, sha: string) {
-    await runGit(['push', 'origin', sha + ':refs/heads/' + run.integrationBranch], run.repoPath);
+  private async pushDelivery(run: TaskRun, sha: string, branch: string) {
+    await runGit(['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', sha + ':refs/heads/' + branch], run.repoPath);
   }
 
   async publishPullRequest(runId: string, confirm: (detail: string) => Promise<boolean>): Promise<PrBundleResult | null> {
     const run = this.mustGetRun(runId);
-    const sha = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.mergeParents?.taskSha;
-    if (run.practice || !sha || !['ready_to_merge', 'completed_merged'].includes(run.status) ||
-        (run.executionMode === 'workflow_graph' && run.rounds.some(round => round.status !== 'passed')))
-      throw new Error('请先完成任务并核对交付版本。');
+    const sha = publishableCommit(run);
+    if (!sha) throw new Error('请先完成任务并核对非空交付版本。');
     if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId))
       throw new Error('任务正在更新，请稍后重试。');
     this.editingSandboxes.add(runId);
     try {
+      const verify = async () => {
+        const latest = this.mustGetRun(runId);
+        if (latest.status !== run.status || latest.integrationBranch !== run.integrationBranch ||
+            latest.sourceBranch !== run.sourceBranch || latest.repoPath !== run.repoPath ||
+            latest.baselineSha !== run.baselineSha || publishableCommit(latest) !== sha ||
+            await runGit(['rev-parse', '--verify', 'refs/heads/' + run.integrationBranch], run.repoPath) !== sha)
+          throw new Error('发布目标或交付版本已变化，请重新确认。');
+        const source = await runGit(['rev-parse', '--verify', 'refs/heads/' + run.sourceBranch], run.repoPath);
+        await this.gitMgr.assertDeliveryBase(run.repoPath, run.baselineSha, source, sha);
+      };
+      await verify();
+      const snapshot = await this.gitMgr.deliverySnapshot(run.repoPath, run.baselineSha, sha);
       const target = await this.publicationTarget(run);
+      const branch = run.integrationBranch + '-pr-' + snapshot.slice(0, 12);
+      const prTitle = '[Trio] 交付 ' + snapshot.slice(0, 12);
+      const prMarkdown = [
+        '- **Baseline**: ' + run.baselineSha,
+        '- **Delivery commit**: ' + snapshot,
+        '- **Acceptance command**: ' + (run.deliveryEvidence?.commandStatus ?? 'not recorded'),
+        '- **Acceptance decision**: ' + (run.deliveryEvidence?.decision ?? 'not recorded'),
+      ].join('\n');
       const detail = [
-        '目标仓库  ' + target.repo, '推送分支  ' + run.integrationBranch + '  (' + sha.slice(0, 12) + ')',
-        '合入分支  ' + run.sourceBranch, 'PR 正文包含任务说明、方案和审计报告。推送成功后，即使创建 PR 失败，远端也会保留分支。',
+        '目标仓库  ' + target.repo, '推送分支  ' + branch, '合入分支  ' + run.sourceBranch,
+        '将推送基线历史和一个交付快照。任务中间提交、任务说明与完整审计报告保留在本机。',
+        '推送成功后，即使创建 PR 失败，远端也会保留分支。', '', prTitle, prMarkdown,
       ].join('\n');
       if (!await confirm(detail)) return null;
       await this.runGitHub(['--version'], run.repoPath).catch(() => {
         throw new Error('无法启动 GitHub CLI，尚未推送。');
       });
-      const bundle = await this.exportPrBundle(runId);
-      const latest = this.mustGetRun(runId);
-      if (latest.status !== run.status || latest.integrationBranch !== run.integrationBranch ||
-          latest.sourceBranch !== run.sourceBranch || latest.finalDiffSha !== run.finalDiffSha ||
-          await runGit(['rev-parse', '--verify', 'refs/heads/' + run.integrationBranch], run.repoPath) !== sha ||
-          (await this.publicationTarget(run)).url !== target.url)
+      const patch = await this.gitMgr.exportPatch(run.repoPath, run.baselineSha, snapshot);
+      const bundle = this.writePrBundle(run, prTitle, prMarkdown, patch, snapshot);
+      await verify();
+      if ((await this.publicationTarget(run)).url !== target.url)
         throw new Error('发布目标或交付版本已变化，请重新确认。');
-      await this.pushDelivery(run, sha).catch(() => {
+      await this.pushDelivery(run, snapshot, branch).catch(() => {
         throw new Error('推送未成功确认，请核对 origin 和分支状态。未调用创建 PR。');
       });
       bundle.pushed = true;
       try {
-        const stdout = await this.runGitHub(['pr', 'create', '--repo', target.repo, '--title', bundle.prTitle,
-          '--body-file', bundle.reportFilePath, '--base', run.sourceBranch, '--head', run.integrationBranch], run.repoPath);
+        const stdout = await this.runGitHub(['pr', 'create', '--repo', target.repo, '--title', prTitle,
+          '--body', prMarkdown, '--base', run.sourceBranch, '--head', branch], run.repoPath);
         bundle.prUrl = stdout.match(/https?:\/\/\S+/)?.[0];
       } catch { /* The push already succeeded. Preserve that result independently of PR creation. */ }
       return bundle;

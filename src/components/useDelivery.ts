@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { TaskRun } from '../types/ipc';
+import { publishableCommit } from '../../electron/core/workflowCatalog.ts';
 
 type Action = 'export' | 'publish' | 'qq';
 
@@ -42,5 +43,6 @@ export function useDelivery(run: TaskRun | null) {
       setBusy(undefined);
     }
   }
-  return { deliver, busy, deliveryBanner: banner && banner.id === run?.id ? banner : undefined };
+  return { deliver, busy, canPublish: !!run && !!publishableCommit(run),
+    deliveryBanner: banner && banner.id === run?.id ? banner : undefined };
 }

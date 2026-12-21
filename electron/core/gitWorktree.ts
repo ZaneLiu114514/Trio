@@ -589,6 +589,15 @@ export class GitWorktreeManager {
     return { integrationBranch, worktreePath, headSha };
   }
 
+  /** A deterministic one-commit delivery keeps unpublished task drafts off the destination ref. */
+  async deliverySnapshot(repoPath: string, baseline: string, tip: string) {
+    const [tree, date] = (await runGit(['show', '--no-show-signature', '-s', '--format=%T%n%cI', tip], repoPath)).split(/\r?\n/);
+    if (tree === await runGit(['rev-parse', baseline + '^{tree}'], repoPath))
+      throw new Error('交付没有文件变更，无法发布。');
+    return runGit(['commit-tree', tree, '-p', baseline, '-m', 'feat(delivery): 收录已核对的交付差异'], repoPath,
+      { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
+  }
+
   async assertDeliveryBase(repoPath: string, baseline: string, sourceSha: string, taskSha: string) {
     // A branch can be replaced without changing its name. Neither merge nor
     // ordinary rebase may replay upstream history missing from the displayed diff.

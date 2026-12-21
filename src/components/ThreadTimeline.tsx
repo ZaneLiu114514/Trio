@@ -113,7 +113,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
   const [savingQueueEdit, setSavingQueueEdit] = useState(false);
 
   // 1-Click PR Export & Send-to-Phone (QQ) state
-  const { busy, deliver, deliveryBanner } = useDelivery(run);
+  const { busy, canPublish, deliver, deliveryBanner } = useDelivery(run);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -625,7 +625,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                 )}
                 导出审计包
               </button>
-              {!run.practice && (
+              {canPublish && (
                 <button type="button" disabled={!!busy} onClick={() => void deliver('publish')}
                   className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-40">
                   {busy === 'publish' ? <Loader2 className="h-3 w-3 animate-spin" /> : <GitPullRequest className="h-3 w-3" />}
@@ -703,7 +703,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
                   )}
                   导出审计包
                 </button>
-                {!run.practice && (
+                {canPublish && (
                   <button type="button" disabled={!!busy} onClick={() => void deliver('publish')}
                     className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-40">
                     {busy === 'publish' ? <Loader2 className="h-3 w-3 animate-spin" /> : <GitPullRequest className="h-3 w-3" />}

@@ -3384,3 +3384,72 @@ test('省略后缀及间接加载的断言文件不能作为被修改后的验�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), fix ? run.mergedCommitSha : base);
   }
 });
+
+test('剔除草稿后可发布的版本只保留交付文件', async context => {
+  const { app, root, wait, db } = setup(context);
+  const repoPath = path.join(root, 'publication');
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    fs.writeFileSync(path.join(opts.cwd, 'scratch.txt'), 'draft');
+    fs.writeFileSync(path.join(opts.cwd, 'keep.txt'), 'approved');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction:'整理交付', topology:'scheme_a',
+    workflowGraph:structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+    roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    switches:{ ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass:false, requirePlanApproval:false } });
+  const ready = await wait(id, 'ready_to_merge');
+  const { run } = await app.discardRunFile(id, 'scratch.txt', ready.finalDiffSha);
+  assert.deepEqual(run.finalChangedFiles, ['keep.txt']);
+  const remote = path.join(root, 'remote.git');
+  await runGit(['init', '--bare', remote], repoPath);
+  await runGit(['remote', 'add', 'origin', remote], repoPath);
+  context.mock.method(app as any, 'publicationTarget', async () => ({ url:remote, repo:'example/sample' }));
+  const cli: string[][] = [];
+  context.mock.method(app as any, 'runGitHub', async (args: string[]) => {
+    cli.push(args);
+    return 'local fixture';
+  });
+  const history = (git: string, sha: string) => runGit(['log', '--format=%H', sha, '--', 'scratch.txt'], git);
+  const publish = async () => {
+    let shown = '';
+    const result = await app.publishPullRequest(id, async detail => { shown = detail; return true; });
+    assert.equal(result?.pushed, true);
+    const args = cli.at(-1)!;
+    const branch = 'refs/heads/' + args[args.indexOf('--head') + 1];
+    const tip = await runGit(['rev-parse', branch], remote);
+    assert.ok(shown.includes(tip) && shown.includes(branch.slice('refs/heads/'.length)));
+    assert.ok(shown.includes(result!.prMarkdown) && result!.prMarkdown.includes(tip));
+    assert.equal(args[args.indexOf('--body') + 1], result!.prMarkdown);
+    assert.doesNotMatch(shown, /整理交付|scratch\.txt/);
+    assert.equal(await runGit(['show', '-s', '--format=%P', tip], remote), ready.baselineSha);
+    assert.equal(await runGit(['show', tip + ':keep.txt'], remote), 'approved');
+    assert.equal(await history(remote, tip), '');
+    assert.equal(await runGit(['rev-parse', tip + '^{tree}'], remote),
+      await runGit(['rev-parse', run.finalDiffSha + '^{tree}'], repoPath));
+    return tip;
+  };
+  await assert.rejects(app.publishPullRequest(id, async () => {
+    db.upsertRun({ ...run, finalDiffSha: ready.finalDiffSha });
+    return true;
+  }), /交付版本已变化/);
+  assert.equal(await runGit(['branch', '--list'], remote), '');
+  db.upsertRun(run);
+  const first = await publish();
+  await delay(1100);
+  assert.equal(await publish(), first);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), run.baselineSha);
+  assert.equal(await runGit(['rev-parse', run.integrationBranch], repoPath), run.finalDiffSha);
+  assert.ok(await history(repoPath, run.finalDiffSha!));
+  const { run: empty } = await app.discardRunFile(id, 'keep.txt', run.finalDiffSha);
+  for (const view of await renderDeliveryViews({ ...empty, finalAudit: { ...ready.finalAudit!, passed: true, residualRisks: [] } })) {
+    assert.equal(view.buttons.has('推送并创建 PR'), false);
+  }
+  const attempts = cli.length;
+  const confirm = async (): Promise<boolean> => assert.fail('不应请求发布确认');
+  await assert.rejects(app.publishPullRequest(id, confirm), /非空交付/);
+  db.upsertRun({ ...empty, finalChangedFiles: undefined });
+  await assert.rejects(app.publishPullRequest(id, confirm), /没有文件变更/);
+  assert.equal(cli.length, attempts);
+  assert.equal((await runGit(['branch', '--list'], remote)).split('\n').length, 1);
+  assert.equal(fs.statSync((await app.exportPrBundle(id)).patchFilePath).size, 0);
+});

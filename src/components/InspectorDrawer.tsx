@@ -227,7 +227,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [discarding, setDiscarding] = useState(false);
   const [discardError, setDiscardError] = useState('');
-  const { busy, deliver, deliveryBanner } = useDelivery(run);
+  const { busy, canPublish, deliver, deliveryBanner } = useDelivery(run);
 
   useEffect(() => {
     setSelectedFile(null);
@@ -489,7 +489,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                     )}
                     导出审计包
                   </button>
-                  {run && !run.practice && ['ready_to_merge', 'completed_merged'].includes(run.status) && (
+                  {canPublish && (
                     <button type="button" disabled={!!busy} onClick={() => void deliver('publish')}
                       className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-40">
                       {busy === 'publish' ? <Loader2 className="h-3 w-3 animate-spin" /> : <GitPullRequest className="h-3 w-3" />}

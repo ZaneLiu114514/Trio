@@ -91,6 +91,12 @@ export function hasSkippedChecks(run: TaskRun) {
       && outputs[node.id]?.verify_log?.some(log => log.nodeId === node.id));
 }
 
+export function publishableCommit(run: TaskRun) {
+  if (run.practice || run.finalChangedFiles?.length === 0 || !['ready_to_merge', 'completed_merged'].includes(run.status)
+    || (run.executionMode === 'workflow_graph' && run.rounds.some(round => round.status !== 'passed'))) return;
+  return run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.mergeParents?.taskSha;
+}
+
 export function canLearnWorkflowSop(run: TaskRun) {
   if (run.finalChangedFiles?.length === 0 && (!run.deliveryEvidence || run.deliveryEvidence.sha !== run.finalDiffSha)) return false;
   return !run.practice && !hasSkippedChecks(run) && !hasPlanOverride(run) && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)

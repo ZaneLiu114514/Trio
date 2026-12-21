@@ -767,11 +767,17 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       lineHint: typeof item.lineHint === 'string' ? item.lineHint : undefined,
       suggestedFix: typeof item.suggestedFix === 'string' ? item.suggestedFix : summary,
     })) : [];
+    const strict = from(node.id).filter(edge => used.has(edge.target) && edge.targetPort === 'verdicts')
+      .every(edge => nodes.get(edge.target)?.config.strictMajorBlock !== false);
     if (!valid || (!approved && !findings.length)) findings.push(finding(`${node.id}-verdict`, '审计缺少有效放行结论', summary));
+    else if (!approved && !findings.some(item => isBlocking(item, strict))) {
+      // An explicit veto still requires rework when the individual items are minor.
+      findings.push(finding(`${node.id}-veto`, '审计明确拒绝放行', summary));
+    }
     const binding = bindingFor(node);
     const verdict: SingleReviewerReport = { workflowNodeId: node.id, workflowNodeTitle: node.title,
       reviewerRole: role, modelDisplayName: svc.modelName(binding.modelSpecId), channelUsed: binding.channel,
-      approved: approved === true && !findings.some((item) => isBlocking(item)), summary, findings, rawText: text,
+      approved: approved === true && !findings.some((item) => isBlocking(item, strict)), summary, findings, rawText: text,
       complexityAndBoundsAnalysis: typeof raw.complexityAndBoundsAnalysis === 'string' ? raw.complexityAndBoundsAnalysis : undefined };
     emit(node, 'audit', summary);
     return { verdict };

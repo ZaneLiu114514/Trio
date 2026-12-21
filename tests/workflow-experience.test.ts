@@ -1926,3 +1926,36 @@ test('校验节点标识与上游后置检查同名时仍保留失败结果', as
   assert.equal(row.rounds[0].verificationStatus, 'failed');
   assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
 });
+
+test('审计明确拒绝须阻断，审计放行时按门禁设置处理重大问题', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'regression')!);
+  const gate = graph.nodes.find(node => node.kind === 'code_consensus_gate')!;
+  gate.config.maxReworkLoops = 1;
+  graph.nodes.find(node => node.kind === 'delivery_output')!.config.enableFinalAudit = false;
+  let mode = '';
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag === 'stage1_plan')
+      return { finalText: JSON.stringify({ rounds: [{ objective: 'update', verificationCommands: ['git rev-parse HEAD'] }] }) };
+    if (opts.purposeTag === 'single_direct_exec') {
+      fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'work');
+      return { finalText: 'done' };
+    }
+    return { finalText: JSON.stringify({ approved: mode !== 'veto', summary: mode,
+      findings: [{ severity: mode === 'veto' ? 'minor' : 'major', title: 'review', detail: 'review', file: 'feature.txt' }] }) };
+  });
+  for (mode of ['veto', 'major', 'allowed']) {
+    gate.config.strictMajorBlock = mode !== 'allowed';
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '更新页面', topology: 'scheme_a',
+      roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+    await app['pipelineStops'].get(id);
+    const row = db.getRun(id)!;
+    const review = row.rounds[0].crossReviews.at(-1)!;
+    assert.equal(row.status, mode === 'allowed' ? 'ready_to_merge' : 'waiting_human_arbitration');
+    assert.equal(review.gatePassed, mode === 'allowed');
+    assert.equal(review.workflowReports![0].approved, mode === 'allowed');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+  }
+});

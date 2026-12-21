@@ -499,6 +499,18 @@ export class GitWorktreeManager {
     }
   }
 
+  async applyWorkflowOutput(repoPath: string, tree: string, branch: string, base: string, next: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (next !== base) await this.protectIgnoredFiles(tree, base, next);
+    await this.assertTaskWorktree(repoPath, tree, branch);
+    if (await runGit(['rev-parse', 'HEAD'], tree) !== base ||
+        await runGit(['status', '--porcelain', '--untracked-files=all'], tree)) {
+      throw new Error('沙箱提交或工作区内容已经变化。已保留本地修改，请先核对并恢复任务版本。');
+    }
+    signal.throwIfAborted();
+    if (next !== base) await runGit(['merge', '--ff-only', '--no-overwrite-ignore', next], tree);
+  }
+
   async startCheckpointBranch(repoPath: string, tree: string, branch: string, expected: string,
     baseline: string, checkpoint: string, runId: string) {
     await this.assertTaskWorktree(repoPath, tree, branch);

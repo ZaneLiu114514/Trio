@@ -919,19 +919,23 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     perform: (worktree: string) => Promise<T>): Promise<T> {
     if (!policy.writable && !node.config.isolatedWorktree && !policy.allowedWritePrefixes?.length &&
       !policy.blockedWritePrefixes?.length && !node.config.postVerifyCommands?.length) return perform(cwd);
-    const base = await svc.git.commitAll(cwd, 'chore: workflow node baseline');
+    const visible = cwd === run.worktreePath;
+    const base = visible ? runtime.intermediateSha ?? activeRound()?.baseCommitSha ?? run.baselineSha
+      : await svc.git.commitAll(cwd, 'chore: workflow node baseline');
+    if (visible) await requireVersion(base);
     const child = await svc.git.createChildWorktree(run.repoPath, run.id, 'node-' + crypto.randomUUID().slice(0, 8), base);
     try {
       const result = await perform(child.worktreePath);
       await checkScope(child.worktreePath, base, policy);
       svc.signal.throwIfAborted();
-      await svc.git.commitAll(child.worktreePath, 'feat: ' + node.title);
-      const merge = await svc.git.mergeBranchIntoWorktree(cwd, child.branchName, 'merge: ' + node.title);
-      if (merge.conflicted) {
-        await svc.git.resetWorktreeToSha(cwd, base);
-        throw new Error(merge.conflictSummary);
+      const next = await svc.git.commitAll(child.worktreePath, 'feat: ' + node.title);
+      if (visible) {
+        await svc.git.applyWorkflowOutput(run.repoPath, cwd, run.integrationBranch, base, next, svc.signal);
+        runtime.intermediateSha = next;
+      } else {
+        const merge = await svc.git.mergeBranchIntoWorktree(cwd, child.branchName, 'merge: ' + node.title);
+        if (merge.conflicted) throw new Error(merge.conflictSummary);
       }
-      if (cwd === run.worktreePath) runtime.intermediateSha = await runGit(['rev-parse', 'HEAD'], cwd);
       return result;
     } finally {
       await svc.git.removeChildWorktree(run.repoPath, child.worktreePath, child.branchName);
@@ -978,7 +982,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         reworkFindings: writerFindings(node), projectMemoryBlock: memory(),
       }), { ...policy, cwd, attachments: attachments() }));
       record.directExecSummary = result;
-      runtime.intermediateSha = await svc.git.commitAll(run.worktreePath, `feat: ${node.title}`);
+      await requireVersion(runtime.intermediateSha ?? record.baseCommitSha);
     }
     (record.commanderDispatches ??= []).push({ step, neonDirective: directive, solSummary: '', approvedByCommander: false,
       workflowNodeId: node.id });
@@ -987,7 +991,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       done: workers.length ? undefined : true };
   }
 
-  async function coder(node: WorkflowNode, cwd: string, record: RoundExecutionRecord) {
+  async function coder(node: WorkflowNode, cwd: string, record: RoundExecutionRecord, deferPost: boolean) {
     const plan = planFor(node);
     const round = roundFor(node);
     const commands = into(node.id).filter((edge) => edge.targetPort === 'directive').flatMap((edge) => {
@@ -1011,7 +1015,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       cwd, ...policy, attachments: attachments(),
     });
     const output: Output = { workspace: await workspace(node), plan };
-    await postVerify(node, output, cwd);
+    if (!deferPost) await postVerify(node, output, cwd);
     await checkScope(cwd, before, policy);
     svc.signal.throwIfAborted();
     output.workspace!.sha = await svc.git.commitAll(cwd, `feat: ${node.title}`);
@@ -1050,58 +1054,66 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   }
 
   async function executeCoders(batch: WorkflowNode[]) {
-    const base = await svc.git.commitAll(run.worktreePath, 'chore: workflow writer baseline');
-    const childWorktrees: Array<{ branchName: string; worktreePath: string }> = [];
-    const settled = await Promise.allSettled(batch.map(async (node, index) => {
-      start(node);
-      const useChild = batch.length > 1 || node.config.isolatedWorktree || node.config.allowedWritePrefixes?.length || node.config.blockedWritePrefixes?.length || node.config.writable === false;
-      const child = useChild && await svc.git.createChildWorktree(run.repoPath, run.id, `graph-${index}`, base);
-      if (child) childWorktrees.push(child);
-      try {
-        const { summary, output } = await coder(node, child ? child.worktreePath : run.worktreePath, activeRound());
-        return { node, child, summary, output };
-      } catch (error) {
-        finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
-        throw error;
-      }
-    }));
+    const base = runtime.intermediateSha ?? activeRound().baseCommitSha;
+    await requireVersion(base);
+    const children: Array<{ branchName: string; worktreePath: string }> = [];
+    const create = async (label: string) => {
+      const child = await svc.git.createChildWorktree(run.repoPath, run.id, label + '-' + crypto.randomUUID().slice(0, 8), base);
+      children.push(child);
+      return child;
+    };
+    const parallel = batch.length > 1;
     try {
+      const settled = await Promise.allSettled(batch.map(async (node, index) => {
+        start(node);
+        try {
+          const child = await create('graph-' + index);
+          svc.signal.throwIfAborted();
+          const result = await coder(node, child.worktreePath, activeRound(), parallel);
+          return { node, child, ...result };
+        } catch (error) {
+          finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
+          throw error;
+        }
+      }));
       for (const result of settled) if (result.status === 'rejected') throw result.reason;
-      const outputs = settled.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
-      for (const { child, node } of outputs) {
-        if (!child) continue;
-        svc.signal.throwIfAborted();
-        const merge = await svc.git.mergeBranchIntoWorktree(run.worktreePath, child.branchName, `merge: ${node.title}`);
-        if (merge.conflicted) throw new Error(`「${node.title}」的并行改动发生冲突：${merge.conflictSummary}`);
-      }
+      const outputs = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       svc.signal.throwIfAborted();
-      const integratedSha = childWorktrees.length
-        ? await runGit(['rev-parse', 'HEAD'], run.worktreePath) : outputs[0].output.workspace!.sha;
+      // Keep all tentative writes, merge conflicts and verification output off the user's
+      // visible worktree. Never reset or clean that tree to roll back a failed batch.
+      let integratedSha = outputs[0].output.workspace!.sha;
+      if (parallel) {
+        const staging = await create('integrate');
+        for (const { child, node } of outputs) {
+          svc.signal.throwIfAborted();
+          const merge = await svc.git.mergeBranchIntoWorktree(staging.worktreePath, child.branchName, 'merge: ' + node.title);
+          if (merge.conflicted) throw new Error(`「${node.title}」的并行改动发生冲突：${merge.conflictSummary}`);
+        }
+        integratedSha = await runGit(['rev-parse', 'HEAD'], staging.worktreePath);
+        for (const { node, output } of outputs) {
+          if (!node.config.postVerifyCommands?.length) continue;
+          await postVerify(node, output, staging.worktreePath);
+          if (await runGit(['status', '--porcelain', '--untracked-files=no'], staging.worktreePath) ||
+              await runGit(['rev-parse', 'HEAD'], staging.worktreePath) !== integratedSha)
+            throw new Error(node.title + ' 后置校验改变了受跟踪文件，结果无效。');
+        }
+      }
+      await svc.git.applyWorkflowOutput(run.repoPath, run.worktreePath, run.integrationBranch, base, integratedSha, svc.signal);
       if (integratedSha !== base) refreshSiblingChecks(integratedSha, batch);
       runtime.intermediateSha = integratedSha;
       for (const { node, summary, output } of outputs) {
-        if (batch.length > 1 && node.config.postVerifyCommands?.length) {
-          // Validate the integrated output of parallel writers, not just one isolated branch.
-          output.workspace!.verifications = [];
-          delete output.verify_log;
-          await postVerify(node, output, run.worktreePath);
-          await requireVersion(integratedSha);
-        }
         output.workspace!.sha = integratedSha;
         out[node.id] = output;
         finish(node, 'passed', summary);
       }
     } catch (error) {
-      // Discard a partially integrated batch. The user repository and earlier checkpoints are outside this worktree.
-      await svc.git.resetWorktreeToSha(run.worktreePath, base);
-      runtime.intermediateSha = base;
       for (const node of batch) {
         delete out[node.id];
         if (run.nodeStates![node.id]?.status !== 'failed') finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
       }
       throw error;
     } finally {
-      await Promise.allSettled(childWorktrees.map((child) =>
+      await Promise.allSettled(children.map(child =>
         svc.git.removeChildWorktree(run.repoPath, child.worktreePath, child.branchName)));
     }
   }

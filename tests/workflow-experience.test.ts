@@ -1598,3 +1598,57 @@ test('方案审计的输出不可充当代码复核，检查发生在创建仓�
   assert.equal(app['db'].getRun(run.id)?.status, 'ready_to_merge');
   assert.ok(reviewed);
 });
+
+test('编码暂停、失败或正常返回时保留用户在可见沙箱写的草稿', async context => {
+  const { app, db, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  let mode = '';
+  context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: { cwd: string }) => {
+    const tree = db.getRun(id)!.worktreePath;
+    fs.writeFileSync(path.join(opts.cwd, 'model.txt'), 'model');
+    fs.writeFileSync(path.join(tree, 'original.txt'), 'edited');
+    fs.writeFileSync(path.join(tree, 'draft.md'), 'untracked');
+    if (mode === 'pause') {
+      app.pauseRun(id);
+      throw new DOMException('paused', 'AbortError');
+    }
+    if (mode === 'fail') throw new Error('synthetic failure');
+    return { finalText: 'done' };
+  });
+  for (mode of ['pause', 'fail', 'success']) {
+    const repoPath = path.join(root, mode);
+    fs.mkdirSync(repoPath);
+    fs.writeFileSync(path.join(repoPath, 'original.txt'), 'base');
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '写入 model.txt', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+    const row = await wait(id, mode === 'pause' ? 'paused' : 'failed');
+    assert.equal(fs.readFileSync(path.join(row.worktreePath, 'original.txt'), 'utf8'), 'edited');
+    assert.equal(fs.readFileSync(path.join(row.worktreePath, 'draft.md'), 'utf8'), 'untracked');
+    assert.equal(fs.existsSync(path.join(row.worktreePath, 'model.txt')), false);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], row.worktreePath), row.baselineSha);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+    assert.equal((await runGit(['worktree', 'list', '--porcelain'], repoPath)).split('worktree ').length, 3);
+  }
+});
+
+test('并行编码后置校验在合并两路输出后执行一次', async context => {
+  const { app, root, wait, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const first = graph.nodes.find(n => n.id === 'coder')!;
+  first.config.userPromptTemplate = 'WRITE_FIRST';
+  first.config.postVerifyCommands = ["node -e \"if(!require('fs').existsSync('second.txt'))process.exit(9)\""];
+  graph.nodes.push(makeWorkflowNode('coder', 'second', 0, 0, 'second', { userPromptTemplate: 'WRITE_SECOND' }));
+  graph.edges.push({ ...graph.edges.find(edge => edge.target === 'coder')!, id: 'second-in', target: 'second' },
+    { ...graph.edges.find(edge => edge.target === 'delivery')!, id: 'second-out', source: 'second' });
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string; userPrompt: string }) => {
+    fs.writeFileSync(path.join(opts.cwd, opts.userPrompt.includes('WRITE_FIRST') ? 'first.txt' : 'second.txt'), 'done');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'parallel-post'), instruction: 'update files',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const row = await wait(id, 'ready_to_merge');
+  assert.deepEqual(row.finalChangedFiles!.sort(), ['first.txt', 'second.txt']);
+  assert.equal(db.listEvents(id).filter(e => e.kind === 'command').length, 1);
+});

@@ -142,6 +142,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.errorMessage = secretVault.scrubText(run.id, run.errorMessage);
     }
     const persisted = this.db.getRun(run.id);
+    // Parallel nodes can finish with snapshots taken before the user edited the run.
+    if (persisted && (persisted.switchesRevision ?? 0) > (run.switchesRevision ?? 0)) {
+      run.switches = persisted.switches;
+      run.switchesRevision = persisted.switchesRevision;
+    }
     const persistedUsage = persisted?.usageMetrics;
     if ((persistedUsage?.stages?.length ?? 0) > (run.usageMetrics?.stages?.length ?? 0)) {
       run.usageMetrics = persistedUsage;
@@ -641,6 +646,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       ...run.switches,
       ...patch,
     };
+    run.switchesRevision = (run.switchesRevision ?? 0) + 1;
     this.broadcastRun(run);
     return run;
   }
@@ -871,6 +877,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       });
     }
     run.switches.maxReviewLoopsPerRound += 2;
+    run.switchesRevision = (run.switchesRevision ?? 0) + 1;
     run.status = 'executing_round';
     this.broadcastRun(run);
     void this.drivePipeline(runId);
@@ -1487,6 +1494,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           file: '(human-directive)', title: '中途插话转向指令', detail: combined.prompt, suggestedFix: combined.prompt,
         });
         run.switches.maxReviewLoopsPerRound += 1;
+        run.switchesRevision = (run.switchesRevision ?? 0) + 1;
       }
       record.status = 'executing';
       run.status = 'executing_round';

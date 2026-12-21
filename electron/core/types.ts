@@ -479,6 +479,7 @@ export interface TaskRun {
   errorMessage?: string;
   roleBindings: Record<RoleSlotId, RoleBinding>;
   switches: AutomationSwitches;
+  switchesRevision?: number;
   stageConfig: SessionStageConfig;
   plan?: ArchitecturePlan;
   planAuditHistory?: PlanAuditIteration[];

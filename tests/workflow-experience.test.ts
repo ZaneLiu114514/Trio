@@ -10,7 +10,8 @@ import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import type { RunStatus } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
 import { SCENARIOS } from '../electron/core/workflowCatalog.ts';
-import { WORKFLOW_TIER_CATALOG } from '../electron/core/workflowGraph.ts';
+import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG } from '../electron/core/workflowGraph.ts';
+import { executeWorkflowGraphRun } from '../electron/core/graphEngine.ts';
 import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 
 function setup(context: TestContext) {
@@ -34,6 +35,45 @@ function setup(context: TestContext) {
   }
   return { db, gitMgr, app, wait, root };
 }
+
+test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
+  const { app, db, root, gitMgr } = setup(context);
+  const id = 'budget';
+  const controller = new AbortController();
+  db.upsertRun({ id, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), repoPath: root,
+    worktreePath: root, sourceBranch: 'main', integrationBranch: 'task', baselineSha: '', topology: 'scheme_a',
+    instruction: '计算文档行数', status: 'planning', statusMessage: '', stageConfig: db.getConfig().defaultStageConfig,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, maxAgentCallsPerRun: 36 }, roleBindings: createDefaultRoleBindings(),
+    agentCallCount: 7, executionMode: 'workflow_graph', workflowGraph: structuredClone(BUILTIN_WORKFLOW_TEMPLATES[0]),
+    rounds: [], checkpoints: [], currentRoundIndex: 0 });
+  const stale = db.getRun(id)!;
+  let edited = false;
+  context.mock.method(gitMgr, 'buildRepoOverview', () => '');
+  await executeWorkflowGraphRun(db.getRun(id)!, {
+    git: gitMgr, signal: controller.signal, read: () => db.getRun(id)!, scrub: s => s, modelName: s => s,
+    log() {}, memory: () => '', onDelivery() {}, confirmSop() {}, notify() {}, dequeue: async () => false,
+    hasQueuedMessages: () => false, merge: async () => {},
+    publish: run => {
+      if (!controller.signal.aborted) app['broadcastRun'](run);
+      if (edited) controller.abort();
+    },
+    invoke: async turn => {
+      app['consumeCallBudget'](id, turn.slotId);
+      app.updateRunSwitches(id, { maxAgentCallsPerRun: 8 });
+      edited = true;
+      return { finalText: JSON.stringify({ rounds: [{ objective: 'test' }] }) };
+    },
+  }).catch(error => { if (error !== controller.signal.reason) throw error; });
+  assert.ok(edited && controller.signal.aborted);
+  assert.equal(db.getRun(id)!.switches.maxAgentCallsPerRun, 8);
+  app['broadcastRun'](stale);
+  assert.throws(() => app['consumeCallBudget'](id, 'planner'), /调用预算/);
+  assert.equal(db.getRun(id)!.agentCallCount, 8);
+  app.updateRunSwitches(id, { maxAgentCallsPerRun: 10 });
+  app['broadcastRun'](stale);
+  app['consumeCallBudget'](id, 'planner');
+  assert.equal(db.getRun(id)!.agentCallCount, 9);
+});
 
 for (const mode of ['normal', 'manual', 'sop'] as const) {
   test('撤销只接受当前分支上由本任务生成的合并提交 ' + mode, async context => {

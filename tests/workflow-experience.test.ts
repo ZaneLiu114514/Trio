@@ -1672,3 +1672,44 @@ test('回归工作流追问沿用已执行的计划命令并重新记录结果',
   assert.equal(followUp.deliveryEvidence?.commandStatus, 'passed');
   assert.notEqual(followUp.deliveryEvidence?.sha, start.deliveryEvidence?.sha);
 });
+
+test('旁路汇合和仅送入复核的校验失败都阻止交付，与连线顺序无关', async context => {
+  const { app, root, wait } = setup(context);
+  for (const mode of ['first', 'last', 'review']) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    graph.edges = graph.edges.filter(e => e.target !== 'delivery');
+    const link = (source: string, target: string, sourcePort = 'workspace', targetPort = sourcePort) =>
+      graph.edges.push({ id: 'e' + graph.edges.length, source, target, sourcePort, targetPort });
+    for (const [id, command] of [['good', 'git rev-parse HEAD'], ['bad', 'node -e "process.exit(9)"']]) {
+      graph.nodes.push(makeWorkflowNode('shell_verify', id, 0, 0, id, { commands: [command], usePlanVerificationCommands: false }));
+      link('coder', id);
+    }
+    if (mode === 'review') {
+      graph.nodes.push(makeWorkflowNode('reviewer', 'review'),
+        makeWorkflowNode('code_consensus_gate', 'gate'));
+      link('bad', 'review');
+      link('good', 'gate');
+      link('review', 'gate', 'verdict', 'verdicts');
+      link('gate', 'delivery');
+    } else {
+      graph.nodes.push({ ...makeWorkflowNode('shell_verify', 'join'), bypassed: true });
+      for (const id of mode === 'first' ? ['good', 'bad'] : ['bad', 'good']) link(id, 'join');
+      link('join', 'delivery');
+    }
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { autoMergeOnPass: true, requireVerification: true });
+    const repoPath = path.join(root, mode);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修改按钮文案', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: true, requirePlanApproval: false },
+      acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+    const row = await wait(id, 'waiting_human_arbitration');
+    assert.equal(row.workflowRuntime?.waiting?.kind, 'verify');
+    assert.equal(row.rounds[0].verificationStatus, 'failed');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+    if (mode !== 'review') assert.equal(row.workflowRuntime?.outputs.join.workspace?.verifications.length, 2);
+    await app.resolveHumanArbitration(id, 'force_pass_round');
+    const ready = await wait(id, 'ready_to_merge');
+    assert.equal(ready.rounds[0].verificationStatus, 'waived');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+  }
+});

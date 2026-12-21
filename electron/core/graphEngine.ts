@@ -770,7 +770,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const plan = upstream.find((value) => value.plan)?.plan;
     const workspace = upstream.find((value) => value.workspace)?.workspace;
     const task = upstream.find((value) => value.task)?.task;
-    return { done: true, plan, task, workspace, verify_log: verifications(node),
+    const logs = verifications(node);
+    return { done: true, plan, task, workspace: workspace && { ...workspace, verifications: logs }, verify_log: logs,
       directive: upstream.find((value) => value.directive)?.directive };
   }
 
@@ -1432,15 +1433,30 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       if (record.status === 'pending') record.status = 'executing';
       svc.publish(run);
       if (!await schedule(roundNodes)) return;
-      const checks = deliveries.flatMap(verifications);
+      // Verdict and directive ports do not carry workspace logs. Include every
+      // executed check in the active delivery subgraph, regardless of wiring order.
+      const checksFor = (delivery: WorkflowNode) => {
+        const ancestors = walk([delivery.id], false);
+        const logs = new Map<string, Verification>();
+        for (const node of roundNodes) {
+          if (!ancestors.has(node.id) || node.bypassed) continue;
+          for (const log of out[node.id]?.verify_log ?? []) logs.set(log.nodeId, log);
+        }
+        for (const log of verifications(delivery)) {
+          if (log.humanApproved || !logs.has(log.nodeId)) logs.set(log.nodeId, log);
+        }
+        return [...logs.values()];
+      };
+      const checks = deliveries.flatMap(checksFor);
       record.verificationSources = [...new Set(checks.flatMap(item => item.sources ?? []))];
       const failed = checks.filter(item => !item.passed && !item.skipped && !item.humanApproved);
       const missing = deliveries.filter(node => {
-        const logs = verifications(node);
+        const logs = checksFor(node);
         return !logs.length || logs.some(item => item.skipped);
       });
       const waived = runtime.finalForced?.includes('verify') || checks.some(item => item.humanApproved);
-      record.verificationStatus = waived ? 'waived' : failed.length ? 'failed' : missing.length ? 'skipped' : 'passed';
+      record.verificationStatus = failed.length && !runtime.finalForced?.includes('verify') ? 'failed'
+        : waived ? 'waived' : missing.length ? 'skipped' : 'passed';
       record.verificationSummary = [...new Set(checks.filter(item => !item.passed).map(item => item.text))].join('\n').slice(0, 2000)
         || (missing.length ? '本轮没有可用的终端验证记录。' : '终端校验通过。');
       if (!runtime.finalForced?.includes('verify') && (failed.length || missing.some(node => node.config.requireVerification))) {

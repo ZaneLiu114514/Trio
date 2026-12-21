@@ -88,6 +88,30 @@ test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不�
   assert.equal(rows.length, 221);
 });
 
+test('缺失沙箱只从核对过的任务分支恢复，追问保留原合并目标', async context => {
+  const { app, wait, repoPath, run } = await quickTask(context);
+  const git = (...args: string[]) => runGit(args, repoPath);
+  const sha = await git('rev-parse', run.integrationBranch);
+  const main = await git('rev-parse', 'main');
+  await git('switch', '-c', 'other');
+  await assert.rejects(app.mergeRunToMainRepo(run.id), /检出源分支/);
+  await git('worktree', 'remove', run.worktreePath);
+  await git('branch', '-f', run.integrationBranch, main);
+  await assert.rejects(app.submitFollowUp(run.id, { prompt: '继续' }), /无法核对/);
+  assert.equal(await git('rev-parse', run.integrationBranch), main);
+  await git('branch', '-f', run.integrationBranch, sha);
+  await app.submitFollowUp(run.id, { prompt: '再修改一次' });
+  const result = await wait(run.id, 'ready_to_merge');
+  assert.equal(result.sourceBranch, 'main');
+  assert.equal(result.baselineSha, run.baselineSha);
+  assert.equal(await git('merge-base', sha, run.integrationBranch), sha);
+  assert.ok(result.finalChangedFiles?.includes('frontend/direct.ts'));
+  await assert.rejects(app.mergeRunToMainRepo(run.id), /检出源分支/);
+  await git('switch', 'main');
+  assert.equal((await app.mergeRunToMainRepo(run.id)).status, 'completed_merged');
+  assert.equal(await git('rev-parse', 'other'), main);
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';

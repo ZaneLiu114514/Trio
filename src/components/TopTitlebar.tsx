@@ -145,7 +145,7 @@ export const TopTitlebar: React.FC<TopTitlebarProps> = ({
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-500/90 hover:bg-emerald-400 text-zinc-950 transition-colors"
           >
             <GitMerge className="w-3 h-3" />
-            合并回主分支
+            合并到 {activeRun.sourceBranch}
           </button>
         )}
 

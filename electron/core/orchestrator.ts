@@ -1003,7 +1003,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
     const realRepo = fs.realpathSync(initial.repoPath);
     const repoKey = process.platform === 'win32' ? realRepo.toLowerCase() : realRepo;
-    if (this.mergingRepos.has(repoKey) || this.editingSandboxes.has(runId)) {
+    if (this.mergingRepos.has(repoKey) || this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) {
       throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
     }
     this.mergingRepos.add(repoKey);
@@ -1293,20 +1293,18 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   }
 
   private async prepareIncrementalWorktree(run: TaskRun): Promise<string> {
-    const recreateFromMain =
-      run.status === 'completed_merged' ||
-      run.status === 'reverted' ||
-      !fs.existsSync(run.worktreePath);
+    const recreateFromMain = run.status === 'completed_merged' || run.status === 'reverted';
 
     const wt = await this.gitMgr.ensureIntegrationWorktree(
       run.repoPath,
       run.id,
       run.integrationBranch,
+      run.sourceBranch,
       recreateFromMain,
+      run.deliveryEvidence?.sha ?? run.rounds.at(-1)?.latestCommitSha,
     );
     this.mustGetRun(run.id);
 
-    run.sourceBranch = wt.sourceBranch;
     run.integrationBranch = wt.integrationBranch;
     run.worktreePath = wt.worktreePath;
     if (recreateFromMain) {

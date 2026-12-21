@@ -416,51 +416,49 @@ export class GitWorktreeManager {
     await runGit(['clean', '-fd'], worktreePath);
   }
 
-  /**
-   * Ensures an integration worktree exists for a run (recreating from current main HEAD
-   * when continuing after merge/revert or when the worktree folder is missing).
-   */
+  async assertTaskWorktree(repoPath: string, worktreePath: string, branch: string) {
+    const common = async (cwd: string) => fs.realpathSync(await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd));
+    if (!fs.lstatSync(path.join(worktreePath, '.git'), { throwIfNoEntry: false })?.isFile()
+      || await common(repoPath) !== await common(worktreePath)
+      || await runGit(['symbolic-ref', '--quiet', 'HEAD'], worktreePath) !== 'refs/heads/' + branch) {
+      throw new Error('沙箱与原任务仓库或分支不一致，请先核对工作树。');
+    }
+  }
+
   async ensureIntegrationWorktree(
-    repoPath: string,
-    runId: string,
-    integrationBranch: string,
-    recreateFromMainHead = false,
-  ): Promise<{
-    sourceBranch: string;
-    integrationBranch: string;
-    worktreePath: string;
-    headSha: string;
-  }> {
-    const { branch: sourceBranch, headSha: mainHeadSha } = await this.ensureGitRepository(repoPath);
+    repoPath: string, runId: string, integrationBranch: string, sourceBranch: string,
+    recreateFromMainHead: boolean, expectedSha?: string,
+  ) {
     const worktreePath = path.join(this.worktreesBaseDir, runId, 'integration');
+    const exists = fs.existsSync(worktreePath);
+    if (exists) await this.assertTaskWorktree(repoPath, worktreePath, integrationBranch);
 
-    const existsAndValid =
-      fs.existsSync(worktreePath) &&
-      (await runGit(['rev-parse', '--is-inside-work-tree'], worktreePath)
-        .then((v) => v.trim() === 'true')
-        .catch(() => false));
-
-    if (!recreateFromMainHead && existsAndValid) {
-      const headSha = await this.commitAll(worktreePath, 'chore: pre-followup snapshot');
-      return { sourceBranch, integrationBranch, worktreePath, headSha };
+    if (recreateFromMainHead) {
+      if (await runGit(['symbolic-ref', '--quiet', 'HEAD'], repoPath) !== 'refs/heads/' + sourceBranch)
+        throw new Error('请先在主仓库检出原任务分支 ' + sourceBranch + '，再开始下一轮。');
+      const headSha = await runGit(['rev-parse', 'HEAD'], repoPath);
+      // Keep the previous task ref intact even if a user added commits after delivery.
+      const nextBranch = 'ai-hub/task-' + runId.slice(0, 8) + '-' + crypto.randomUUID().slice(0, 8);
+      if (exists) await runGit(['worktree', 'remove', worktreePath], repoPath);
+      else await runGit(['worktree', 'prune'], repoPath);
+      fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+      await runGit(['worktree', 'add', '-b', nextBranch, worktreePath, headSha], repoPath);
+      return { integrationBranch: nextBranch, worktreePath, headSha };
     }
 
-    if (fs.existsSync(worktreePath)) {
-      await runGit(['worktree', 'remove', '--force', worktreePath], repoPath).catch(() => {
-        fs.rmSync(worktreePath, { recursive: true, force: true });
-      });
+    if (!exists) {
+      const tip = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath).catch(() => '');
+      if (!expectedSha || !tip || tip !== expectedSha)
+        throw new Error('沙箱缺失，无法核对原任务分支与交付提交。已保留分支，请先恢复原工作树。');
+      await runGit(['worktree', 'prune'], repoPath);
+      fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+      await runGit(['worktree', 'add', worktreePath, integrationBranch], repoPath);
+      if (await runGit(['rev-parse', 'HEAD'], worktreePath) !== tip)
+        throw new Error('恢复期间任务分支发生变化，请先核对工作树。');
+      return { integrationBranch, worktreePath, headSha: tip };
     }
-    await runGit(['worktree', 'prune'], repoPath).catch(() => {});
-
-    fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
-    await runGit(['worktree', 'add', '-B', integrationBranch, worktreePath, mainHeadSha], repoPath);
-
-    return {
-      sourceBranch,
-      integrationBranch,
-      worktreePath,
-      headSha: mainHeadSha,
-    };
+    const headSha = await this.commitAll(worktreePath, 'chore: pre-followup snapshot');
+    return { integrationBranch, worktreePath, headSha };
   }
 
   /**

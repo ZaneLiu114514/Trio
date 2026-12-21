@@ -478,7 +478,7 @@ function redact(text: string): string {
     .replace(/\b(?:sk-(?:proj-)?[\w-]{12,}|AIza[\w-]{20,}|(?:gh[pousr]_|github_pat_)[\w-]{16,}|xox[baprs]-[\w-]{12,}|AKIA[A-Z0-9]{16})\b/g, '[已移除凭据]')
     .replace(/\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{12,}\b/g, '[已移除凭据]')
     .replace(/\b(Bearer)\s+[\w.\-+/=]{8,}/gi, '$1 [已移除凭据]')
-    .replace(/((?:["']?\b[\w.-]*(?:api[_-]?key|token|password|secret|base[_-]?url)["']?\s*[:=]\s*))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)/gi, '$1[已移除敏感值]')
+    .replace(/((?:\b[\w.-]*(?:api[_-]?key|token|password|passwd|secret|base[_-]?url)|密码|密钥)["'`”’]?\s*[:=：]\s*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*"?|'(?:\\[^\r\n]|[^'\\\r\n])*'?|`(?:\\[^\r\n]|[^`\\\r\n])*`?|“[^”\r\n]*”?|‘[^’\r\n]*’?|[^\s,;，；]+)/gi, '$1[已移除敏感值]')
     .replace(/(?<![\w:/])(?:[a-z]:[\\/]|\\\\|file:\/\/\/|\/(?:home|Users|mnt|private|tmp|var|opt|workspaces?|repos?|root|code)\/)[^\s"'<>|;,]+/gi, '[已移除本地路径]');
 }
 

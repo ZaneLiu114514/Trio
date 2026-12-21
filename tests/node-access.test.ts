@@ -907,3 +907,29 @@ test('MCP 超长文本保留首尾和截断提示，支持多字节字符', asyn
   assert.equal(Buffer.from(result).toString('utf8'),result);
   assert.match(result,/^开始[\s\S]*已截断[\s\S]*结束$/);
 });
+
+test('工作流与节点的两种分享格式均移除中文、passwd 及转义引号标记的敏感值', t => {
+  const graph = graphWith([]);
+  const node = graph.nodes[1];
+  const labels = ['密码：“fixture first”','密钥=fiction-secondary','passwd="fixture third"',
+    JSON.stringify({password:'fiction"fixture fourth'}), "secret='fiction\\'fixture'", 'token=`fiction fixture`'];
+  const prompt = '请检查密码输入框\n' + labels.join('\n');
+  node.config.customPrompt = prompt;
+  const standalone = exportShareableNode(node, { description:prompt });
+  const workflow = exportShareableWorkflow(graph, { description:prompt });
+  for (const bundle of [standalone, workflow]) assert.doesNotMatch(bundle.json,/fixture|fiction/);
+  for (const value of [
+    ...[standalone.json, standalone.shareCode].map(raw => importShareableNode(raw).node.config.customPrompt!),
+    ...[workflow.json, workflow.shareCode].map(raw => importShareableWorkflow(raw).graph.nodes[1].config.customPrompt!),
+  ]) {
+    assert.match(value,/请检查密码输入框/);
+    assert.equal(value.split('[已移除敏感值]').length - 1,labels.length);
+    assert.doesNotMatch(value,/fixture|fiction/);
+  }
+  const {db} = local(t);
+  const skill = importNodeSkill(db,'# Test\n密码：“fixture sample”');
+  const attached = graphWith([skill]).nodes[1];
+  delete attached.config.mcpBindings;
+  delete attached.config.allowMcpTools;
+  assert.throws(() => exportShareableNode(attached, {includeResources:true}, [],collectShareResources(db,[attached])), /凭据/);
+});

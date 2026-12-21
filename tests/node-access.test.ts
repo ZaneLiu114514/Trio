@@ -698,3 +698,27 @@ test('MCP HTTP 会话失效后只重新读取一次完整列表，不重放工�
   assert.equal((await list()).connected, true);
   assert.equal(sequence, 5);
 });
+
+test('PowerShell 技能支持中文源码、参数及标准输入', { skip: process.platform !== 'win32' }, async t => {
+  const { db, dir } = local(t);
+  const root = path.join(dir, '中文技能');
+  mkdirSync(path.join(root, 'scripts'), {recursive:true});
+  writeFileSync(path.join(root, 'SKILL.md'), '# PowerShell test');
+  writeFileSync(path.join(root, 'scripts/error.ps1'), 'exit 7');
+  writeFileSync(path.join(root, 'scripts/试运行.ps1'),
+    '\uFEFFparam([string]$Name)\nWrite-Output ("你好|" + $Name + "|" + [Console]::In.ReadToEnd())');
+  const skill = importSkillPackage(db, await readSkillDirectory(root));
+  const binding = { ...ref(skill), scripts: skill.entries };
+  const value = await runSkill(db, binding, 'scripts/试运行.ps1', ['Trio 测试'], '中文输入');
+  assert.equal(value, '你好|Trio 测试|中文输入');
+  const node = graphWith([binding]).nodes[1];
+  delete node.config.allowMcpTools;
+  delete node.config.mcpBindings;
+  const share = exportShareableNode(node, {includeResources:true}, [], collectShareResources(db, [node]));
+  const other = local(t).db;
+  const shared = importShareableNode(share.shareCode);
+  const restored = applySharedResources(other, shared.node, shared.resources!, shared.bindings!);
+  const named = await runSkill(other, restored.config.skillRefs![0], 'scripts/试运行.ps1', ['-Name', '字面量 $name & 2'], '回传');
+  assert.equal(named, '你好|字面量 $name & 2|回传');
+  await assert.rejects(runSkill(db, binding, 'scripts/error.ps1'), /退出码 7/);
+});

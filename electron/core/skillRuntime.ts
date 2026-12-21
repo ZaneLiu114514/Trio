@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { HubDatabase } from './db.ts';
 import type { SkillTool } from './drivers/nodeTools.ts';
 import { NodeAccessError } from './nodeAccess.ts';
-import { defaultPython, stopCliProcess, nodePackageCommand, toolEnvironment } from './platform.ts';
+import { defaultPython, stopCliProcess, nodePackageCommand, powerShellUtf8, toolEnvironment } from './platform.ts';
 import { runtimePath, skillPackages } from './skillPackage.ts';
 import type { NodeSkill, NodeSkillRef } from './workflowGraph.ts';
 
@@ -22,7 +22,9 @@ async function materialize(skill: NodeSkill, folder: string) {
     const location = path.resolve(folder, file.path);
     if (!location.startsWith(folder + path.sep)) throw new Error('技能文件位置无效。');
     await fs.promises.mkdir(path.dirname(location), { recursive:true });
-    await fs.promises.writeFile(location, file.text, { flag:'wx', encoding:'utf8' });
+    // Windows PowerShell 5 reads scripts without a BOM using the system ANSI code page.
+    const bom = windows && file.path.endsWith('.ps1') && !file.text.startsWith('\uFEFF');
+    await fs.promises.writeFile(location, bom ? '\uFEFF' + file.text : file.text, { flag:'wx', encoding:'utf8' });
   }
 }
 
@@ -158,6 +160,18 @@ export async function runSkill(db: HubDatabase, ref: NodeSkillRef, name: string,
       ext === '.ps1' ? [windows ? 'powershell.exe' : 'pwsh', ['-NoProfile','-NonInteractive','-File']] :
       ext === '.sh' ? [windows ? 'bash.exe' : '/bin/sh', []] : ['node', []];
     resolvePackage(db, ref);
+    if (windows && ext === '.ps1') {
+      // Keep the script and its arguments out of command text. A separate file also
+      // preserves the original param block, #requires and $PSScriptRoot.
+      const launcher = path.join(work, '.trio-utf8.ps1');
+      await fs.promises.writeFile(launcher, [
+        powerShellUtf8,
+        '& $env:TRIO_SKILL_ENTRY @args',
+        'if (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }',
+      ].join('\r\n'), {flag:'wx'});
+      return await execute(bin, [...prefix, launcher, ...args], work, 60_000, signal, input,
+        { TRIO_SKILL_ENTRY:script, NODE_PATH: path.join(root, 'scripts', 'node_modules') });
+    }
     // Windows may resolve bash.exe to WSL. Both WSL and Git Bash understand a path relative to cwd.
     const entry = windows && ext === '.sh' ? './' + name : script;
     return await execute(bin, [...prefix, entry, ...args], work, 60_000, signal, input,

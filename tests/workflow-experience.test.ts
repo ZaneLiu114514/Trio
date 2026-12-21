@@ -113,7 +113,14 @@ for (const mode of ['normal', 'manual', 'sop'] as const) {
         finalText: JSON.stringify({ approved: true, passed: true, executiveSummary: 'OK' }),
       }));
       await app['driveDeepseekSopPipeline'](mode, new AbortController().signal, false, () => {}, () => {});
-    } else await app.mergeRunToMainRepo(mode);
+    } else {
+      let readyToAct = false;
+      app.on('run_updated', run => {
+        if (run.status === 'completed_merged') readyToAct = !app.isBusyForUpdate();
+      });
+      await app.mergeRunToMainRepo(mode);
+      assert.equal(readyToAct, true, '收到完成事件时仓库必须已解锁');
+    }
     const run = db.getRun(mode)!;
     assert.equal(run.status, 'completed_merged');
     if (mode !== 'normal') {
@@ -136,6 +143,7 @@ for (const mode of ['normal', 'manual', 'sop'] as const) {
       await gitMgr.commitAll(repoPath, 'test(git): 保留后续改动');
       const reverted = app.revertMergedRun(mode);
       await assert.rejects(app.revertMergedRun(mode), /正在处理/);
+      await assert.rejects(app.submitFollowUp(mode, { prompt: '追问' }), /正在处理/);
       assert.equal((await reverted).status, 'reverted');
       await assert.rejects(app.revertMergedRun(mode), /已撤销/);
       assert.ok(!fs.existsSync(path.join(repoPath, 'task.txt')));

@@ -1007,12 +1007,16 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
     this.mergingRepos.add(repoKey);
     this.editingSandboxes.add(runId);
+    let result: TaskRun;
     try {
-      return await this.mergeSandbox(initial);
+      result = await this.mergeSandbox(initial);
     } finally {
       this.mergingRepos.delete(repoKey);
       this.editingSandboxes.delete(runId);
     }
+    // Completion listeners may synchronously start a follow-up or undo the merge.
+    if (result.status === 'completed_merged') this.broadcastRun(result);
+    return result;
   }
 
   private requestFreshAcceptance(run: TaskRun) {
@@ -1103,7 +1107,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.activeStageSlot = undefined;
     if (!merged) {
       run.statusMessage = '任务分支已在主仓库中，本次未生成合并提交。';
-      this.broadcastRun(run);
       return run;
     }
     const mergedSha = merged.sha;
@@ -1115,7 +1118,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       '已合并回主分支',
       `隔离分支 ${run.integrationBranch} 已无损合并入 ${run.sourceBranch}，最新 Commit: ${mergedSha}`,
     );
-    this.broadcastRun(run);
     return run;
   }
 
@@ -1159,7 +1161,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }
     const realRepo = fs.realpathSync(run.repoPath);
     const key = process.platform === 'win32' ? realRepo.toLowerCase() : realRepo;
-    if (this.mergingRepos.has(key) || this.editingSandboxes.has(runId))
+    if (this.mergingRepos.has(key) || this.editingSandboxes.has(runId) ||
+        this.startingFollowUps.has(runId) || this.getRunQueue(runId).length)
       throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
     this.mergingRepos.add(key);
     this.editingSandboxes.add(runId);
@@ -1197,6 +1200,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     payload: { prompt: string; attachments?: ImageAttachment[]; pinnedFiles?: string[]; mode?: MidRunSendMode },
   ): Promise<TaskRun> {
     const run = this.mustGetRun(runId);
+    if (FOLLOW_UP_STATUSES.has(run.status) && this.editingSandboxes.has(runId))
+      throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
     const item: QueuedUserMessage = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),

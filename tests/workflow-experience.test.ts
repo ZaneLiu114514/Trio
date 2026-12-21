@@ -3160,3 +3160,53 @@ test('并行复核各自生成报告时按顺序收录并对最终版本重新�
   assert.equal(reviewed.filter(sha => sha === result.finalDiffSha).length, 2);
   for (const name of names) assert.equal(fs.readFileSync(path.join(result.worktreePath, name + '.txt'), 'utf8'), 'ok');
 });
+
+test('npm 子目录与工作区验收保护按实际启动目录解析脚本', async context => {
+  const { app, root, gitMgr, db } = setup(context);
+  for (const mode of ['prefix', 'workspace', 'cd']) {
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const edge = graph.edges.find(e => e.target === 'delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+    const command = mode === 'prefix' ? 'npm --prefix ui test'
+      : mode === 'workspace' ? 'npm test --workspace=web-check' : (process.platform === 'win32' ? 'cd ui; npm test' : 'cd ui && npm test');
+    graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '检查',
+      { commands: [command], usePlanVerificationCommands: false }));
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+    const repoPath = path.join(root, mode);
+    const shared = mode === 'workspace';
+    const checks = [shared ? 'scripts/cart check.cjs' : 'ui/scripts/cart check.cjs'];
+    const put = (cwd: string, expected: number) => {
+      for (const file of checks) {
+        fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive:true });
+        fs.writeFileSync(path.join(cwd, file), "require('node:assert').strictEqual(require(process.cwd() + '/../cart.js'), " + expected + ");\n");
+      }
+    };
+    put(repoPath, 2);
+    if (shared) fs.mkdirSync(path.join(repoPath, 'ui'));
+    fs.writeFileSync(path.join(repoPath, 'package.json'), JSON.stringify({name:'cart',private:true,workspaces:['ui']}));
+    fs.writeFileSync(path.join(repoPath, 'ui/package.json'), JSON.stringify({name:'web-check',private:true,
+      scripts: { test: shared ? 'node "../scripts/cart check.cjs"' : 'node "./scripts/cart check.cjs"' } }));
+    await runGit(['init', '-b', 'main'], repoPath);
+    fs.writeFileSync(path.join(repoPath, 'cart.js'), 'module.exports = 1;\n');
+    const base = await gitMgr.commitAll(repoPath, 'test(git): 建立回归断言');
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+      put(opts.cwd, 1);
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修复购物车总数', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: { criteria: '', command, compareBaseline: true },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    agent.mock.restore();
+    const run = db.getRun(id)!;
+    assert.equal(run.status, 'waiting_human_arbitration');
+    assert.equal(run.acceptanceBaseline?.status, 'failed', run.acceptanceBaseline?.output);
+    assert.match(run.acceptanceBaseline!.output, /AssertionError/);
+    assert.equal(run.rounds[0].verificationStatus, 'passed');
+    assert.deepEqual(run.deliveryEvidence?.changedChecks, checks.sort());
+    assert.equal(run.deliveryEvidence?.commandStatus, 'blocked');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), base);
+  }
+});

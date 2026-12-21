@@ -19,10 +19,36 @@ function scriptKey(file: string) {
   return process.platform === 'win32' || process.platform === 'darwin' ? key.toLowerCase() : key;
 }
 
-// Read literal script operands without evaluating shell code. Only the entry
-// script is a check, not its data arguments or a syntax check's source file.
-function scriptReferences(command: string, files: Set<string>, tasks: Set<string>) {
+type ScriptTask = (directory: string, name: string, workspaces: string[]) => void;
+
+function relativeTo(directory: string, file: string) {
+  return path.posix.join(directory, file.replace(/\\/g, '/'), '.');
+}
+
+function packageTask(exe: string, args: string[], directory: string, enqueue: ScriptTask) {
+  const words: string[] = [], selectors: string[] = [];
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    const item = args[i];
+    const [option, inline] = item.split('=', 2);
+    if (['--prefix', '--cwd', '--dir', '-C'].includes(option)) {
+      directory = relativeTo(directory, inline ?? args[++i] ?? '.');
+    } else if (['--workspace', '-w', '--filter', '-F'].includes(option) || (exe === 'yarn' && item === 'workspace')) {
+      selectors.push(inline ?? args[++i] ?? '*');
+    } else if (item === '--workspaces' || item === '--recursive' || item === '-r') {
+      selectors.push('*');
+    } else if (!item.startsWith('-')) words.push(item);
+  }
+  const [action, name] = words;
+  if (action === 'test' || (exe === 'npm' && (action === 't' || action === 'tst'))) enqueue(directory, 'test', selectors);
+  else if (action === 'run' || action === 'run-script') {
+    if (name) enqueue(directory, name, selectors);
+  } else if (exe !== 'npm' && action) enqueue(directory, action, selectors);
+}
+
+// Read literal script operands without evaluating any shell expressions.
+function scriptReferences(command: string, directory: string, files: Set<string>, enqueue: ScriptTask) {
   const tokens = command.match(/(?:[^\s"';&|]+|"[^"]*"|'[^']*')+|[;&|]+/g) ?? [];
+  const add = (file: string) => files.add(scriptKey(relativeTo(directory, file)));
   let words: string[] = [];
   for (const token of [...tokens, ';']) {
     if (!/^[;&|]+$/.test(token)) {
@@ -33,15 +59,16 @@ function scriptReferences(command: string, files: Set<string>, tasks: Set<string
     const [entry, ...args] = words;
     words = [];
     const exe = path.posix.basename(entry.replace(/\\/g, '/')).replace(/\.(exe|cmd)$/i, '').toLowerCase();
+    if (['cd', 'chdir', 'set-location'].includes(exe) && args.length) {
+      directory = relativeTo(directory, args.at(-1)!);
+      continue;
+    }
     if (['npm', 'yarn', 'pnpm'].includes(exe)) {
-      const [action, name] = args.filter(item => !item.startsWith('-'));
-      if (action === 'test' || (exe === 'npm' && action === 't')) tasks.add('test');
-      else if (action === 'run' || action === 'run-script') { if (name) tasks.add(name); }
-      else if (exe !== 'npm' && action) tasks.add(action);
+      packageTask(exe, args, directory, enqueue);
       continue;
     }
     if (!/^(?:node|python(?:3(?:\.\d+)?)?|py|bash|sh|ruby|php|pwsh|powershell|tsx|ts-node|bun|deno)$/.test(exe)) {
-      files.add(scriptKey(entry));
+      add(entry);
       continue;
     }
     let multiple = false;
@@ -50,7 +77,7 @@ function scriptReferences(command: string, files: Set<string>, tasks: Set<string
       if (['-e', '-c', '-p', '--check', '--eval', '--print', '-Command'].includes(arg)) break;
       if (arg === '--test') multiple = true;
       if (/^(?:-r|--require|--import|--loader|--experimental-loader)$/.test(arg)) {
-        if (args[i + 1]) files.add(scriptKey(args[++i]));
+        if (args[i + 1]) add(args[++i]);
         continue;
       }
       if (/^(?:-X|-W|--test-name-pattern|--test-reporter|-ExecutionPolicy)$/i.test(arg)) {
@@ -58,25 +85,50 @@ function scriptReferences(command: string, files: Set<string>, tasks: Set<string
         continue;
       }
       if (arg.startsWith('-')) continue;
-      files.add(scriptKey(arg));
+      add(arg);
       if (!multiple) break;
     }
   }
 }
 
 async function acceptanceScripts(command: string, cwd: string, sha: string) {
-  const files = new Set<string>(), tasks = new Set<string>();
-  scriptReferences(command, files, tasks);
-  if (!tasks.size) return files;
-  // Use only the committed manifest, never a local edit. A Set also terminates
-  // cycles in package scripts while visiting nested run commands.
-  const raw = await runGit(['show', sha + ':package.json'], cwd).catch(() => '');
-  let scripts: Record<string, unknown> | undefined;
-  try { scripts = JSON.parse(raw.replace(/^\uFEFF/, '')).scripts; } catch { return files; }
-  for (const task of tasks) {
-    for (const name of ['pre' + task, task, 'post' + task]) {
-      const definition = scripts?.[name];
-      if (typeof definition === 'string') scriptReferences(definition, files, tasks);
+  const files = new Set<string>();
+  const requests = new Map<string, { directory: string; task: string; selectors: string[] }>();
+  const enqueue: ScriptTask = (directory, task, selectors) => {
+    const key = JSON.stringify([directory, task, selectors]);
+    if (!requests.has(key)) requests.set(key, { directory, task, selectors });
+  };
+  scriptReferences(command, '.', files, enqueue);
+  if (!requests.size) return files;
+  // Resolve each workspace by its manifest, even if the changed check is a
+  // shared script outside the workspace. Read each manifest at most once.
+  const manifestPaths = (await runGit(['ls-files', '--cached', '-z', '--', 'package.json', '*/package.json'], cwd))
+    .split('\0').filter(Boolean);
+  const manifests = new Map<string, { name?: string; scripts?: Record<string, unknown> }>();
+  const visited = new Set<string>();
+  for (const { directory, task, selectors } of requests.values()) {
+    const base = scriptKey(directory);
+    for (const file of manifestPaths) {
+      const folder = path.posix.dirname(file);
+      const key = scriptKey(folder);
+      if (selectors.length) {
+        if (base !== '.' && key !== base && !key.startsWith(base + '/')) continue;
+      } else if (key !== base) continue;
+      const id = JSON.stringify([key, task]);
+      if (visited.has(id)) continue;
+      if (!manifests.has(key)) {
+        const raw = await runGit(['show', sha + ':' + file], cwd);
+        try { manifests.set(key, JSON.parse(raw.replace(/^\uFEFF/, '')) ?? {}); }
+        catch { continue; }
+      }
+      const { name, scripts } = manifests.get(key)!;
+      if (selectors.length && !selectors.some(value => value === '*' || value === name
+        || scriptKey(relativeTo(directory, value)) === key)) continue;
+      visited.add(id);
+      for (const step of ['pre' + task, task, 'post' + task]) {
+        const definition = scripts?.[step];
+        if (typeof definition === 'string') scriptReferences(definition, folder, files, enqueue);
+      }
     }
   }
   return files;
@@ -102,8 +154,9 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
   const cwd = run.worktreePath;
   const sha = await runGit(['rev-parse', 'HEAD'], cwd);
   const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
-  const scripts = await acceptanceScripts(run.acceptance?.command ?? '', cwd, sha);
-  const changedChecks = changes.split('\0').filter(file => checkPath(file) || scripts.has(scriptKey(file)));
+  const paths = changes.split('\0').filter(Boolean);
+  const scripts = paths.length ? await acceptanceScripts(run.acceptance?.command ?? '', cwd, sha) : new Set<string>();
+  const changedChecks = paths.filter(file => checkPath(file) || scripts.has(scriptKey(file)));
   const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',
     decision: run.acceptance?.criteria ? 'pending' : 'not_required' };
   if (!run.acceptance?.command) return evidence;

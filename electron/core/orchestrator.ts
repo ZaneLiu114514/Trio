@@ -1536,10 +1536,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
   private async startIncrementalFollowUpRound(run: TaskRun, item: QueuedUserMessage): Promise<TaskRun> {
     const runId = run.id;
+    // The new prompt was masked on this in-memory copy before the pipeline stopped.
+    const maskedCount = run.maskedSecretsCount ?? 0;
     this.startingFollowUps.add(runId);
     try {
       await this.pipelineStops.get(runId);
       run = this.mustGetRun(runId);
+      if (maskedCount > (run.maskedSecretsCount ?? 0)) run.maskedSecretsCount = maskedCount;
       const base = await this.prepareIncrementalWorktree(run);
       const followUpNum = (run.followUps?.length ?? 0) + 1;
       const round = this.appendIncrementalRound(run, item, base, `Follow-up #${followUpNum} · 增量迭代`);

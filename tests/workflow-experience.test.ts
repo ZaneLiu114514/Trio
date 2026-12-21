@@ -2363,3 +2363,20 @@ test('定时 SOP 运行中删除或撤权后停止派发，不回写旧剧本和
     agent.mock.restore();
   }
 });
+
+test('待合并时直接追加含脱敏字段的消息要保留计数并禁用节点缓存', async context => {
+  const { app, root, wait } = setup(context);
+  const { id } = await app.createAndStartRun({ instruction: '修改按钮颜色', repoPath: path.join(root, 'mask-follow-up'),
+    workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!), topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  const ready = await wait(id, 'ready_to_merge');
+  assert.ok(ready.workflowRuntime?.cache);
+  await app.submitFollowUp(id, { prompt: '核对示例 password: ' + 'demo_placeholder' });
+  const changed = await wait(id, 'ready_to_merge');
+  assert.ok(changed.followUps?.at(-1)?.prompt.includes('$HUB_SECRET_'));
+  assert.equal(changed.maskedSecretsCount, 1);
+  assert.equal(changed.workflowRuntime?.cache, undefined);
+  assert.ok(!JSON.stringify(changed).includes('demo_placeholder'));
+  await assert.rejects(app.rerunWorkflowNode(id, 'coder'), /缓存已失效/);
+});

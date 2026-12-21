@@ -1207,6 +1207,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       await this.gitMgr.assertDeliveryBase(run.repoPath, run.baselineSha, upstream, sha);
       this.emitTelemetry(run, 'executor_lead', 'phase', '主仓库合并已撤销，正在沙箱内变基',
         '将任务分支变基到 ' + run.sourceBranch + ' (' + upstream.slice(0, 8) + ')。');
+      if (error.snapshot) {
+        await this.gitMgr.detachDeliverySnapshot(run.repoPath, run.worktreePath, run.integrationBranch, sha, error.snapshot);
+      }
+      let rebasedBranch: string | undefined;
       try {
         let files = await this.gitMgr.rebaseWorktreeOnto(run.worktreePath, upstream);
         while (files.length) {
@@ -1235,8 +1239,16 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           }
           files = await this.gitMgr.completeRebaseAfterResolve(run.worktreePath, files);
         }
+        if (error.snapshot) {
+          rebasedBranch = 'ai-hub/task-' + run.id.slice(0, 8) + '-' + crypto.randomUUID().slice(0, 8);
+          await runGit(['switch', '--no-overwrite-ignore', '-c', rebasedBranch], run.worktreePath);
+        }
       } catch (rebaseError) {
         await this.gitMgr.abortRebase(run.worktreePath);
+        if (error.snapshot && await runGit(['rev-parse', 'HEAD'], run.worktreePath) === error.snapshot &&
+            await runGit(['rev-parse', 'refs/heads/' + run.integrationBranch], run.repoPath) === sha) {
+          await runGit(['switch', '--no-overwrite-ignore', run.integrationBranch], run.worktreePath);
+        }
         if (rebaseError instanceof Error && rebaseError.name === 'AbortError') {
           const latest = this.mustGetRun(run.id);
           if (latest.status === 'paused') return latest;
@@ -1245,6 +1257,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         throw rebaseError;
       }
       run = this.mustGetRun(run.id);
+      if (rebasedBranch) run.integrationBranch = rebasedBranch;
       this.resetBaseline(run, upstream);
       // The old per-round commits no longer describe the rebased history. Keep
       // prior rounds as history and recheck the whole delivery against upstream.

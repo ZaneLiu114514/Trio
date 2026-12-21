@@ -130,7 +130,13 @@ export async function runShellVerification(
   };
 }
 
-export class MainMergeConflict extends Error {}
+export class MainMergeConflict extends Error {
+  snapshot?: string;
+  constructor(message: string, snapshot?: string, options?: ErrorOptions) {
+    super(message, options);
+    this.snapshot = snapshot;
+  }
+}
 
 function validateRelativeFile(relativePath: string) {
   const relative = relativePath.replaceAll('\\', '/');
@@ -633,9 +639,7 @@ export class GitWorktreeManager {
     let taskSha = await runGit(['rev-parse', '--verify', 'refs/heads/' + integrationBranch], repoPath);
     if (taskSha !== expectedTaskSha) throw new Error('任务分支已变化，请核对沙箱后重新合并。');
     await this.assertDeliveryBase(repoPath, baselineSha, sourceSha, taskSha);
-    if (requireAcceptance && await runGit(['merge-base', sourceSha, taskSha], repoPath) !== sourceSha) {
-      throw new MainMergeConflict('主分支已更新，需要重新验收。');
-    }
+    const needsRecheck = requireAcceptance && await runGit(['merge-base', sourceSha, taskSha], repoPath) !== sourceSha;
     // A discard restores the tree by appending a commit. Merging that entire
     // branch would leave discarded drafts reachable from the source branch.
     const discarded = await runGit(['log', '-1', '--format=%H', '--grep=^chore: discard ', baselineSha + '..' + taskSha], repoPath);
@@ -643,6 +647,8 @@ export class GitWorktreeManager {
       if (await runGit(['merge-base', sourceSha, taskSha], repoPath) === taskSha) return;
       taskSha = await this.deliverySnapshot(repoPath, baselineSha, taskSha);
     }
+    const snapshot = discarded ? taskSha : undefined;
+    if (needsRecheck) throw new MainMergeConflict('主分支已更新，需要重新验收。', snapshot);
     await this.protectIgnoredFiles(repoPath, sourceSha, taskSha);
     if (await this.currentSourceBranch(repoPath) !== sourceBranch || await runGit(['rev-parse', 'HEAD'], repoPath) !== sourceSha)
       throw new Error('主分支在合并检查期间发生变化，请核对后重试。');
@@ -656,7 +662,7 @@ export class GitWorktreeManager {
         } finally {
           await runGit(['merge', '--abort'], repoPath);
         }
-        if (conflicts.length) throw new MainMergeConflict(conflicts.join('\n'), { cause: error });
+        if (conflicts.length) throw new MainMergeConflict(conflicts.join('\n'), snapshot, { cause: error });
       }
       throw error;
     }
@@ -687,6 +693,16 @@ export class GitWorktreeManager {
       if (conflicts.length) return conflicts;
       throw error;
     }
+  }
+
+  async detachDeliverySnapshot(repo: string, tree: string, branch: string, expected: string, snapshot: string) {
+    await this.assertTaskWorktree(repo, tree, branch);
+    if (await runGit(['rev-parse', 'HEAD'], tree) !== expected ||
+        await runGit(['status', '--porcelain', '--untracked-files=all'], tree) ||
+        await runGit(['rev-parse', expected + '^{tree}'], tree) !== await runGit(['rev-parse', snapshot + '^{tree}'], tree))
+      throw new Error('沙箱版本已变化，不能变基交付快照。请核对后重试。');
+    // Rebase only the net changes. Retain the old task ref, including drafts.
+    await runGit(['switch', '--no-overwrite-ignore', '--detach', snapshot], tree);
   }
 
   async rebaseWorktreeOnto(worktreePath: string, upstreamSha: string): Promise<string[]> {

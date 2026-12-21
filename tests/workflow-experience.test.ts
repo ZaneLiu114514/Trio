@@ -3533,3 +3533,85 @@ test('模块入口和独立选项取值不能掩盖验收脚本的变化', async
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), fix ? run.mergedCommitSha : base);
   }
 });
+
+test('主线更新已剔除文件后自动变基只重放保留的交付内容', async context => {
+  const { app, root, gitMgr, wait, db } = setup(context);
+  const repoPath = path.join(root, 'discard-rebase');
+  fs.mkdirSync(repoPath);
+  await runGit(['init', '-b', 'main'], repoPath);
+  const write = (cwd: string, name: string, value: string) => fs.writeFileSync(path.join(cwd, name), value + '\n');
+  const draft = (cwd: string) => fs.readFileSync(path.join(cwd, 'draft.txt'), 'utf8').trim();
+  write(repoPath, 'draft.txt', 'original');
+  write(repoPath, 'keep.txt', 'original');
+  await gitMgr.commitAll(repoPath, 'test(git): 建立剔除样本');
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '检查',
+    { commands: ['git rev-parse HEAD'], usePlanVerificationCommands: false }));
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+  const coder = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    write(opts.cwd, 'draft.txt', 'unwanted');
+    write(opts.cwd, 'keep.txt', 'wanted');
+    return { finalText: 'done' };
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '保留必要修改', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    acceptance: { criteria: '', command: 'git grep -E "(original|mainupdate)" -- draft.txt' },
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+  const initial = await wait(id, 'waiting_human_arbitration');
+  const { run } = await app.discardRunFile(id, 'draft.txt', initial.finalDiffSha);
+  assert.equal(run.status, 'paused');
+  assert.deepEqual(run.finalChangedFiles, ['keep.txt']);
+  write(repoPath, 'draft.txt', 'mainupdate');
+  const upstream = await gitMgr.commitAll(repoPath, 'test(git): 主线更新已剔除的文件');
+  await app.resumeRun(id);
+  await app['pipelineStops'].get(id);
+  const rebased = db.getRun(id)!;
+  assert.equal(draft(run.worktreePath), 'mainupdate');
+  assert.deepEqual(rebased.finalChangedFiles, ['keep.txt']);
+  assert.notEqual(rebased.integrationBranch, run.integrationBranch);
+  assert.equal(rebased.status, 'paused');
+  await app.resumeRun(id);
+  await app['pipelineStops'].get(id);
+  const merged = db.getRun(id)!;
+  assert.equal(merged.status, 'completed_merged');
+  assert.equal(draft(repoPath), 'mainupdate');
+  assert.deepEqual(merged.finalChangedFiles, ['keep.txt']);
+  assert.equal(merged.mergeParents?.sourceSha, upstream);
+  assert.equal(coder.mock.callCount(), 1);
+  assert.equal(await runGit(['rev-parse', run.integrationBranch], repoPath), run.finalDiffSha);
+  assert.equal((await app.revertMergedRun(id)).status, 'reverted');
+  assert.equal(await runGit(['diff', '--name-only', upstream, 'HEAD'], repoPath), '');
+});
+
+test('部分剔除后变基失败恢复原任务分支，重新尝试只处理保留的文件', async context => {
+  const { run, repoPath, app, gitMgr, db } = await quickTask(context);
+  const tree = run.worktreePath;
+  for (const file of ['scratch.txt', 'approved.txt']) fs.writeFileSync(path.join(tree, file), 'draft\n');
+  const fresh = await app.mergeRunToMainRepo(run.id, run.finalDiffSha);
+  const { run: ready } = await app.discardRunFile(run.id, 'scratch.txt', fresh.finalDiffSha);
+  fs.writeFileSync(path.join(repoPath, 'scratch.txt'), 'upstream\n');
+  fs.writeFileSync(path.join(repoPath, 'approved.txt'), 'independent\n');
+  const upstream = await gitMgr.commitAll(repoPath, 'test(git): 制造与保留文件的冲突');
+  const mock = context.mock.method(gitMgr, 'resolveSimulatedRebaseConflicts', (_cwd: string, files: string[]) => {
+    assert.deepEqual(files, ['approved.txt']);
+    throw new Error('冲突处理未完成');
+  });
+  await assert.rejects(app.mergeRunToMainRepo(run.id, ready.finalDiffSha), /冲突处理未完成/);
+  assert.equal(mock.mock.callCount(), 1);
+  mock.mock.restore();
+  assert.equal(await runGit(['branch', '--show-current'], tree), ready.integrationBranch);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], tree), ready.finalDiffSha);
+  assert.equal(await runGit(['status', '--porcelain'], tree), '');
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), upstream);
+  assert.equal(db.getRun(run.id)!.integrationBranch, ready.integrationBranch);
+  const retry = await app.mergeRunToMainRepo(run.id, ready.finalDiffSha);
+  assert.equal(retry.status, 'ready_to_merge');
+  assert.ok(!retry.finalChangedFiles!.includes('scratch.txt'));
+  assert.equal(fs.readFileSync(path.join(tree, 'scratch.txt'), 'utf8').trim(), 'upstream');
+  assert.equal(await runGit(['rev-parse', ready.integrationBranch], repoPath), ready.finalDiffSha);
+  assert.equal((await app.mergeRunToMainRepo(run.id, retry.finalDiffSha)).status, 'completed_merged');
+  assert.equal(fs.readFileSync(path.join(repoPath, 'scratch.txt'), 'utf8').trim(), 'upstream');
+});

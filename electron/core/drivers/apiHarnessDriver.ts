@@ -595,7 +595,11 @@ async function runOpenAiCompatibleLoop(
       messages.push({
         role: 'tool',
         tool_call_id: call.id,
-        content: execResult.result,
+        // The compatible protocol carries tool data as text. Preserve both
+        // fields even when a valid result is identical to an error message.
+        content: call.function.name.startsWith('mcp__') || call.function.name.startsWith('trio_skill_')
+          ? JSON.stringify({ result: execResult.result, isError: Boolean(execResult.isError) })
+          : execResult.result,
       });
     }
   }

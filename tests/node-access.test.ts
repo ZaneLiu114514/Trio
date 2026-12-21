@@ -202,7 +202,7 @@ async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatib
   const { dir, db } = local(t);
   const calls: Array<[string, string, string?]> = [];
   const models: any[] = [];
-  const state: { request?: string[]; beforeReply?: () => void; list?: (cursor?: string) => unknown } = {};
+  const state: { answer?: unknown; request?: string[]; beforeReply?: () => void; list?: (cursor?: string) => unknown } = {};
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
@@ -212,7 +212,7 @@ async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatib
       calls.push([req.url!, body.method, body.params?.name]);
       const result = body.method === 'tools/list'
         ? state.list?.(body.params?.cursor) ?? { tools: ['lookup', 'report'].map(name => ({ name, inputSchema: { type:'object', properties:{} } })) }
-        : body.method === 'tools/call' ? { content:[{ type:'text', text:'received-test-result' }] } : {};
+        : body.method === 'tools/call' ? state.answer ?? { content:[{ type:'text', text:'received-test-result' }] } : {};
       return reply({ id:body.id, jsonrpc:'2.0', result });
     }
     models.push(body);
@@ -773,4 +773,21 @@ test('两个工作流中同 ID 的节点可独立保存、更新和删除，旧�
     const left = reopened.saveConfig({ savedCustomNodes: stored.filter(n => n.id !== two.id) });
     assert.deepEqual(left.savedCustomNodes?.map(n => n.title), ['旧节点','新回归']);
   } finally { reopened.close(); }
+});
+
+test('OpenAI 兼容通道区分相同文本的 MCP 成功和错误结果', async t => {
+  const { opts, models, state, calls } = await loopback(t);
+  const received: string[] = [];
+  for (const isError of [true, false]) {
+    state.answer = { content: [{ type:'text', text:'0' }], isError };
+    state.request = ['mcp__catalog__lookup'];
+    const res = await invokeRoleAgent(opts);
+    assert.equal(res.finalText, 'done');
+    const reply = models.at(-1).messages.at(-1);
+    assert.equal(reply.role, 'tool');
+    assert.equal(reply.tool_call_id, 't0');
+    received.push(reply.content);
+  }
+  assert.equal(calls.filter(([, method]) => method === 'tools/call').length, 2);
+  assert.deepEqual(received.map(text => JSON.parse(text)), [{result:'0', isError:true}, {result:'0', isError:false}]);
 });

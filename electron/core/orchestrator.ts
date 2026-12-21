@@ -955,7 +955,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       throw new Error(`Checkpoint not found: ${stageKey}`);
     }
     const cp = run.checkpoints[cpIndex];
-    const expected = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.checkpoints.at(-1)?.gitSha ?? run.baselineSha;
+    const runtime = run.workflowRuntime;
+    const intermediate = runtime?.roundIndex === run.currentRoundIndex ? runtime.intermediateSha : undefined;
+    const expected = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? intermediate ?? run.checkpoints.at(-1)?.gitSha ?? run.baselineSha;
     run.integrationBranch = await this.gitMgr.startCheckpointBranch(run.repoPath, run.worktreePath,
       run.integrationBranch, expected, run.baselineSha, cp.gitSha, run.id);
     run.checkpoints = run.checkpoints.slice(0, cpIndex + 1);

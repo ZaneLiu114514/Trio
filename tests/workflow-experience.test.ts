@@ -426,6 +426,37 @@ test('自定义编码模板接收所属轮次的追问，默认与自定义终�
   }
 });
 
+test('终端校验未过时允许重跑已记录的编码提交，仍拒绝后来手工提交', async context => {
+  const { app, root, wait, gitMgr } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify',
+    { commands: ['node -e "process.exit(9)"'], usePlanVerificationCommands: false }));
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verify-delivery', source: 'verify', target: 'delivery' });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'intermediate'), instruction: '修改按钮颜色',
+    topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: false } });
+  const first = await wait(id, 'waiting_human_arbitration');
+  assert.equal(first.workflowRuntime?.waiting?.kind, 'verify');
+  const own = await runGit(['rev-parse', 'HEAD'], first.worktreePath);
+  assert.notEqual(own, first.baselineSha);
+  assert.equal(first.workflowRuntime?.intermediateSha, own);
+  assert.equal(first.finalDiffSha, undefined);
+  assert.ok(!first.checkpoints.some(item => item.stageKey === 'round_1_done'));
+  await app.rerunFromCheckpoint(id, 'baseline');
+  const replay = await wait(id, 'waiting_human_arbitration');
+  assert.equal(replay.workflowRuntime?.waiting?.kind, 'verify');
+  assert.notEqual(replay.integrationBranch, first.integrationBranch);
+  assert.equal(await runGit(['rev-parse', first.integrationBranch], first.repoPath), own);
+  const local = path.join(replay.worktreePath, 'manual.txt');
+  fs.writeFileSync(local, 'manual');
+  const manual = await gitMgr.commitAll(replay.worktreePath, 'test(git): 添加验证期间的手工提交');
+  await assert.rejects(app.rerunFromCheckpoint(id, 'baseline'), /提交已经变化/);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], replay.worktreePath), manual);
+  assert.equal(fs.readFileSync(local, 'utf8'), 'manual');
+});
+
 test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
   const { db, app, run } = await quickTask(context);
   db.upsertRun({ ...run, status: 'executing_round' });

@@ -49,6 +49,8 @@ export interface WorkflowRuntime {
   guidance?: string;
   finalForced?: string[];
   deliveryReviewSha?: string;
+  /** Integrated writer output awaiting this round's verification. Never a delivery or a passed checkpoint. */
+  intermediateSha?: string;
 }
 
 type ModelTurn = Pick<RoleTurnOptions, 'systemPrompt' | 'userPrompt'>;
@@ -178,6 +180,7 @@ function resetRound(runtime: WorkflowRuntime, ids: Iterable<string>, roundIndex:
   runtime.decision = undefined;
   runtime.guidance = undefined;
   runtime.deliveryReviewSha = undefined;
+  runtime.intermediateSha = undefined;
   runtime.finalForced = [];
   runtime.roundIndex = roundIndex;
 }
@@ -295,6 +298,7 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string) {
   run.checkpoints = run.checkpoints.filter(checkpoint => checkpoint.stageKey !== `round_${record.roundIndex}_done`);
   run.activeNodeIds = [];
   runtime.deliveryReviewSha = undefined;
+  runtime.intermediateSha = sha;
   run.finalDiffSha = undefined;
   run.finalAudit = undefined;
   run.finalDiffPatch = undefined;
@@ -819,6 +823,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         await svc.git.resetWorktreeToSha(cwd, base);
         throw new Error(merge.conflictSummary);
       }
+      if (cwd === run.worktreePath) runtime.intermediateSha = await runGit(['rev-parse', 'HEAD'], cwd);
       return result;
     } finally {
       await svc.git.removeChildWorktree(run.repoPath, child.worktreePath, child.branchName);
@@ -865,7 +870,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         reworkFindings: writerFindings(node), projectMemoryBlock: memory(),
       }), { ...policy, cwd, attachments: attachments() }));
       record.directExecSummary = result;
-      await svc.git.commitAll(run.worktreePath, `feat: ${node.title}`);
+      runtime.intermediateSha = await svc.git.commitAll(run.worktreePath, `feat: ${node.title}`);
     }
     (record.commanderDispatches ??= []).push({ step, neonDirective: directive, solSummary: '', approvedByCommander: false,
       workflowNodeId: node.id });
@@ -901,7 +906,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     await postVerify(node, output, cwd);
     await checkScope(cwd, before, policy);
     svc.signal.throwIfAborted();
-    await svc.git.commitAll(cwd, `feat: ${node.title}`);
+    output.workspace!.sha = await svc.git.commitAll(cwd, `feat: ${node.title}`);
     for (const edge of into(node.id).filter((edge) => edge.targetPort === 'directive')) {
       const dispatch = record.commanderDispatches?.findLast((entry) => entry.workflowNodeId === edge.source);
       if (dispatch) dispatch.solSummary = [dispatch.solSummary, `${node.title}: ${summary}`].filter(Boolean).join('\n');
@@ -936,8 +941,11 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         if (merge.conflicted) throw new Error(`「${node.title}」的并行改动发生冲突：${merge.conflictSummary}`);
       }
       svc.signal.throwIfAborted();
+      const integratedSha = childWorktrees.length
+        ? await runGit(['rev-parse', 'HEAD'], run.worktreePath) : outputs[0].output.workspace!.sha;
+      runtime.intermediateSha = integratedSha;
       for (const { node, summary, output } of outputs) {
-        output.workspace!.sha = (await runGit(['rev-parse', 'HEAD'], run.worktreePath)).trim();
+        output.workspace!.sha = integratedSha;
         out[node.id] = output;
         finish(node, 'passed', summary);
       }
@@ -1242,6 +1250,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       const sha = await svc.git.commitAll(run.worktreePath, `feat: workflow round ${record.roundIndex}`);
       record.status = 'passed';
       record.latestCommitSha = sha;
+      runtime.intermediateSha = undefined;
       run.checkpoints.push({ stageKey: `round_${record.roundIndex}_done`, label: `第 ${record.roundIndex} 轮工作流快照`,
         gitSha: sha, roundIndex: record.roundIndex, timestamp: now() });
       run.currentRoundIndex++;

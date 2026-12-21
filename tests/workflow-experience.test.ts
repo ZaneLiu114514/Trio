@@ -1556,3 +1556,32 @@ test('变基后的最后一轮以新主线为复核基线，不把其他人的�
   assert.match(bundle.prMarkdown, /\| #1 \| 1 \|/);
   assert.doesNotMatch(fs.readFileSync(bundle.patchFilePath, 'utf8'), /OTHER_TEAM_ONLY/);
 });
+
+test('方案审计的输出不可充当代码复核，检查发生在创建仓库之前', async context => {
+  const { app, root } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.edges[0].target = 'planner';
+  graph.edges.find(e => e.target === 'delivery')!.target = 'code';
+  graph.nodes.push(makeWorkflowNode('planner', 'planner'),
+    makeWorkflowNode('reviewer', 'shared'),
+    makeWorkflowNode('plan_consensus_gate', 'design'),
+    makeWorkflowNode('code_consensus_gate', 'code'));
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'e' + graph.edges.length, source, target, sourcePort, targetPort });
+  link('planner', 'design', 'plan');
+  link('planner', 'shared', 'plan');
+  link('shared', 'design', 'verdict', 'verdicts');
+  link('design', 'coder', 'plan');
+  link('shared', 'code', 'verdict', 'verdicts');
+  link('code', 'delivery', 'workspace');
+  const repoPath = path.join(root, 'invalid-shared-review');
+  const create = () => app.createAndStartRun({ repoPath, instruction: 'update sample', topology: 'scheme_a',
+    workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'), switches: DEFAULT_AUTOMATION_SWITCHES });
+  await assert.rejects(create(), /独立的代码审计/);
+  assert.equal(fs.existsSync(repoPath), false);
+  graph.nodes.push(makeWorkflowNode('reviewer', 'unbound'));
+  graph.edges.find(edge => edge.target === 'code' && edge.source === 'shared')!.source = 'unbound';
+  link('planner', 'unbound', 'plan');
+  await assert.rejects(create(), /工作区或校验日志/);
+  assert.equal(fs.existsSync(repoPath), false);
+});

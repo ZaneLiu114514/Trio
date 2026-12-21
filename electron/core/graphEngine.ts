@@ -110,7 +110,7 @@ function links(graph: WorkflowGraph) {
 }
 
 export function assertRunnableWorkflow(graph: WorkflowGraph, localModels?: Set<string>): void {
-  const { from, into, walk } = links(graph);
+  const { nodes, from, into, walk, planIds } = workflowPhases(graph);
   const tasks = graph.nodes.filter((node) => executionKind(node) === 'task_input').map((node) => node.id);
   const reachable = walk(tasks, true);
   const deliveries = graph.nodes.filter((node) => executionKind(node) === 'delivery_output' && reachable.has(node.id));
@@ -139,6 +139,12 @@ export function assertRunnableWorkflow(graph: WorkflowGraph, localModels?: Set<s
     }
     if (executionKind(node) === 'reviewer' && !['plan', 'workspace', 'verify_log'].some((port) => sockets.has(port))) {
       throw new Error(`「${node.title}」缺少审计材料。`);
+    }
+    if (executionKind(node) === 'reviewer' && from(node.id).some(edge => used.has(edge.target)
+      && executionKind(nodes.get(edge.target)!) === 'code_consensus_gate')) {
+      if (planIds.has(node.id)) throw new Error(`「${node.title}」属于方案阶段，请为代码门禁连接独立的代码审计节点。`);
+      if (!sockets.has('workspace') && !sockets.has('verify_log'))
+        throw new Error(`「${node.title}」用于代码复核，请接入工作区或校验日志。`);
     }
     if (executionKind(node) === 'reviewer' && (sockets.has('workspace') || sockets.has('verify_log'))
       && from(node.id).some((edge) => graph.nodes.find((target) => target.id === edge.target)?.kind === 'plan_consensus_gate'

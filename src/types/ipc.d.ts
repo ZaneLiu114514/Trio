@@ -172,7 +172,7 @@ export interface AiHubApi {
   confirmWorkflowUntrustedShell: (graphId?: string, nodeId?: string) => Promise<AppPersistedConfig>;
   pushWorkflowToQq: (graph: WorkflowGraph,meta?:WorkflowShareMeta) => Promise<QqSendResult>;
 
-  listRuns: (limit?: number) => Promise<TaskRun[]>;
+  listRuns: (limit?: number, before?: Pick<TaskRun, 'createdAt' | 'id'>) => Promise<TaskRun[]>;
   getRun: (runId: string) => Promise<TaskRun | null>;
   deleteRun: (runId: string) => Promise<{ ok: boolean }>;
   listEvents: (runId: string, limit?: number) => Promise<TelemetryEvent[]>;

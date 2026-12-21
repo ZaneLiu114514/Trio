@@ -401,13 +401,21 @@ export class HubDatabase {
     return this.normalizeRun(JSON.parse(row.payload_json) as TaskRun);
   }
 
-  listRuns(limit = 50, statuses?: RunStatus[]): TaskRun[] {
+  listRuns(limit = 50, statuses?: RunStatus[], before?: Pick<TaskRun, 'createdAt' | 'id'>): TaskRun[] {
     if (statuses?.length === 0) return [];
-    const where = statuses ? 'WHERE status IN (' + statuses.map(() => '?').join(', ') + ')' : '';
+    const terms = statuses ? ['status IN (' + statuses.map(() => '?').join(', ') + ')'] : [];
+    if (before) terms.push('(created_at, id) < (?, ?)');
+    const where = terms.length ? 'WHERE ' + terms.join(' AND ') : '';
     const rows = this.db
-      .prepare('SELECT payload_json FROM task_runs ' + where + ' ORDER BY created_at DESC LIMIT ?')
-      .all(...(statuses ?? []), limit) as Array<{ payload_json: string }>;
+      .prepare('SELECT payload_json FROM task_runs ' + where + ' ORDER BY created_at DESC, id DESC LIMIT ?')
+      .all(...(statuses ?? []), ...(before ? [before.createdAt, before.id] : []), limit) as Array<{ payload_json: string }>;
     return rows.map((r) => this.normalizeRun(JSON.parse(r.payload_json) as TaskRun));
+  }
+
+  interruptedRunIds(statuses: RunStatus[]): string[] {
+    const rows = this.db.prepare(`SELECT id FROM task_runs WHERE status IN (${statuses.map(() => '?').join(', ')})
+      OR json_array_length(payload_json, '$.deliveryFailures') > 0`).all(...statuses) as { id: string }[];
+    return rows.map(row => row.id);
   }
 
   listRepositoryPaths(): string[] {

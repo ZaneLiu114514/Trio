@@ -17,6 +17,8 @@ import { getRepoBasename, RUN_STATUS_META } from '../constants/ui';
 import type { CliToolStatus, TaskRun } from '../types/ipc';
 
 interface SidebarProps {
+  onLoadOlder?: () => void;
+  loadingHistory: boolean;
   runs: TaskRun[];
   selectedRunId: string | null;
   cliStatuses: CliToolStatus[];
@@ -29,6 +31,8 @@ interface SidebarProps {
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  onLoadOlder,
+  loadingHistory,
   runs,
   selectedRunId,
   cliStatuses,
@@ -177,7 +181,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {visibleRuns.length === 0 ? (
           <div className="px-3 py-8 text-center text-[11.5px] text-zinc-600 leading-relaxed">
-            {needle ? '未找到匹配的任务' : <>暂无任务记录<br />在右侧输入需求即可启动</>}
+            {needle ? (onLoadOlder ? '已加载的任务中没有匹配项' : '未找到匹配的任务') : <>暂无任务记录<br />在右侧输入需求即可启动</>}
           </div>
         ) : (
           groupByRepo ? Array.from(repoGroups, ([key, group]) => {
@@ -204,6 +208,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             );
           }) : visibleRuns.map(renderRun)
         )}
+        {onLoadOlder && <button type="button" disabled={loadingHistory} onClick={onLoadOlder}
+          className="w-full rounded py-2 text-[11px] text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-100">
+          {loadingHistory ? '正在加载…' : needle ? '加载更早的任务并继续搜索' : '加载更早的任务'}
+        </button>}
       </div>
 
       {/* Compact Bottom Bar: Environment Popover Pill + Settings */}

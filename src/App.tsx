@@ -49,6 +49,28 @@ export const App: React.FC = () => {
   const [probingClis, setProbingClis] = useState(false);
 
   const [runs, setRuns] = useState<TaskRun[]>([]);
+  const [olderThan, setOlderThan] = useState<Pick<TaskRun, 'createdAt' | 'id'>>();
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  function updateHistoryCursor(page: TaskRun[]) {
+    const last = page.at(-1);
+    setOlderThan(last && page.length === 60 ? { id: last.id, createdAt: last.createdAt } : undefined);
+  }
+  async function loadOlderRuns() {
+    if (!olderThan || loadingHistory) return;
+    setLoadingHistory(true);
+    try {
+      const page = await window.aiHub.listRuns(60, olderThan);
+      setRuns(current => {
+        const known = new Set(current.map(run => run.id));
+        return [...current, ...page.filter(run => !known.has(run.id))];
+      });
+      updateHistoryCursor(page);
+    } catch (error) {
+      setBanner({ kind: 'error', text: '加载历史任务失败：' + String(error) });
+    } finally {
+      setLoadingHistory(false);
+    }
+  }
   const [sops, setSops] = useState<SopPlaybook[]>([]);
   const [sopDraft, setSopDraft] = useState<{ runId: string; draft: SopPlaybook } | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -122,6 +144,7 @@ export const App: React.FC = () => {
         setBuiltinModels(boot.builtinModels);
         setCliStatuses(boot.cliStatuses);
         setRuns(boot.runs);
+        updateHistoryCursor(boot.runs);
         setSops(boot.sops || []);
         setDraftRepoPath(boot.config.lastRepoPath || '');
         setReady(true);
@@ -649,6 +672,8 @@ export const App: React.FC = () => {
         {/* Zone 1: Left Collapsible Sidebar */}
         {sidebarOpen && (
           <Sidebar
+            onLoadOlder={olderThan ? loadOlderRuns : undefined}
+            loadingHistory={loadingHistory}
             runs={runs}
             selectedRunId={selectedRunId}
             cliStatuses={cliStatuses}

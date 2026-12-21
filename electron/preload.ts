@@ -66,7 +66,8 @@ const api = {
     ipcRenderer.invoke('hub:confirm-workflow-shell', ...args),
   pushWorkflowToQq: (graph: WorkflowGraph,meta?:WorkflowShareMeta) => ipcRenderer.invoke('hub:push-workflow-qq', graph,meta),
 
-  listRuns: (limit?: number): Promise<TaskRun[]> => ipcRenderer.invoke('hub:list-runs', limit),
+  listRuns: (limit?: number, before?: Pick<TaskRun, 'createdAt' | 'id'>): Promise<TaskRun[]> =>
+    ipcRenderer.invoke('hub:list-runs', limit, before),
   getRun: (runId: string): Promise<TaskRun | null> => ipcRenderer.invoke('hub:get-run', runId),
   deleteRun: (runId: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('hub:delete-run', runId),

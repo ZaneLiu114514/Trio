@@ -604,8 +604,8 @@ export function registerIpcHandlers(params: {
     });
   });
 
-  ipcMain.handle('hub:list-runs', (_event, limit?: number) => {
-    return db.listRuns(limit ?? 60);
+  ipcMain.handle('hub:list-runs', (_event, limit?: number, before?: Pick<TaskRun, 'createdAt' | 'id'>) => {
+    return db.listRuns(limit ?? 60, undefined, before);
   });
 
   ipcMain.handle('hub:get-run', (_event, runId: string) => {

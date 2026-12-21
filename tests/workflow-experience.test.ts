@@ -72,6 +72,22 @@ test('清理只回收已完成且干净的工作树，保留超过 500 条的待
   assert.equal(fs.readFileSync(file, 'utf8'), 'pending');
 });
 
+test('启动恢复覆盖旧中断任务，按创建时间和 ID 翻页不重不漏', async context => {
+  const { db, app, run } = await quickTask(context);
+  db.upsertRun({ ...run, status: 'executing_round' });
+  const later = new Date(Date.now() + 1000).toISOString();
+  for (let n = 0; n < 220; n++) db.upsertRun({ ...run, id: String(n), createdAt: later, status: 'completed_merged' });
+  assert.deepEqual(app.recoverInterruptedRunsOnStartup().runIds, [run.id]);
+  assert.equal(db.getRun(run.id)?.status, 'paused');
+  assert.ok(!app.isBusyForUpdate());
+  const rows = db.listRuns(60);
+  assert.ok(!rows.some(row => row.id === run.id));
+  for (let n = 0; n < 3; n++) rows.push(...db.listRuns(60, undefined, rows.at(-1)));
+  assert.equal(rows.at(-1)?.id, run.id);
+  assert.equal(new Set(rows.map(row => row.id)).size, 221);
+  assert.equal(rows.length, 221);
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';

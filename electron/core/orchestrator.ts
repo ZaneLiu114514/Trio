@@ -3189,19 +3189,19 @@ export class ControlPlaneOrchestrator extends EventEmitter {
    * by an unexpected client crash or OS reboot.
    */
   recoverInterruptedRunsOnStartup(): { recoveredCount: number; runIds: string[] } {
-    const stuckStatuses = new Set<RunStatus>([
+    const interrupted = this.db.interruptedRunIds([
       'queued',
       'planning',
       'executing_round',
       'cross_reviewing',
       'final_auditing',
     ]);
-    const runs = this.db.listRuns(200);
     const recoveredIds: string[] = [];
 
-    for (const run of runs) {
-      if (!stuckStatuses.has(run.status) && !run.deliveryFailures?.length) continue;
-      if (this.activeAborts.has(run.id)) continue;
+    for (const id of interrupted) {
+      if (this.activeAborts.has(id)) continue;
+      const run = this.db.getRun(id);
+      if (!run) continue;
 
       run.status = 'paused';
       run.activeStageSlot = undefined;

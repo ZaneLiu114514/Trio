@@ -123,6 +123,36 @@ test('三种协议的残缺流不能交付或调用工具，正常结束和带�
   assert.equal(replies.length, 0);
 });
 
+test('工具回传失败、预算熔断和流提前结束都保留已报告用量，成功时不重复计入', async context => {
+  const usage = { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 };
+  const tool = () => Response.json({ usage, choices: [{ message: { tool_calls: [
+    { id: 'read', function: { name: 'list_directory', arguments: '{"path":"."}' } },
+  ] } }] });
+  const done = () => Response.json({ usage, choices: [{ message: { content: 'done' } }] });
+  const replies = [tool(), tool(), new Response(null, { status: 503 }), tool(),
+    stream({ choices: [{ delta: { content: 'partial' } }], usage: { total_tokens: 20 } }, { usage }),
+    tool(), tool(), done()];
+  const opts = request(context, replies);
+  opts.cwd = temporary(context);
+  opts.binding.modelSpecId = 'astra';
+  const totals: number[] = [];
+  opts.onUsage = data => totals.push(data.totalTokens);
+  await assert.rejects(invokeRoleAgent(opts), /503/);
+  assert.deepEqual(totals, [60]);
+  let granted = false;
+  await assert.rejects(invokeRoleAgent({ ...opts, onBeforeInvoke: () => {
+    if (granted) throw new Error('limit reached');
+    granted = true;
+  } }), /limit reached/);
+  assert.deepEqual(totals, [60, 30]);
+  await assert.rejects(invokeRoleAgent(opts), /提前结束/);
+  assert.deepEqual(totals, [60, 30, 30]);
+  const result = await invokeRoleAgent(opts);
+  assert.equal(result.requestCount, 3);
+  assert.equal(result.usage?.totalTokens, 90);
+  assert.deepEqual(totals, [60, 30, 30, 90]);
+});
+
 test('quota waits for explicit auto before using the configured fallback, redacts provider text', async context => {
   const replies = [new Response('private-token-in-body', { status: 429 }),
     Response.json({ candidates: [{ content: { parts: [{ text: 'done' }] } }] })];

@@ -98,6 +98,7 @@ async function dispatchSingleBinding(
   binding: RoleBinding,
   effectiveUserPrompt: string,
   isPrimaryAttempt: boolean,
+  onPartialUsage: (usage: DriverUsageMetrics) => void,
   route?: ResolvedRoute,
 ): Promise<DriverInvokeResult> {
   if (isPrimaryAttempt && binding.channel === 'dry_run_sim' && effectiveUserPrompt.includes('[SIM_PRIMARY_429]')) {
@@ -149,6 +150,7 @@ async function dispatchSingleBinding(
     mcpBindings: rules,
     confirmNodeAccess: rules || opts.nodeSkills ? confirmNodeAccess : undefined,
     beforeRequest: () => opts.onBeforeInvoke?.(opts.slotId),
+    onPartialUsage,
     customBaseUrl: route?.kind === 'api' ? route.base : undefined,
     customApiKey: route?.kind === 'api' ? route.key : undefined,
     extraEnv: opts.extraEnv,
@@ -248,6 +250,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (simulation) beforeRequest();
     if (route) attempts.push(route.label);
     const startedAtMs = Date.now();
+    const reportUsage = (usage: DriverUsageMetrics) => opts.onUsage?.(usage, name, opts.purposeTag, startedAtMs);
     const primary = binding === original;
     const prompt = primary || !simulation ? opts.userPrompt : opts.userPrompt.replace(/\[SIM_PRIMARY_429\]/g, '').trim();
     let usedTool = false;
@@ -264,9 +267,9 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       const result = await dispatchSingleBinding({ ...opts, onBeforeInvoke: beforeRequest, onToolCall(tool, detail) {
         if (!isReadOnlyFileTool(tool) && !/^(list_files|search_files|glob|grep)$/i.test(tool)) usedTool = true;
         opts.onToolCall?.(tool, detail);
-      } }, binding, prompt, primary, route);
+      } }, binding, prompt, primary, reportUsage, route);
+      if (result.usage) reportUsage(result.usage);
       opts.signal?.throwIfAborted();
-      if (result.usage) opts.onUsage?.(result.usage, name, opts.purposeTag, startedAtMs);
       verifyDelivery(opts, result);
       return { ...result, requestCount, ...(attempts.length ? { attempts } : {}) };
     } catch (error) {

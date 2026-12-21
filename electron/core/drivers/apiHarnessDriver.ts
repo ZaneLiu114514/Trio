@@ -12,6 +12,19 @@ import {
 
 const MAX_TOOL_TURNS = 24;
 
+// Streaming providers may send cumulative usage several times within one request.
+// Keep the latest snapshot, including when the stream closes before its terminal event.
+class ApiUsage extends UsageTracker {
+  pending?: Parameters<UsageTracker['record']>[0];
+
+  commitReport() {
+    if (!this.pending) return false;
+    this.record(this.pending, 'reported');
+    this.pending = undefined;
+    return true;
+  }
+}
+
 async function requestModel(ctx: DriverInvokeContext, endpoint: string, options: RequestInit) {
   ctx.signal?.throwIfAborted();
   ctx.confirmNodeAccess?.();
@@ -134,16 +147,22 @@ function observeText(ctx: DriverInvokeContext, usage: UsageTracker | undefined, 
   else ctx.onDelta?.(text);
 }
 
-async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: UsageTracker) {
+async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: ApiUsage) {
   const streamedUsage = resp.headers.get('content-type')?.includes('text/event-stream') ? usage : undefined;
-  let reported: OpenAiResponse['usage'];
   let msg: OpenAiMessage | undefined;
   let truncated = false;
   const calls = new Map<number, NonNullable<OpenAiMessage['tool_calls']>[number]>();
   for await (const data of readProviderResponse<OpenAiResponse>(resp,
     event => !!event.choices?.[0]?.finish_reason, true)) {
     if (data.error) throw new Error(classifyFailure(data.error.message).reason);
-    reported = data.usage ?? reported;
+    const reported = data.usage;
+    if (reported) usage.pending = {
+      inputTokens: tokenCount(reported.prompt_tokens),
+      cachedInputTokens: tokenCount(reported.prompt_tokens_details?.cached_tokens ?? reported.prompt_cache_hit_tokens),
+      outputTokens: tokenCount(reported.completion_tokens),
+      reasoningTokens: tokenCount(reported.completion_tokens_details?.reasoning_tokens),
+      totalTokens: tokenCount(reported.total_tokens),
+    };
     const choice = data.choices?.[0];
     truncated ||= choice?.finish_reason === 'length';
     if (choice?.message) {
@@ -173,17 +192,26 @@ async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: Us
   if (calls.size) msg.tool_calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
   // OpenAI response messages need not carry thought text in subsequent tool turns.
   if (!msg.reasoning_content) delete msg.reasoning_content;
-  return { msg, reported, truncated };
+  return { msg, truncated };
 }
 
-async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: UsageTracker) {
+async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: ApiUsage) {
   const streamedUsage = resp.headers.get('content-type')?.includes('text/event-stream') ? usage : undefined;
-  let reported: GeminiResponse['usageMetadata'];
   let truncated = false;
   const parts: GeminiPart[] = [];
   for await (const data of readProviderResponse<GeminiResponse>(resp, event => !!event.candidates?.[0]?.finishReason)) {
     if (data.error) throw new Error(classifyFailure(data.error.message).reason);
-    reported = data.usageMetadata ?? reported;
+    const reported = data.usageMetadata;
+    if (reported) {
+      const inputTokens = tokenCount(reported.promptTokenCount);
+      const outputTokens = tokenCount(reported.candidatesTokenCount);
+      const reasoningTokens = tokenCount(reported.thoughtsTokenCount);
+      usage.pending = {
+        inputTokens, outputTokens, reasoningTokens,
+        cachedInputTokens: tokenCount(reported.cachedContentTokenCount),
+        totalTokens: tokenCount(reported.totalTokenCount) || inputTokens + outputTokens + reasoningTokens,
+      };
+    }
     truncated ||= data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
     for (const part of data.candidates?.[0]?.content?.parts ?? []) {
       parts.push(part);
@@ -191,7 +219,7 @@ async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: Us
     }
   }
   if (!parts.length && !truncated) throw new Error('Gemini API returned empty candidate parts.');
-  return { parts, reported, truncated };
+  return { parts, truncated };
 }
 
 async function dispatchHarnessTool(
@@ -248,13 +276,17 @@ export async function runApiHarnessDriver(
     notificationSettings: ctx.notificationSettings,
   };
 
-  if (protocol === 'anthropic_native') {
-    return runAnthropicNativeLoop(ctx, policy);
+  const usage = new ApiUsage();
+  try {
+    if (protocol === 'anthropic_native') return await runAnthropicNativeLoop(ctx, policy, usage);
+    if (protocol === 'gemini_native') return await runGeminiNativeLoop(ctx, policy, usage);
+    return await runOpenAiCompatibleLoop(ctx, policy, usage, vendor);
+  } catch (error) {
+    usage.commitReport();
+    const partial = usage.finish();
+    if (partial.totalTokens) ctx.onPartialUsage?.(partial);
+    throw error;
   }
-  if (protocol === 'gemini_native') {
-    return runGeminiNativeLoop(ctx, policy);
-  }
-  return runOpenAiCompatibleLoop(ctx, policy, vendor);
 }
 
 interface AnthropicUsage {
@@ -286,7 +318,7 @@ interface AnthropicResponse {
   delta?: { text?: string; thinking?: string; signature?: string; partial_json?: string; stop_reason?: string };
 }
 
-async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage: UsageTracker) {
+async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage: ApiUsage) {
   const blocks = new Map<number, AnthropicBlock>();
   const partialInputs = new Map<number, string>();
   let reported: AnthropicUsage | undefined;
@@ -303,7 +335,16 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
     }
     const metrics = data.message?.usage ?? data.usage;
     truncated ||= (data.delta?.stop_reason ?? data.stop_reason) === 'max_tokens';
-    if (metrics) reported = { ...reported, ...metrics };
+    if (metrics) {
+      reported = { ...reported, ...metrics };
+      const cached = tokenCount(reported.cache_read_input_tokens);
+      usage.pending = {
+        inputTokens: tokenCount(reported.input_tokens) + tokenCount(reported.cache_creation_input_tokens) + cached,
+        cachedInputTokens: cached,
+        outputTokens: tokenCount(reported.output_tokens),
+        reasoningTokens: 0,
+      };
+    }
     (data.message?.content ?? data.content)?.forEach((block, index) => startBlock(index, block));
     const index = data.index;
     if (index === undefined) continue;
@@ -327,12 +368,13 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
     if (input !== undefined && !truncated) block.input = toolArguments(block.name, parseToolArguments(input), block.id);
     return block;
   });
-  return { content, reported, truncated };
+  return { content, truncated };
 }
 
 async function runAnthropicNativeLoop(
   ctx: DriverInvokeContext,
   policy: SandboxPermissionPolicy,
+  usage: ApiUsage,
 ): Promise<DriverInvokeResult> {
   const apiKey = ctx.customApiKey?.trim() || ctx.credentials.anthropicApiKey.trim()
     || ctx.credentials.openaiApiKey.trim();
@@ -356,7 +398,6 @@ async function runAnthropicNativeLoop(
   const messages: Array<{ role: 'assistant' | 'user'; content: unknown }> = [
     { role: 'user', content: [{ type: 'text', text: ctx.userPrompt }, ...images] },
   ];
-  const usage = new UsageTracker();
   const effort = ctx.thinkingLevel === 'ultra' ? 'max'
     : ctx.thinkingLevel === 'minimal' ? 'low' : ctx.thinkingLevel;
   let thinking: object = /^claude-(?:opus|sonnet)-5-5(?:$|-)/.test(ctx.modelId) &&
@@ -388,17 +429,9 @@ async function runAnthropicNativeLoop(
       await resp.body?.cancel();
       throw new Error('Anthropic Messages API HTTP ' + resp.status);
     }
-    const { content, reported, truncated } = await collectAnthropic(resp, ctx, usage);
+    const { content, truncated } = await collectAnthropic(resp, ctx, usage);
     const finalText = content.filter((block) => block.type === 'text').map((block) => block.text ?? '').join('').trim();
-    if (reported) {
-      const cached = tokenCount(reported.cache_read_input_tokens);
-      usage.record({
-        inputTokens: tokenCount(reported.input_tokens) + tokenCount(reported.cache_creation_input_tokens) + cached,
-        cachedInputTokens: cached,
-        outputTokens: tokenCount(reported.output_tokens),
-        reasoningTokens: 0,
-      }, 'reported');
-    } else {
+    if (!usage.commitReport()) {
       usage.estimate(ctx.systemPrompt + JSON.stringify(messages), JSON.stringify(content),
         content.map((block) => block.thinking ?? '').join(''));
     }
@@ -429,6 +462,7 @@ async function runAnthropicNativeLoop(
 async function runOpenAiCompatibleLoop(
   ctx: DriverInvokeContext,
   policy: SandboxPermissionPolicy,
+  usage: ApiUsage,
   vendor?: ModelSpec['vendor'],
 ): Promise<DriverInvokeResult> {
   const isDeepSeek = vendor === 'deepseek' || ctx.modelId.toLowerCase().startsWith('deepseek');
@@ -486,7 +520,6 @@ async function runOpenAiCompatibleLoop(
 
   const trimmedThinking = (ctx.thinkingLevel || '').trim();
 
-  let tracker: UsageTracker | undefined;
   for (let step = 0; step < MAX_TOOL_TURNS; step++) {
     const body: Record<string, unknown> = {
       model: ctx.modelId,
@@ -507,7 +540,6 @@ async function runOpenAiCompatibleLoop(
       body.reasoning_effort = trimmedThinking;
     }
 
-    const usage = tracker ??= new UsageTracker();
     const request = () => requestModel(ctx, endpoint, {
       method: 'POST',
       redirect: local ? 'error' : 'follow',
@@ -540,16 +572,8 @@ async function runOpenAiCompatibleLoop(
       throw new Error('OpenAI Compatible API HTTP ' + resp.status);
     }
 
-    const { msg, reported, truncated } = await collectOpenAi(resp, ctx, usage);
-    if (reported) {
-      usage.record({
-        inputTokens: tokenCount(reported.prompt_tokens),
-        cachedInputTokens: tokenCount(reported.prompt_tokens_details?.cached_tokens ?? reported.prompt_cache_hit_tokens),
-        outputTokens: tokenCount(reported.completion_tokens),
-        reasoningTokens: tokenCount(reported.completion_tokens_details?.reasoning_tokens),
-        totalTokens: tokenCount(reported.total_tokens),
-      }, 'reported');
-    } else {
+    const { msg, truncated } = await collectOpenAi(resp, ctx, usage);
+    if (!usage.commitReport()) {
       usage.estimate(JSON.stringify(messages), (msg.content || '') + JSON.stringify(msg.tool_calls ?? []),
         msg.reasoning_content ?? msg.reasoning ?? '');
     }
@@ -582,6 +606,7 @@ async function runOpenAiCompatibleLoop(
 async function runGeminiNativeLoop(
   ctx: DriverInvokeContext,
   policy: SandboxPermissionPolicy,
+  usage: ApiUsage,
 ): Promise<DriverInvokeResult> {
   const apiKey = ctx.customApiKey?.trim() || ctx.credentials.geminiApiKey.trim();
   if (!apiKey) {
@@ -645,7 +670,6 @@ async function runGeminiNativeLoop(
     };
   }
 
-  let tracker: UsageTracker | undefined;
   for (let step = 0; step < MAX_TOOL_TURNS; step++) {
     const body: Record<string, unknown> = {
       systemInstruction: {
@@ -663,7 +687,6 @@ async function runGeminiNativeLoop(
       },
     };
 
-    const usage = tracker ??= new UsageTracker();
     const request = (stream: boolean) => requestModel(ctx,
       modelEndpoint + (stream ? ':streamGenerateContent?alt=sse' : ':generateContent'),
       { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
@@ -684,20 +707,11 @@ async function runGeminiNativeLoop(
       throw new Error('Gemini API HTTP ' + resp.status);
     }
 
-    const { parts, reported, truncated } = await collectGemini(resp, ctx, usage);
+    const { parts, truncated } = await collectGemini(resp, ctx, usage);
     const streamed = resp.headers.get('content-type')?.includes('text/event-stream');
     const finalText = parts.filter((part) => !part.thought && part.text)
       .map((part) => part.text).join(streamed ? '' : '\n');
-    if (reported) {
-      const inputTokens = tokenCount(reported.promptTokenCount);
-      const outputTokens = tokenCount(reported.candidatesTokenCount);
-      const reasoningTokens = tokenCount(reported.thoughtsTokenCount);
-      usage.record({
-        inputTokens, outputTokens, reasoningTokens,
-        cachedInputTokens: tokenCount(reported.cachedContentTokenCount),
-        totalTokens: tokenCount(reported.totalTokenCount) || inputTokens + outputTokens + reasoningTokens,
-      }, 'reported');
-    } else {
+    if (!usage.commitReport()) {
       usage.estimate(ctx.systemPrompt + JSON.stringify(contents), finalText,
         parts.filter((part) => part.thought).map((part) => part.text ?? '').join(''));
     }

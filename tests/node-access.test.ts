@@ -308,14 +308,17 @@ for (const mode of ['cli', 'sdk'] as const) {
     syncBuiltinESMExports();
     t.after(()=>{ t.mock.restoreAll(); syncBuiltinESMExports(); });
     let budget=0;
+    const usage: number[] = [];
     const invoke=(tool:string)=>invokeRoleAgent({...opts,agyBridgeScriptPath:file,extraEnv:{FIXTURE_TOOL:tool},
-      onBeforeInvoke:()=>{budget++;}});
+      onBeforeInvoke:()=>{budget++;}, onUsage: metrics => usage.push(metrics.totalTokens)});
     const result=await invoke('lookup');
     assert.equal(result.finalText,'received');
     assert.equal(result.toolTurns,1);
     assert.equal(budget,2);
     assert.ok(result.usage?.totalTokens);
     await assert.rejects(invoke('report'),/未获本节点授权/);
+    assert.equal(usage.length, 2);
+    assert.ok(usage.every(n => n > 0));
     assert.equal(models.length,0);
     assert.deepEqual(calls.filter(([,method])=>method==='tools/call'),[['/mcp/catalog','tools/call','lookup']]);
   });

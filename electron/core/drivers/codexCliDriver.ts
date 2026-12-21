@@ -41,6 +41,7 @@ export interface DriverInvokeContext {
   skillTools?: import('./nodeTools.ts').SkillTool[];
   confirmNodeAccess?: () => void;
   beforeRequest?: () => void;
+  onPartialUsage?: (usage: DriverUsageMetrics) => void;
   customBaseUrl?: string;
   customApiKey?: string;
   extraEnv?: Record<string, string>;

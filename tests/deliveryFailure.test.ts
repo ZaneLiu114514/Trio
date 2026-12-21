@@ -21,13 +21,14 @@ function temporary(context: TestContext) {
   return root;
 }
 
-function request(context: TestContext, responses: Response[]): RoleTurnOptions {
+function request(context: TestContext, responses: Response[], requests?: any[]): RoleTurnOptions {
   const db = new HubDatabase(':memory:');
   context.after(() => db.close());
   db.saveConfig({ modelRoutes: { fable: [{ kind: 'provider' }], astra: [{ kind: 'provider' }], neon: [{ kind: 'provider' }] },
     credentials: { ...db.getConfig().credentials, openaiApiKey: 'fixture',
     anthropicApiKey: 'fixture', geminiApiKey: 'fixture' } });
-  context.mock.method(globalThis, 'fetch', async () => {
+  context.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    requests?.push(JSON.parse(String(init.body)));
     const next = responses.shift();
     if (!next) throw new Error('unexpected request');
     return next;
@@ -37,6 +38,22 @@ function request(context: TestContext, responses: Response[]): RoleTurnOptions {
     purposeTag: 'single_direct_exec', cwd: process.cwd(), systemPrompt: 'test', userPrompt: 'fixture',
     writable: false, allowShellCommands: false, allowMcpTools: false };
 }
+
+test('带图请求的所有兼容重试保留图片，通道拒收时明确失败', async context => {
+  const requests: any[] = [];
+  const opts = request(context, Array.from({ length: 4 }, () => new Response(null, { status: 400 })), requests);
+  opts.binding.modelSpecId = 'astra';
+  opts.binding.thinkingLevel = 'high';
+  const dataUrl = 'data:image/png;base64,dGVzdA==';
+  opts.attachments = [{ id: '1', name: 'test.png', mimeType: 'image/png', dataUrl }];
+  await assert.rejects(invokeRoleAgent(opts), /带图请求/);
+  assert.equal(requests.length, 4);
+  for (const req of requests) assert.equal(req.messages[1].content[1].image_url.url, dataUrl);
+  assert.equal(requests.at(-1).stream, false);
+  opts.attachments[0].dataUrl = '';
+  await assert.rejects(invokeRoleAgent(opts), /图片附件/);
+  assert.equal(requests.length, 4);
+});
 
 test('failure defaults survive restart, stay project-local and reset to ask', context => {
   const root = temporary(context);

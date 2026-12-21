@@ -82,8 +82,12 @@ function materializeImageAttachments(attachments?: ImageAttachment[]): string[] 
       fs.writeFileSync(tmpPath, Buffer.from(match[2], 'base64'));
       tempPaths.push(tmpPath);
     } catch {
-      // Ignore malformed attachment
+      // Verify the full set below before launching the CLI.
     }
+  }
+  if (tempPaths.length !== attachments.length) {
+    for (const file of tempPaths) fs.rmSync(file, { force: true });
+    throw new Error('无法准备全部图片附件，请重新选择图片。');
   }
   return tempPaths;
 }

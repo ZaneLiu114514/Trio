@@ -205,6 +205,8 @@ export async function runApiHarnessDriver(
   vendor?: ModelSpec['vendor'],
 ): Promise<DriverInvokeResult> {
   // The declaration list belongs to this one model call, including its tool turns.
+  if (ctx.attachments?.some(image => !parseImageDataUrl(image?.dataUrl, image?.mimeType)))
+    throw new Error('图片附件格式无效，请重新选择图片。');
   ctx = { ...ctx, declaredMcpTools: undefined };
   const policy: SandboxPermissionPolicy = {
     writable: ctx.writable,
@@ -492,11 +494,6 @@ async function runOpenAiCompatibleLoop(
       delete body.reasoning_effort;
       resp = await request();
     }
-    if (resp.status === 400 && Array.isArray(messages[1]?.content)) {
-      await resp.body?.cancel();
-      messages[1] = { role: 'user', content: ctx.userPrompt };
-      resp = await request();
-    }
     // Some compatible gateways support only buffered JSON responses.
     if ([400, 404, 405, 415, 422, 501].includes(resp.status)) {
       await resp.body?.cancel();
@@ -506,6 +503,8 @@ async function runOpenAiCompatibleLoop(
     }
     if (!resp.ok) {
       await resp.body?.cancel();
+      if (validImages.length && [400, 415, 422].includes(resp.status))
+        throw new Error('通道拒绝了带图请求，请检查图片格式或切换到支持图片的通道。HTTP ' + resp.status);
       throw new Error('OpenAI Compatible API HTTP ' + resp.status);
     }
 

@@ -25,6 +25,8 @@ export class SopDiagnosisRequested extends Error {}
 
 export function classifyFailure(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
+  if (/图片附件|拒绝了带图请求/.test(message))
+    return { reason: '图片未能送达，请检查附件并选择支持图片的通道', kind: 'configuration' };
   if (/输出被截断/.test(message)) return { reason: '输出达到长度上限，结果已截断', kind: 'incomplete' };
   if (/空回复|没有有效交付|empty (choices|content|candidate)|未收到完整结果|缺少有效结构/.test(message)) {
     return { reason: '未收到完整有效的模型输出', kind: 'incomplete' };

@@ -369,8 +369,28 @@ export class McpClientManager {
     try {
       const session = this.getOrCreateSession(server);
       await session.ensureInitialized();
-      const res = (await session.request('tools/list', {})) as { tools?: McpRawTool[] } | undefined;
-      const rawTools = Array.isArray(res?.tools) ? res.tools : [];
+      const rawTools: McpRawTool[] = [];
+      const cursors = new Set<string>();
+      const names = new Set<string>();
+      let cursor: string | undefined;
+      for (;;) {
+        if (cursors.size >= 100) throw new Error('MCP 工具列表超过 100 页。');
+        const page = await session.request('tools/list', cursor === undefined ? {} : { cursor }) as
+          { tools?: McpRawTool[]; nextCursor?: unknown } | undefined;
+        if (!Array.isArray(page?.tools)) throw new Error('MCP 工具列表格式无效。');
+        if (rawTools.length + page.tools.length > 4096) throw new Error('MCP 工具列表超过 4096 项。');
+        for (const tool of page.tools) {
+          if (typeof tool?.name !== 'string' || !tool.name.trim() || names.has(tool.name))
+            throw new Error('MCP 工具名称无效或重复。');
+          names.add(tool.name);
+          rawTools.push(tool);
+        }
+        if (page.nextCursor == null) break;
+        if (typeof page.nextCursor !== 'string' || !page.nextCursor || cursors.has(page.nextCursor))
+          throw new Error('MCP 工具列表分页游标无效或重复。');
+        cursor = page.nextCursor;
+        cursors.add(cursor);
+      }
       const tools: McpToolInfo[] = rawTools.map((t) => ({
         serverId,
         serverName: server.name || server.id,

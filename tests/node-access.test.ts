@@ -202,7 +202,7 @@ async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatib
   const { dir, db } = local(t);
   const calls: Array<[string, string, string?]> = [];
   const models: any[] = [];
-  const state: { request?: string[]; beforeReply?: () => void } = {};
+  const state: { request?: string[]; beforeReply?: () => void; list?: (cursor?: string) => unknown } = {};
   const server = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
@@ -211,7 +211,7 @@ async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatib
     if (req.url!.startsWith('/mcp/')) {
       calls.push([req.url!, body.method, body.params?.name]);
       const result = body.method === 'tools/list'
-        ? { tools: ['lookup', 'report'].map(name => ({ name, inputSchema: { type:'object', properties:{} } })) }
+        ? state.list?.(body.params?.cursor) ?? { tools: ['lookup', 'report'].map(name => ({ name, inputSchema: { type:'object', properties:{} } })) }
         : body.method === 'tools/call' ? { content:[{ type:'text', text:'received-test-result' }] } : {};
       return reply({ id:body.id, jsonrpc:'2.0', result });
     }
@@ -296,6 +296,33 @@ for (const mode of ['cli', 'sdk'] as const) {
     assert.deepEqual(calls.filter(([,method])=>method==='tools/call'),[['/mcp/catalog','tools/call','lookup']]);
   });
 }
+
+test('MCP 翻页后只公开授权工具，重复游标、名称和超量列表不返回部分结果', async t => {
+  const { opts, models, state, servers } = await loopback(t);
+  const cursors: Array<string | undefined> = [];
+  state.list = cursor => {
+    cursors.push(cursor);
+    return cursor ? { tools: [{ name: 'lookup' }] } : { tools: [{ name: 'report' }], nextCursor: 'page two' };
+  };
+  state.request = ['mcp__catalog__lookup'];
+  assert.equal((await invokeRoleAgent(opts)).finalText, 'done');
+  assert.deepEqual(cursors, [undefined, 'page two']);
+  assert.match(JSON.stringify(models[0].tools), /mcp__catalog__lookup/);
+  assert.doesNotMatch(JSON.stringify(models[0].tools), /mcp__catalog__report/);
+  state.list = () => ({ tools: [], nextCursor: 'repeat' });
+  await assert.rejects(invokeRoleAgent(opts), /分页/);
+  assert.equal(models.length, 2);
+  for (const invalid of [
+    () => ({ tools: [{ name: 'lookup' }], nextCursor: 'repeat' }),
+    () => ({ tools: [], nextCursor: 10 }),
+    () => ({ tools: Array(4097).fill({ name: 'lookup' }) }),
+  ]) {
+    state.list = invalid;
+    const result = await mcpManager.listServerTools(servers[0]);
+    assert.equal(result.connected, false);
+    assert.deepEqual(result.tools, []);
+  }
+});
 
 test('no silent expansion on missing tools, disabled services and in-flight changes stop calls', async t => {
   const { db, dir, calls, models, servers, opts, state, api } = await loopback(t);

@@ -25,9 +25,9 @@ export async function loadNodeTools(
   const { tools, statuses } = await mcpManager.listAllTools(servers);
   for (const rule of ctx.mcpBindings ?? []) {
     const status = statuses.find(s => s.serverId === rule.serverId);
-    if (!status?.connected || !status.tools.length ||
-      rule.tools?.some(name => !status.tools.some(t => t.toolName === name)))
-      throw new NodeAccessError('所选 MCP 服务未连接或工具已变更，请在节点中重新读取工具。');
+    if (!status?.connected) throw new NodeAccessError('无法完整读取所选 MCP 服务的工具列表，请检查连接和分页。');
+    if (!status.tools.length || rule.tools?.some(name => !status.tools.some(t => t.toolName === name)))
+      throw new NodeAccessError('所选 MCP 工具已变更，请在节点中重新读取工具。');
   }
   const visible = tools.filter(t => {
     const rule = ctx.mcpBindings?.find(item => item.serverId === t.serverId);

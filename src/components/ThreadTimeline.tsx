@@ -1,3 +1,4 @@
+import { useDelivery } from './useDelivery';
 import { PlanConsensusDetails } from './PlanConsensusDetails';
 import { canLearnWorkflowSop } from '../../electron/core/workflowCatalog.ts';
 import { TokenTelemetryBar } from './TokenTelemetryBar';
@@ -111,9 +112,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
   const [savingQueueEdit, setSavingQueueEdit] = useState(false);
 
   // 1-Click PR Export & Send-to-Phone (QQ) state
-  const [exportingPr, setExportingPr] = useState(false);
-  const [sendingQq, setSendingQq] = useState(false);
-  const [deliveryBanner, setDeliveryBanner] = useState<{ ok: boolean; text: string } | null>(null);
+  const { busy, deliver, deliveryBanner } = useDelivery(run);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -133,63 +132,8 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
     setFollowUpAttachments([]);
     setFollowUpPinnedFiles([]);
     setSubmittingFollowUp(false);
-    setDeliveryBanner(null);
     followUpCtx.closeAutocomplete();
   }, [run.id]);
-
-  const handleExportPr = async () => {
-    if (!window.aiHub?.exportPrBundle || exportingPr) return;
-    setExportingPr(true);
-    setDeliveryBanner(null);
-    try {
-      const res = await window.aiHub.exportPrBundle(run.id);
-      try {
-        await navigator.clipboard?.writeText(res.prMarkdown);
-      } catch {
-        // Ignore clipboard errors in restricted environments
-      }
-      setDeliveryBanner({
-        ok: true,
-        text: res.prUrl
-          ? `已创建 PR: ${res.prUrl}`
-          : `已生成 PR 审计报告与补丁（已复制 Markdown）`,
-      });
-    } catch (err) {
-      setDeliveryBanner({
-        ok: false,
-        text: `导出失败：${err instanceof Error ? err.message : String(err)}`,
-      });
-    } finally {
-      setExportingPr(false);
-    }
-  };
-
-  const handleSendToPhoneQq = async () => {
-    if (!window.aiHub?.exportPrBundle || !window.aiHub?.sendQqPayload || sendingQq) return;
-    setSendingQq(true);
-    setDeliveryBanner(null);
-    try {
-      const res = await window.aiHub.exportPrBundle(run.id);
-      const filePaths = [res.reportFilePath, res.patchFilePath].filter(Boolean);
-      const qqRes = await window.aiHub.sendQqPayload({
-        message: `【Trio 交付】 ${res.prTitle}`,
-        filePaths,
-      });
-      setDeliveryBanner({
-        ok: qqRes.ok,
-        text: qqRes.ok
-          ? `已发送至「${qqRes.target}」（含 ${qqRes.sentFiles.length} 个交付附件）`
-          : `QQ 投递失败：${qqRes.reason || qqRes.details || '请检查 QQ 手机推送配置'}`,
-      });
-    } catch (err) {
-      setDeliveryBanner({
-        ok: false,
-        text: `QQ 投递异常：${err instanceof Error ? err.message : String(err)}`,
-      });
-    } finally {
-      setSendingQq(false);
-    }
-  };
 
   const st = RUN_STATUS_META[run.status] || RUN_STATUS_META.queued;
   const repoName = getRepoBasename(run.repoPath);
@@ -673,24 +617,31 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               </button>
               <button
                 type="button"
-                disabled={exportingPr}
-                onClick={() => void handleExportPr()}
+                disabled={!!busy}
+                onClick={() => void deliver('export')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-white/[0.06] hover:bg-white/[0.11] disabled:opacity-40 text-zinc-200 border border-white/[0.09] transition-colors"
               >
-                {exportingPr ? (
+                {busy === 'export' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <GitPullRequest className="w-3.5 h-3.5" />
                 )}
-                生成 PR / 导出审计包
+                导出审计包
               </button>
+              {!run.practice && (
+                <button type="button" disabled={!!busy} onClick={() => void deliver('publish')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-40">
+                  {busy === 'publish' ? <Loader2 className="h-3 w-3 animate-spin" /> : <GitPullRequest className="h-3 w-3" />}
+                  推送并创建 PR
+                </button>
+              )}
               <button
                 type="button"
-                disabled={sendingQq}
-                onClick={() => void handleSendToPhoneQq()}
+                disabled={!!busy}
+                onClick={() => void deliver('qq')}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-white/[0.06] hover:bg-white/[0.11] disabled:opacity-40 text-zinc-200 border border-white/[0.09] transition-colors"
               >
-                {sendingQq ? (
+                {busy === 'qq' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Smartphone className="w-3.5 h-3.5" />
@@ -743,24 +694,31 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
-                  disabled={exportingPr}
-                  onClick={() => void handleExportPr()}
+                  disabled={!!busy}
+                  onClick={() => void deliver('export')}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 text-zinc-200 border border-white/[0.08] transition-colors"
                 >
-                  {exportingPr ? (
+                  {busy === 'export' ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
                     <GitPullRequest className="w-3 h-3" />
                   )}
-                  生成 PR / 导出审计包
+                  导出审计包
                 </button>
+                {!run.practice && (
+                  <button type="button" disabled={!!busy} onClick={() => void deliver('publish')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1 text-[11.5px] text-zinc-200 hover:bg-white/10 disabled:opacity-40">
+                    {busy === 'publish' ? <Loader2 className="h-3 w-3 animate-spin" /> : <GitPullRequest className="h-3 w-3" />}
+                    推送并创建 PR
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={sendingQq}
-                  onClick={() => void handleSendToPhoneQq()}
+                  disabled={!!busy}
+                  onClick={() => void deliver('qq')}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-40 text-zinc-200 border border-white/[0.08] transition-colors"
                 >
-                  {sendingQq ? (
+                  {busy === 'qq' ? (
                     <Loader2 className="w-3 h-3 animate-spin" />
                   ) : (
                     <Smartphone className="w-3 h-3" />

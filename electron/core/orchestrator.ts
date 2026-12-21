@@ -3294,11 +3294,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return { removedCount, freedBytes, skippedCount };
   }
 
-  /**
-   * Generates a comprehensive PR Markdown audit report & unified .patch bundle on disk,
-   * and pushes + opens a GitHub PR via `gh pr create` when `origin` remote and `gh` CLI exist.
-   */
-  async exportOrCreatePullRequest(runId: string): Promise<PrBundleResult> {
+  /** Local export only. Phone delivery must never opt into publishing a branch. */
+  async exportPrBundle(runId: string): Promise<PrBundleResult> {
     const run = this.mustGetRun(runId);
     if (run.practice) throw new Error('新手体验不会创建或发布 PR。');
 
@@ -3390,73 +3387,66 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     fs.writeFileSync(reportFilePath, prMarkdown, 'utf-8');
     fs.writeFileSync(patchFilePath, patch);
 
-    let pushed = false;
-    let prUrl: string | undefined;
+    return { pushed: false, prTitle, prMarkdown, reportFilePath, patchFilePath };
+  }
 
-    if (fs.existsSync(run.repoPath)) {
-      let hasOrigin = false;
+  private async publicationTarget(run: TaskRun) {
+    const url = await runGit(['remote', 'get-url', '--push', '--all', 'origin'], run.repoPath).catch(() => '');
+    // Never pass credentials from a remote URL to the renderer or the GitHub CLI.
+    const match = url.match(/^(?:(?:https?|ssh):\/\/(?:[^/@\r\n]+@)?|(?:[^@/\r\n]+@)?)([\w.-]+)[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?$/);
+    if (!match || /[\r\n]/.test(url)) throw new Error('请为 origin 设置单一 GitHub 仓库推送地址。');
+    return { url, repo: match.slice(1).join('/') };
+  }
+
+  private async runGitHub(args: string[], cwd: string) {
+    const { stdout } = await execFileAsync('gh', args, {
+      cwd, windowsHide: true, timeout: 30_000, env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+    });
+    return stdout;
+  }
+
+  private async pushDelivery(run: TaskRun, sha: string) {
+    await runGit(['push', 'origin', sha + ':refs/heads/' + run.integrationBranch], run.repoPath);
+  }
+
+  async publishPullRequest(runId: string, confirm: (detail: string) => Promise<boolean>): Promise<PrBundleResult | null> {
+    const run = this.mustGetRun(runId);
+    const sha = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.mergeParents?.taskSha;
+    if (run.practice || !sha || !['ready_to_merge', 'completed_merged'].includes(run.status))
+      throw new Error('请先完成任务并核对交付版本。');
+    if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId))
+      throw new Error('任务正在更新，请稍后重试。');
+    this.editingSandboxes.add(runId);
+    try {
+      const target = await this.publicationTarget(run);
+      const detail = [
+        '目标仓库  ' + target.repo, '推送分支  ' + run.integrationBranch + '  (' + sha.slice(0, 12) + ')',
+        '合入分支  ' + run.sourceBranch, 'PR 正文包含任务说明、方案和审计报告。推送成功后，即使创建 PR 失败，远端也会保留分支。',
+      ].join('\n');
+      if (!await confirm(detail)) return null;
+      await this.runGitHub(['--version'], run.repoPath).catch(() => {
+        throw new Error('无法启动 GitHub CLI，尚未推送。');
+      });
+      const bundle = await this.exportPrBundle(runId);
+      const latest = this.mustGetRun(runId);
+      if (latest.status !== run.status || latest.integrationBranch !== run.integrationBranch ||
+          latest.sourceBranch !== run.sourceBranch || latest.finalDiffSha !== run.finalDiffSha ||
+          await runGit(['rev-parse', '--verify', 'refs/heads/' + run.integrationBranch], run.repoPath) !== sha ||
+          (await this.publicationTarget(run)).url !== target.url)
+        throw new Error('发布目标或交付版本已变化，请重新确认。');
+      await this.pushDelivery(run, sha).catch(() => {
+        throw new Error('推送未成功确认，请核对 origin 和分支状态。未调用创建 PR。');
+      });
+      bundle.pushed = true;
       try {
-        const originUrl = await runGit(['remote', 'get-url', 'origin'], run.repoPath);
-        hasOrigin = Boolean(originUrl.trim());
-      } catch {
-        hasOrigin = false;
-      }
-
-      if (hasOrigin) {
-        let hasGh = false;
-        try {
-          await execFileAsync('gh', ['--version'], {
-            shell: process.platform === 'win32',
-            windowsHide: true,
-            timeout: 4_000,
-          });
-          hasGh = true;
-        } catch {
-          hasGh = false;
-        }
-
-        if (hasGh) {
-          try {
-            await runGit(['push', '-u', 'origin', run.integrationBranch], run.repoPath);
-            pushed = true;
-            const { stdout } = await execFileAsync(
-              'gh',
-              [
-                'pr',
-                'create',
-                '--title',
-                prTitle,
-                '--body-file',
-                reportFilePath,
-                '--base',
-                run.sourceBranch,
-                '--head',
-                run.integrationBranch,
-              ],
-              {
-                cwd: run.repoPath,
-                shell: process.platform === 'win32',
-                windowsHide: true,
-                timeout: 30_000,
-              },
-            );
-            const urlMatch = stdout.match(/https?:\/\/\S+/);
-            prUrl = urlMatch ? urlMatch[0] : stdout.trim() || undefined;
-          } catch {
-            // Gracefully fall back to local bundle when push/gh auth isn't available
-          }
-        }
-      }
+        const stdout = await this.runGitHub(['pr', 'create', '--repo', target.repo, '--title', bundle.prTitle,
+          '--body-file', bundle.reportFilePath, '--base', run.sourceBranch, '--head', run.integrationBranch], run.repoPath);
+        bundle.prUrl = stdout.match(/https?:\/\/\S+/)?.[0];
+      } catch { /* The push already succeeded. Preserve that result independently of PR creation. */ }
+      return bundle;
+    } finally {
+      this.editingSandboxes.delete(runId);
     }
-
-    return {
-      pushed,
-      prUrl,
-      prTitle,
-      prMarkdown,
-      reportFilePath,
-      patchFilePath,
-    };
   }
 
   private mustGetRun(runId: string): TaskRun {

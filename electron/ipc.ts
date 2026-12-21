@@ -932,8 +932,17 @@ export function registerIpcHandlers(params: {
   });
 
   ipcMain.handle('hub:export-pr-bundle', async (_event, runId: string) => {
-    return orchestrator.exportOrCreatePullRequest(runId);
+    return orchestrator.exportPrBundle(runId);
   });
+
+  ipcMain.handle('hub:publish-pr', (_event, runId: string) =>
+    orchestrator.publishPullRequest(runId, async detail => {
+      const result = await dialog.showMessageBox({
+        type: 'warning', title: '确认发布到 GitHub', message: '推送任务分支并创建 PR？', detail,
+        buttons: ['取消', '推送并创建 PR'], defaultId: 0, cancelId: 0,
+      });
+      return result.response === 1;
+    }));
 
   return () => {
     cancelChecks();

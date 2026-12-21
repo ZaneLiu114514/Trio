@@ -271,6 +271,7 @@ export interface AiHubApi {
   deleteNodeSkill: (id: string) => Promise<void>;
   listMcpTools: (serverId?: string) => Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }>;
   exportPrBundle: (runId: string) => Promise<PrBundleResult>;
+  publishPr: (runId: string) => Promise<PrBundleResult | null>;
 
   onRunUpdated: (cb: (run: TaskRun) => void) => () => void;
   onTelemetry: (cb: (evt: TelemetryEvent) => void) => () => void;

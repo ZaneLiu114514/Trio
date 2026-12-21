@@ -1760,7 +1760,7 @@ rl.on('line', (line) => {
       switches,
     });
     const ready = await waitForRunStatus(orchestrator, db, run.id, ['ready_to_merge']);
-    const bundle = await orchestrator.exportOrCreatePullRequest(ready.id);
+    const bundle = await orchestrator.exportPrBundle(ready.id);
 
     assert.equal(bundle.pushed, false, 'Local repo without origin remote must not push');
     assert.ok(bundle.prTitle.includes('[AI-Hub]'));
@@ -1771,7 +1771,7 @@ rl.on('line', (line) => {
     assert.ok(fs.existsSync(bundle.reportFilePath), 'pr-audit-report.md must exist on disk');
     assert.ok(fs.existsSync(bundle.patchFilePath), 'changes.patch must exist on disk');
     assert.ok(fs.readFileSync(bundle.patchFilePath, 'utf-8').length > 0, 'Unified patch must be non-empty');
-    console.log('[E2E] PASS: exportOrCreatePullRequest() Markdown report + unified .patch bundle verified');
+    console.log('[E2E] PASS: exportPrBundle() Markdown report + unified .patch bundle verified');
   } finally {
     mgr.closeAll();
     db.close();

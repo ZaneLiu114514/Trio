@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { HubDatabase } from '../electron/core/db.ts';
+import { renderDeliveryViews } from './deliveryViews.ts';
 import { GitWorktreeManager, runGit } from '../electron/core/gitWorktree.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import type { RunStatus } from '../electron/core/types.ts';
@@ -163,11 +164,56 @@ test('导出的补丁可实际应用，保留末尾空白、无换行文本与�
   const sha = await gitMgr.commitAll(run.worktreePath, 'test(git): 添加补丁样本');
   db.upsertRun({ ...run, finalDiffSha: sha, finalDiffPatch: 'stale preview' });
   await runGit(['worktree', 'remove', run.worktreePath], repoPath);
-  const { patchFilePath, pushed } = await app.exportOrCreatePullRequest(run.id);
+  const { patchFilePath, pushed } = await app.exportPrBundle(run.id);
   assert.equal(pushed, false);
   await runGit(['apply', '--check', patchFilePath], repoPath);
   await runGit(['apply', patchFilePath], repoPath);
   for (const [name, data] of files) assert.deepEqual(fs.readFileSync(path.join(repoPath, name)), data);
+});
+
+test('两处 QQ 按钮只导出本地文件，发布需另行确认并报告部分成功', async context => {
+  const { run, repoPath, app } = await quickTask(context);
+  await runGit(['remote', 'add', 'origin', 'git@github.com:example/sample.git'], repoPath);
+  const calls: string[] = [];
+  context.mock.method(app as any, 'runGitHub', async (args: string[]) => {
+    calls.push(args[0]);
+    if (args[0] === 'pr') throw new Error('fixture');
+    return 'fixture';
+  });
+  context.mock.method(app as any, 'pushDelivery', async () => { calls.push('push'); });
+  const bundle = await app.exportPrBundle(run.id);
+  assert.equal(bundle.pushed, false);
+  assert.deepEqual([...calls], []);
+  run.finalAudit = { passed: true, auditorModel: 'test', executiveSummary: 'ok', residualRisks: [],
+    timestamp: run.createdAt, algorithmicComplexityVerdict: '', securityAndConcurrencyVerdict: '' };
+  const views = await renderDeliveryViews(run);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  context.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { aiHub: {
+    exportPrBundle: async () => { calls.push('export'); return bundle; },
+    publishPr: async () => { calls.push('publish'); return null; },
+    sendQqPayload: async () => { calls.push('qq'); return { ok: true, sentFiles: [] }; },
+  } } });
+  for (const { buttons } of views) {
+    buttons.get('发至我的手机 (QQ)')!();
+    await delay(0);
+    assert.deepEqual(calls.splice(0), ['export', 'qq']);
+    buttons.get('推送并创建 PR')!();
+    await delay(0);
+    assert.deepEqual(calls.splice(0), ['publish']);
+  }
+  assert.equal(await app.publishPullRequest(run.id, async detail => {
+    assert.ok(detail.includes('github.com/example/sample') && detail.includes(run.integrationBranch));
+    return false;
+  }), null);
+  assert.equal(calls.length, 0);
+  const published = await app.publishPullRequest(run.id, async () => true);
+  assert.equal(published?.pushed, true);
+  assert.equal(published?.prUrl, undefined);
+  assert.deepEqual(calls, ['--version', 'push', 'pr']);
 });
 
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {

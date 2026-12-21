@@ -198,6 +198,8 @@ const api = {
     ipcRenderer.invoke('hub:list-mcp-tools', serverId),
   exportPrBundle: (runId: string): Promise<PrBundleResult> =>
     ipcRenderer.invoke('hub:export-pr-bundle', runId),
+  publishPr: (runId: string): Promise<PrBundleResult | null> =>
+    ipcRenderer.invoke('hub:publish-pr', runId),
 
   onRunUpdated: (cb: (run: TaskRun) => void): (() => void) => {
     const listener = (_evt: Electron.IpcRendererEvent, run: TaskRun) => cb(run);

@@ -3302,27 +3302,12 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const run = this.mustGetRun(runId);
     if (run.practice) throw new Error('新手体验不会创建或发布 PR。');
 
-    let patchText = run.finalDiffPatch || '';
-    if (!patchText) {
-      if (fs.existsSync(run.worktreePath)) {
-        try {
-          const captured = await this.gitMgr.captureDiffAgainst(run.worktreePath, run.baselineSha);
-          patchText = captured.diffPatch;
-        } catch {
-          // fallback below
-        }
-      }
-      if (!patchText && fs.existsSync(run.repoPath)) {
-        try {
-          patchText = await runGit(
-            ['diff', '--unified=4', `${run.baselineSha}..${run.integrationBranch}`],
-            run.repoPath,
-          );
-        } catch {
-          patchText = '';
-        }
-      }
-    }
+    // The preview is trimmed text, never a source for an applicable patch.
+    const commit = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.mergeParents?.taskSha;
+    const live = !commit && fs.existsSync(run.worktreePath);
+    if (live) await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
+    const patch = await this.gitMgr.exportPatch(live ? run.worktreePath : run.repoPath, run.baselineSha,
+      live ? undefined : commit ?? 'refs/heads/' + run.integrationBranch);
 
     const shortInstruction = run.instruction.replace(/\s+/g, ' ').trim().slice(0, 72);
     const prTitle = `[AI-Hub] ${shortInstruction || run.id.slice(0, 8)}`;
@@ -3403,7 +3388,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const reportFilePath = path.join(bundleDir, 'pr-audit-report.md');
     const patchFilePath = path.join(bundleDir, 'changes.patch');
     fs.writeFileSync(reportFilePath, prMarkdown, 'utf-8');
-    fs.writeFileSync(patchFilePath, patchText, 'utf-8');
+    fs.writeFileSync(patchFilePath, patch);
 
     let pushed = false;
     let prUrl: string | undefined;

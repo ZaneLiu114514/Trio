@@ -340,6 +340,16 @@ export class GitWorktreeManager {
     return this.readDiff(worktreePath, baseSha);
   }
 
+  async exportPatch(repoPath: string, baselineSha: string, headSha?: string): Promise<Buffer> {
+    if (!headSha) await runGit(['add', '-N', '.'], repoPath);
+    const revisions = headSha ? [baselineSha, headSha] : [baselineSha];
+    const { stdout } = await execFileAsync('git', [
+      'diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color',
+      '--src-prefix=a/', '--dst-prefix=b/', '--unified=4', ...revisions, '--',
+    ], { cwd: repoPath, encoding: 'buffer', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    return stdout;
+  }
+
   async readDiff(worktreePath: string, baseSha: string, headSha?: string) {
     const range = headSha ? [baseSha, headSha] : [baseSha];
     const diffPatch = await runGit(['diff', '--find-renames', '--unified=4', ...range], worktreePath);

@@ -152,6 +152,24 @@ test('合并核对完整交付提交，新增文件和后续提交都需重新�
   assert.equal(fs.readFileSync(target, 'utf8'), 'second');
 });
 
+test('导出的补丁可实际应用，保留末尾空白、无换行文本与二进制文件', async context => {
+  const { run, repoPath, gitMgr, db, app } = await quickTask(context);
+  await runGit(['config', 'core.autocrlf', 'false'], repoPath);
+  const files = new Map([
+    ['a.dat', Buffer.from([0, 1, 0, 3])], ['b.txt', Buffer.from('no newline')],
+    ['z.txt', Buffer.from('line with trailing spaces   \n')],
+  ]);
+  for (const [name, data] of files) fs.writeFileSync(path.join(run.worktreePath, name), data);
+  const sha = await gitMgr.commitAll(run.worktreePath, 'test(git): 添加补丁样本');
+  db.upsertRun({ ...run, finalDiffSha: sha, finalDiffPatch: 'stale preview' });
+  await runGit(['worktree', 'remove', run.worktreePath], repoPath);
+  const { patchFilePath, pushed } = await app.exportOrCreatePullRequest(run.id);
+  assert.equal(pushed, false);
+  await runGit(['apply', '--check', patchFilePath], repoPath);
+  await runGit(['apply', patchFilePath], repoPath);
+  for (const [name, data] of files) assert.deepEqual(fs.readFileSync(path.join(repoPath, name)), data);
+});
+
 test('图节点发布和并行旧快照都不能回退运行中调整的调用上限', async context => {
   const { app, db, root, gitMgr } = setup(context);
   const id = 'budget';

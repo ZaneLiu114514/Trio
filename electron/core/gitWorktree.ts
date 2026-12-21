@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { shellCommand } from './platform.ts';
+import { shellCommand, stopCliProcess } from './platform.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -74,15 +74,20 @@ export async function runShellVerification(
       const child = spawn(...shellCommand(trimmed), {
         cwd,
         windowsHide: true,
+        detached: process.platform !== 'win32',
         env: { ...process.env, CI: 'true' },
       });
 
       let buf = '';
-      const onAbort = () => child.kill();
+      let stopping: Promise<void> | undefined;
+      const onAbort = () => {
+        interrupted = true;
+        stopping ??= stopCliProcess(child, true);
+      };
       signal?.addEventListener('abort', onAbort, { once: true });
       const timer = setTimeout(() => {
-        interrupted = true;
-        child.kill();
+        if (stopping) return;
+        onAbort();
         buf += `\n[TIMEOUT after ${timeoutMs}ms]`;
       }, timeoutMs);
 
@@ -92,10 +97,11 @@ export async function runShellVerification(
       child.stderr.on('data', (d) => {
         buf += d.toString();
       });
-      child.on('close', (code) => {
+      child.on('close', async (code) => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
-        resolve({ code: code ?? 1, output: buf.trim() });
+        await stopping;
+        resolve({ code: interrupted ? 1 : code ?? 1, output: buf.trim() });
       });
       child.on('error', (err) => {
         interrupted = true;

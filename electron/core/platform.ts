@@ -31,15 +31,23 @@ export function cliLaunch(command: string) {
   return { bin: executable, shell: !/\.exe$/i.test(executable) };
 }
 
-export function stopCliProcess(child: ChildProcess): void {
+export async function stopCliProcess(child: ChildProcess, ownGroup = false): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform !== 'win32') {
+    if (ownGroup) {
+      try { process.kill(-child.pid, 'SIGKILL'); return; }
+      catch { /* The group may have exited concurrently. */ }
+    }
     child.kill();
     return;
   }
   const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
-  execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, error => {
-    if (error && child.exitCode === null && child.signalCode === null) child.kill();
+  const pid = child.pid;
+  await new Promise<void>(resolve => {
+    execFile(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, error => {
+      if (error && child.exitCode === null && child.signalCode === null) child.kill();
+      resolve();
+    });
   });
 }
 

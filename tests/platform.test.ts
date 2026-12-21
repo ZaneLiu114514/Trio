@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { HubDatabase } from '../electron/core/db.ts';
 import { DEFAULT_CREDENTIALS } from '../electron/core/defaults.ts';
 import { runCodexCliDriver } from '../electron/core/drivers/codexCliDriver.ts';
@@ -55,6 +56,35 @@ test('launch a native Codex executable without splitting the workspace or execut
     assert.deepEqual(disabled, writable && shell && !scope ? [] : ['shell_tool', 'unified_exec', 'multi_agent']);
   }
 });
+
+for (const mode of ['abort', 'timeout']) {
+  test('验证停止后子进程不能继续写入 ' + mode, async context => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-stop-'));
+    context.after(() => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 4 }));
+    const started = path.join(folder, 'started');
+    const late = path.join(folder, 'late');
+    fs.writeFileSync(path.join(folder, 'mark.cjs'), [
+      "const fs = require('node:fs');",
+      "fs.writeFileSync('started', String(Date.now()));",
+      "setTimeout(() => fs.writeFileSync('late','failed'), 4500);",
+    ].join('\n'));
+    const controller = new AbortController();
+    const result = runShellVerification(['node mark.cjs'], folder, mode === 'abort' ? 15000 : 3000, controller.signal);
+    for (let i = 0; i < 180 && !fs.existsSync(started); i++) await delay(25);
+    assert.ok(fs.existsSync(started), '子进程已启动');
+    if (mode === 'abort') {
+      controller.abort();
+      await assert.rejects(result, { name: 'AbortError' });
+    } else {
+      const check = await result;
+      assert.equal(check.passed, false);
+      assert.ok(check.interrupted);
+      assert.match(check.combinedOutput, /TIMEOUT/);
+    }
+    await delay(Math.max(0, Number(fs.readFileSync(started, 'utf8')) + 4800 - Date.now()));
+    assert.equal(fs.existsSync(late), false);
+  });
+}
 
 test('run verification in a non-ASCII directory and stop after a failure', async context => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'Trio 验收 & test-'));

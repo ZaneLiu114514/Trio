@@ -56,6 +56,7 @@ export interface WorkflowRuntime {
   intermediateSha?: string;
   /** Repeat checks attached to retained writers without invoking the writers again. */
   pendingPostChecks?: string[];
+  recheckAfterPost?: boolean;
 }
 
 type ModelTurn = Pick<RoleTurnOptions, 'systemPrompt' | 'userPrompt'>;
@@ -193,6 +194,7 @@ function resetRound(runtime: WorkflowRuntime, ids: Iterable<string>, roundIndex:
   runtime.finalAudits = undefined;
   runtime.intermediateSha = undefined;
   runtime.pendingPostChecks = undefined;
+  runtime.recheckAfterPost = undefined;
   runtime.finalForced = [];
   runtime.roundIndex = roundIndex;
 }
@@ -915,7 +917,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
 
   // Only incorporate reports produced by the command itself. A user can edit
   // the visible worktree at any time, including while a slow check is running.
-  async function isolatedCheck(commands: string[], delivery = false) {
+  const writtenReports = new Set<string>();
+  async function isolatedCheck(commands: string[], checkId: string, delivery = false) {
     const base = runtime.intermediateSha ?? activeRound()?.baseCommitSha ?? runtime.deliveryReviewSha ?? run.baselineSha;
     await requireVersion(base);
     if (!commands.length) return runShellVerification([], run.worktreePath, 90_000, svc.signal);
@@ -930,8 +933,12 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       }
       const next = changes ? await svc.git.commitAll(child.worktreePath, 'chore: record workflow verification outputs') : base;
       if (next !== base) {
+        const key = run.currentRoundIndex + ':' + checkId;
+        if (writtenReports.has(key)) throw new Error('复验时校验命令持续创建新文件，无法确认稳定的交付版本。');
+        writtenReports.add(key);
         await svc.git.applyWorkflowOutput(run.repoPath, run.worktreePath, run.integrationBranch, base, next, svc.signal);
         runtime.intermediateSha = next;
+        if (activeRound() && checkId.startsWith('post:')) runtime.recheckAfterPost = true;
       } else {
         await requireVersion(base);
       }
@@ -952,7 +959,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (!commands?.length) return;
     const blocked = blockedPost(node);
     const result = blocked ? { passed: false, skipped: true, combinedOutput: blocked.text }
-      : cwd === run.worktreePath ? await isolatedCheck(commands, executionKind(node) === 'delivery_output')
+      : cwd === run.worktreePath ? await isolatedCheck(commands, 'post:' + node.id, executionKind(node) === 'delivery_output')
       : await runShellVerification(commands, cwd, 90_000, svc.signal);
     const text = svc.scrub(result.combinedOutput).slice(0, 12000);
     const report: Verification = { nodeId: 'post:' + node.id, passed: result.passed, skipped: result.skipped, text,
@@ -1215,7 +1222,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         const planned = node.config.usePlanVerificationCommands ? roundFor(node).verificationCommands.filter(command => command.trim()) : [];
         const commands = [...new Set([...fixed, ...planned])];
         const result = blocked ? { passed: false, skipped: true, combinedOutput: '外部导入的终端命令尚未确认信任，已跳过执行。' }
-          : await isolatedCheck(commands);
+          : await isolatedCheck(commands, node.id);
         svc.signal.throwIfAborted();
         const text = svc.scrub(result.combinedOutput).slice(0, 12_000);
         const sources: Verification['sources'] = [];
@@ -1257,6 +1264,13 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       if (phase === roundNodes) for (const id of runtime.pendingPostChecks ?? []) {
         if (out[id]) await postVerify(nodes.get(id)!, out[id], run.worktreePath);
         runtime.pendingPostChecks = runtime.pendingPostChecks!.filter(item => item !== id);
+      }
+      // A post-check can also write a report after its own reviewer or gate ran.
+      // Re-evaluate all consumers, including those scheduled in parallel.
+      if (phase === roundNodes && runtime.recheckAfterPost && runtime.intermediateSha) {
+        runtime.recheckAfterPost = undefined;
+        refreshSiblingChecks(runtime.intermediateSha, []);
+        continue;
       }
       const commander = phase.find((node) => executionKind(node) === 'commander' && out[node.id] && !out[node.id].done
         && attachedWorkers(node).every((worker) => out[worker.id]));

@@ -1997,3 +1997,38 @@ test('裁决期间的对话消息随整改进入终审，从基线重跑清除�
   assert.doesNotMatch(reset.userPlanFeedback ?? '', /APPLY_BLUE/);
   assert.doesNotMatch(seen.at(-1)!, /APPLY_BLUE/);
 });
+
+test('复核后置命令生成新文件后重新执行终端校验，失败则禁止自动合并', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', {
+      commands: ["node -e \"if(require('fs').existsSync('result.txt'))process.exit(8)\""], usePlanVerificationCommands: false }),
+    makeWorkflowNode('reviewer', 'review', 0, 0, 'review', {
+      postVerifyCommands: ["node -e \"require('fs').writeFileSync('result.txt','data')\""] }),
+    makeWorkflowNode('code_consensus_gate', 'gate', 0, 0, 'gate', { maxReworkLoops: 1 }));
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'review-in', source: 'verify', target: 'review' },
+    { ...edge, id: 'gate-in', source: 'verify', target: 'gate' },
+    { id: 'verdict', source: 'review', sourcePort: 'verdict', target: 'gate', targetPort: 'verdicts' },
+    { ...edge, id: 'to-delivery', source: 'gate', target: 'delivery' });
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag === 'single_direct_exec') {
+      fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'change');
+      return { finalText: 'done' };
+    }
+    return { finalText: JSON.stringify({ approved: true, summary: 'ok', findings: [] }) };
+  });
+  const repoPath = path.join(root, 'review-post');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '更新文案', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD', compareBaseline: false } });
+  await app['pipelineStops'].get(id);
+  const row = db.getRun(id)!;
+  assert.equal(row.status, 'waiting_human_arbitration');
+  assert.ok((row.nodeStates?.verify.attempt ?? 0) > 1);
+  assert.equal(row.workflowRuntime?.outputs.verify.verify_log?.[0].passed, false);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+});

@@ -2422,3 +2422,51 @@ test('单文件差异区分同名路径及重命名，不受 Git 颜色和路径
     }
   }
 });
+
+test('已有 Node 测试的断言更改不能证明回归修复，业务名称中的 test 不误拦', async context => {
+  // A nested node --test otherwise skips discovery under the parent test runner.
+  const parentRunner = process.env.NODE_TEST_CONTEXT;
+  if (parentRunner !== undefined) {
+    delete process.env.NODE_TEST_CONTEXT;
+    context.after(() => { process.env.NODE_TEST_CONTEXT = parentRunner; });
+  }
+  const { app, root, gitMgr, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '测试',
+    { commands: ['node --test'], usePlanVerificationCommands: false }));
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+  const check = (expected: number) =>
+    "require('node:test')('total', () => require('node:assert').strictEqual(require('./cart').total," + expected + "));\n";
+  for (const changeTest of [true, false]) {
+    const repoPath = path.join(root, changeTest ? 'change-test' : 'fix-cart');
+    fs.mkdirSync(path.join(repoPath, 'src'), { recursive: true });
+    await runGit(['init', '-b', 'main'], repoPath);
+    fs.writeFileSync(path.join(repoPath, 'cart.js'), 'exports.total = 1;\n');
+    fs.writeFileSync(path.join(repoPath, 'test-cart.js'), check(2));
+    for (const name of ['latest.ts', 'contest.ts']) fs.writeFileSync(path.join(repoPath, 'src', name), 'before');
+    const base = await gitMgr.commitAll(repoPath, 'test(git): 建立已有 Node 测试');
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+      if (changeTest) fs.writeFileSync(path.join(opts.cwd, 'test-cart.js'), check(1));
+      else {
+        fs.writeFileSync(path.join(opts.cwd, 'cart.js'), 'exports.total = 2;\n');
+        for (const name of ['latest.ts', 'contest.ts']) fs.writeFileSync(path.join(opts.cwd, 'src', name), 'after');
+      }
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修复购物车数量计算', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: { criteria: '', command: 'node --test', compareBaseline: true },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    const run = await wait(id, changeTest ? 'waiting_human_arbitration' : 'completed_merged');
+    agent.mock.restore();
+    assert.equal(run.acceptanceBaseline?.status, 'failed', run.acceptanceBaseline?.output);
+    assert.match(run.acceptanceBaseline!.output, /total/);
+    assert.equal(run.rounds[0].verificationStatus, 'passed');
+    assert.deepEqual(run.deliveryEvidence?.changedChecks, changeTest ? ['test-cart.js'] : []);
+    assert.equal(run.deliveryEvidence?.commandStatus, changeTest ? 'blocked' : 'passed');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), changeTest ? base : run.mergedCommitSha);
+  }
+});

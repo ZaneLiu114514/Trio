@@ -2,7 +2,16 @@ import { type GitWorktreeManager, runGit, runShellVerification } from './gitWork
 import type { DeliveryEvidence, TaskRun } from './types.ts';
 import { allCodeGatesPassed, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 
-const checkPath = /(^|\/)(?:__tests__|tests?|specs?|\.github\/workflows|\.circleci|testdata|fixtures)\/|(^|\/)(?:test_.*|.*(?:[._-](?:spec|test|tests)|Test|Tests)\.[^.]+|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig(?:\..+)?\.json|conftest\.py|setup\.cfg|requirements[^/]*\.txt|pyproject\.toml|pytest\.ini|tox\.ini|pom\.xml|build\.gradle(?:\.kts)?|Cargo\.toml|Makefile|(?:jest|vitest|playwright|cypress)\.config\..+|\.gitlab-ci\.yml)$/i;
+const checkDirectory = /(^|\/)(?:__tests__|tests?|specs?|\.github\/workflows|\.circleci|testdata|fixtures)\//i;
+const checkConfig = /^(?:package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig(?:\..+)?\.json|conftest\.py|setup\.cfg|requirements.*\.txt|pyproject\.toml|pytest\.ini|tox\.ini|pom\.xml|build\.gradle(?:\.kts)?|Cargo\.toml|Makefile|(?:jest|vitest|playwright|cypress)\.config\..+|\.gitlab-ci\.yml)$/i;
+
+function checkPath(file: string) {
+  const name = file.slice(file.lastIndexOf('/') + 1);
+  // A bare camel-case Test suffix is case-sensitive: latest.ts and contest.ts are not tests.
+  return checkDirectory.test(file) || checkConfig.test(name)
+    || /^(?:tests?|specs?)[._-]|[._-](?:specs?|tests?)\./i.test(name)
+    || /(?:Tests?|Specs?)\.[^.]+$/.test(name) || /^test.*\.py$/i.test(name);
+}
 
 export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, signal: AbortSignal,
   scrub: (value: string) => string, sha: string): Promise<NonNullable<DeliveryEvidence['baseline']>> {
@@ -24,7 +33,7 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
   const cwd = run.worktreePath;
   const sha = await runGit(['rev-parse', 'HEAD'], cwd);
   const changes = await runGit(['diff', '--no-renames', '--name-only', '--diff-filter=MDT', '-z', run.baselineSha, sha], cwd);
-  const changedChecks = changes.split('\0').filter(file => checkPath.test(file));
+  const changedChecks = changes.split('\0').filter(checkPath);
   const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',
     decision: run.acceptance?.criteria ? 'pending' : 'not_required' };
   if (!run.acceptance?.command) return evidence;

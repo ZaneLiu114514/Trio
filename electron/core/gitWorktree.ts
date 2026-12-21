@@ -179,6 +179,13 @@ export class GitWorktreeManager {
     return tree;
   }
 
+  private async assertRepositoryRoot(repoPath: string) {
+    // A worktree always exposes the whole repository. A subdirectory would also
+    // make Git omit ignored files outside it when checking merge destinations.
+    if (await runGit(['rev-parse', '--show-prefix'], repoPath))
+      throw new Error('所选文件夹属于另一个 Git 工作树，请选择该项目的 Git 仓库根目录。');
+  }
+
   private async hasLocalFiles(tree: string) {
     // Git will happily remove ignored files such as a user's .env with a clean worktree.
     return Boolean(await runGit(['status', '--porcelain', '--untracked-files=normal', '--ignored=matching'], tree));
@@ -186,6 +193,7 @@ export class GitWorktreeManager {
 
   /** Git merges can overwrite ignored files even with --no-overwrite-ignore on the ort path. */
   private async protectIgnoredFiles(tree: string, from: string, to: string) {
+    await this.assertRepositoryRoot(tree);
     const ignored = await runGit(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], tree);
     if (!ignored) return;
     const key = (file: string) => process.platform === 'win32' || process.platform === 'darwin'
@@ -262,15 +270,14 @@ export class GitWorktreeManager {
       fs.mkdirSync(repoPath, { recursive: true });
     }
 
-    let isRepo = false;
-    try {
-      const inside = await runGit(['rev-parse', '--is-inside-work-tree'], repoPath);
-      isRepo = inside.trim() === 'true';
-    } catch {
-      isRepo = false;
-    }
-
-    if (!isRepo) {
+    const inside = await runGit(['rev-parse', '--is-inside-work-tree'], repoPath).catch(error => {
+      if (!String(error).includes('not a git repository')) throw error;
+      return undefined;
+    });
+    if (inside === 'false') throw new Error('请选择非裸 Git 仓库根目录，不能直接使用 Git 元数据目录。');
+    if (inside === 'true') {
+      await this.assertRepositoryRoot(repoPath);
+    } else {
       await runGit(['init', '-b', 'main'], repoPath).catch(async () => {
         await runGit(['init'], repoPath);
       });
@@ -483,6 +490,7 @@ export class GitWorktreeManager {
   }
 
   async assertTaskWorktree(repoPath: string, worktreePath: string, branch: string) {
+    await this.assertRepositoryRoot(repoPath);
     const common = async (cwd: string) => fs.realpathSync(await runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd));
     if (!fs.lstatSync(path.join(worktreePath, '.git'), { throwIfNoEntry: false })?.isFile()
       || await common(repoPath) !== await common(worktreePath)
@@ -514,6 +522,7 @@ export class GitWorktreeManager {
     let worktreePath = this.integrationPath(runId, recordedPath);
     const exists = fs.existsSync(worktreePath);
     if (exists) await this.assertTaskWorktree(repoPath, worktreePath, integrationBranch);
+    else await this.assertRepositoryRoot(repoPath);
 
     if (recreateFromMainHead) {
       if (await runGit(['symbolic-ref', '--quiet', 'HEAD'], repoPath) !== 'refs/heads/' + sourceBranch)

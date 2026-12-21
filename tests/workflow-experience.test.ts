@@ -1164,3 +1164,27 @@ test('零改动结束的时间线不宣称已合并', async context => {
   assert.match(html, /已完成，无文件变更/);
   assert.doesNotMatch(html, /已成功合并回|已合并/);
 });
+
+test('项目误选 Git 子目录时不初始化父仓，旧记录也不能覆盖根目录本地文件', async context => {
+  const { root, gitMgr } = setup(context);
+  const repo = path.join(root, 'parent');
+  const nested = path.join(repo, 'nested');
+  fs.mkdirSync(nested, { recursive: true });
+  await runGit(['init', '-b', 'main'], repo);
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'sample-cache.txt\n');
+  fs.writeFileSync(path.join(repo, 'sample-cache.txt'), 'local stash');
+  await assert.rejects(gitMgr.createRunSandbox(nested, 'nested-start'), /仓库根目录/);
+  await assert.rejects(runGit(['rev-parse', '--verify', 'HEAD'], repo));
+  assert.equal(await runGit(['diff', '--cached', '--name-only'], repo), '');
+  assert.equal(fs.existsSync(path.join(nested, '.gitignore')), false);
+  const task = await gitMgr.createRunSandbox(repo, 'whole-repo');
+  const tree = task.worktreePath;
+  fs.writeFileSync(path.join(tree, 'sample-cache.txt'), 'incoming data');
+  await runGit(['add', '-f', 'sample-cache.txt'], tree);
+  const sha = await gitMgr.commitAll(tree, 'test(git): 添加同名文件');
+  await assert.rejects(gitMgr.assertTaskWorktree(nested, tree, task.integrationBranch), /仓库根目录/);
+  await assert.rejects(gitMgr.mergeBackToMainRepo(nested, task.integrationBranch, 'test', task.sourceBranch, sha), /仓库根目录/);
+  await assert.rejects(gitMgr.mergeBackToMainRepo(repo, task.integrationBranch, 'test', task.sourceBranch, sha), /忽略/);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repo), task.baselineSha);
+  assert.equal(fs.readFileSync(path.join(repo, 'sample-cache.txt'), 'utf8'), 'local stash');
+});

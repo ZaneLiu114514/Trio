@@ -668,7 +668,10 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const named = new Map<string, DeepseekToolDelegateFn>();
     if (usesSop(node)) return named;
     for (const tool of connected) {
-      const baseName = tool.config.toolName || 'delegate_deepseek_chore';
+      // MCP and Skill tools own their prefixes in every driver. Give colliding
+      // workflow names a stable alias before building prompts and declarations.
+      const requested = tool.config.toolName || 'delegate_deepseek_chore';
+      const baseName = /^(?:mcp__|trio_skill_)/.test(requested) ? ('workflow_' + requested).slice(0, 64) : requested;
       let name = baseName;
       for (let i = 2; named.has(name) || builtinToolNames.has(name); i++) name = `${baseName.slice(0, 59)}_${i}`;
       named.set(name, (args) => {

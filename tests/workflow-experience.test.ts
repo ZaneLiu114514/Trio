@@ -4115,3 +4115,44 @@ test('文字验收期间剔除最后一项后先执行原队列，后续消息�
   assert.deepEqual(result.finalChangedFiles,['FIRST_MESSAGE.txt','SECOND_MESSAGE.txt']);
   assert.equal(await runGit(['rev-parse','HEAD'],repoPath),first.baselineSha);
 });
+
+test('工作流工具即使与 MCP 或 Skill 同前缀，模型也能按声明依次委派',async context=>{
+  const {app,root,db} = setup(context);
+  const api = {kind:'api' as const,protocol:'openai_compatible' as const,baseUrl:'http://127.0.0.1:1',apiKey:'fixture'};
+  db.saveConfig({modelRoutes:{neon:[api],astra:[api]}});
+  const graph = structuredClone(SCENARIOS.find(g=>g.id==='quick_edit')!);
+  Object.assign(graph.nodes.find(n=>n.id==='coder')!.config,{modelSpecId:'neon',channel:'model'});
+  const names = ['query_docs','mcp__docs','trio_skill_docs','workflow_mcp__docs'];
+  for (const [i,toolName] of names.entries()) {
+    graph.nodes.push(makeWorkflowNode('tool_agent','docs'+i,0,0,'文档'+i,
+      {toolName,toolDescription:'READ_DOCS_'+i,modelSpecId:'astra',channel:'model',writable:false}));
+    graph.edges.push({id:'link'+i,source:'docs'+i,sourcePort:'tool_bus',target:'coder',targetPort:'tools'});
+  }
+  const delegated: string[] = [];
+  let responses: string[] = [];
+  let declared: string[] = [];
+  context.mock.method(globalThis,'fetch',async (_url:string,opts:RequestInit)=>{
+    const body = JSON.parse(String(opts.body));
+    const tools = body.tools?.map((t:any)=>t.function).filter((t:any)=>t.description.startsWith('READ_DOCS_')) ?? [];
+    const reply = (content:string|null,tool_calls?:unknown[]) =>
+      Response.json({choices:[{message:{role:'assistant',content,tool_calls},finish_reason:tool_calls?'tool_calls':'stop'}]});
+    if (!tools.length) {
+      const id = /CHECK_DOCS_(\d+)/.exec(JSON.stringify(body.messages))?.[1] ?? '?';
+      delegated.push(id);
+      return reply('DOC_FOUND_'+id);
+    }
+    responses = body.messages.filter((m:any)=>m.role==='tool').map((m:any)=>m.content);
+    if (responses.length) return reply('done');
+    declared = tools.map((tool:any)=>tool.name);
+    return reply(null,tools.map((tool:any,i:number)=>({id:'call'+i,type:'function',function:{name:tool.name,
+      arguments:JSON.stringify({task:'CHECK_DOCS_'+tool.description.slice(-1),read_only:true})}})));
+  });
+  const {id} = await app.createAndStartRun({repoPath:path.join(root,'tools'),instruction:'只读核对文档',topology:'scheme_a',
+    workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:false}});
+  await app['pipelineStops'].get(id);
+  assert.equal(new Set(declared).size,names.length);
+  assert.deepEqual(delegated.sort(),['0','1','2','3']);
+  assert.deepEqual(responses.sort(),['DOC_FOUND_0','DOC_FOUND_1','DOC_FOUND_2','DOC_FOUND_3']);
+  for (const i of names.keys()) assert.equal(db.getRun(id)!.nodeStates?.['docs'+i].status,'passed');
+});

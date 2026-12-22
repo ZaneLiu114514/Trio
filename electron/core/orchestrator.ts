@@ -282,6 +282,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     switches: AutomationSwitches;
     stageConfig?: Partial<SessionStageConfig>;
     explicitSopId?: string;
+    rememberDefaults?: boolean;
     attachments?: ImageAttachment[];
     pinnedFiles?: string[];
     workflowGraph?: WorkflowGraph;
@@ -379,7 +380,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     });
 
     // Remember user's preferred defaults (preserve existing lastRepoPath if ops run had blank repo)
-    const { defaultRoleBindings } = practice ? { defaultRoleBindings: params.roleBindings } : this.db.saveConfig({
+    const { defaultRoleBindings } = practice || params.rememberDefaults === false
+      ? { defaultRoleBindings: params.roleBindings } : this.db.saveConfig({
       ...(hasExplicitRepo ? { lastRepoPath: effectiveRepoPath } : {}),
       defaultTopology: params.topology,
       defaultRoleBindings: params.roleBindings,

@@ -139,6 +139,7 @@ export class SopScheduler {
           roleBindings: cfg.defaultRoleBindings,
           switches: cfg.defaultSwitches,
           explicitSopId: sop.id,
+          rememberDefaults: false,
         });
         triggeredRunIds.push(run.id);
         // Dispatch can overlap an edit or deletion. Never restore the old record.

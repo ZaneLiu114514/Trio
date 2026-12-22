@@ -407,7 +407,7 @@ export class QqInboundRemoteController {
           const run = await orchestrator.createAndStartRun({
             instruction: arg, repoPath, topology: config.defaultTopology,
             roleBindings: config.defaultRoleBindings, switches: config.defaultSwitches,
-            stageConfig: config.defaultStageConfig,
+            stageConfig: config.defaultStageConfig, rememberDefaults: false,
           });
           response = result(true, '已启动 ' + runTitle(run) + '\n任务 ID：' + run.id, run.id);
         }

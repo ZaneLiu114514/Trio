@@ -4525,3 +4525,40 @@ test('旧版技能库弹窗只能修改所选字段，不能回退触发时间�
   assert.throws(() => saveLibrarySop(db, { kind: 'authorization', sop: opened, enabled: false }), /已删除/);
   assert.equal(db.getSopPlaybook(sop.id), null);
 });
+
+test('后台定时任务不改用户上次选择的仓库及运行偏好', async context => {
+  const { app, root, db, gitMgr } = setup(context);
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const { QqInboundRemoteController } = await import('../electron/core/qqInboundPoller.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  const userProject = path.join(root, 'manual');
+  const background = path.join(root, 'scheduled');
+  const config = db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim'), lastRepoPath: userProject });
+  const defaults = config.defaultSwitches;
+  let nextBudget = 43;
+  const start = gitMgr.createRunSandbox.bind(gitMgr);
+  context.mock.method(gitMgr, 'createRunSandbox', async (...args: Parameters<typeof start>) => {
+    const result = await start(...args);
+    db.saveConfig({ defaultSwitches: { ...defaults, maxAgentCallsPerRun: nextBudget } });
+    return result;
+  });
+  const sop = db.upsertSopPlaybook({ ...app.importSopSkill('# 定时核对清单\n1. 核对内容'),
+    authorizedForDeepseek: true, schedule: { enabled: true, intervalMinutes: 1, defaultInstruction: '核对清单',
+      targetRepoPath: background } });
+  const [id] = await scheduler.tickNow(new Date());
+  await app['pipelineStops'].get(id);
+  assert.equal(db.getRun(id)?.repoPath, background);
+  assert.equal(db.getRun(id)?.matchedSopId, sop.id);
+  assert.equal(db.getRun(id)?.status, 'completed_merged');
+  const actual = db.getConfig();
+  assert.deepEqual([actual.lastRepoPath, actual.defaultSwitches.maxAgentCallsPerRun], [userProject, 43]);
+
+  nextBudget = 47;
+  const remote = new QqInboundRemoteController({ orchestrator: app, getConfig: () => db.getConfig(), isSmokeTest: true });
+  db.saveConfig({ lastRepoPath: background, defaultSwitches: { ...defaults, requirePlanApproval: true, enableAutoSopRouting: false } });
+  const result = await remote.executeRemoteCommand('/run 核对文档');
+  assert.ok(result.runId, result.reply);
+  await app['pipelineStops'].get(result.runId);
+  assert.equal(db.getRun(result.runId)?.repoPath, background);
+  assert.equal(db.getConfig().defaultSwitches.maxAgentCallsPerRun, 47);
+});

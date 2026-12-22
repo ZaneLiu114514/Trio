@@ -167,6 +167,15 @@ function validatedWorktreeFile(worktreePath: string, relativePath: string): { ab
   return { absolute, relative };
 }
 
+export async function matchesWorktreeVersion(tree: string, branch: string, expected: string) {
+  const [head, changes, ref] = await Promise.all([
+    runGit(['rev-parse', 'HEAD'], tree),
+    runGit(['status', '--porcelain', '--untracked-files=all'], tree),
+    runGit(['symbolic-ref', '--quiet', 'HEAD'], tree).catch(() => ''),
+  ]);
+  return head === expected && !changes && ref === 'refs/heads/' + branch;
+}
+
 export class GitWorktreeManager {
   private worktreesBaseDir: string;
   private confirmInitialImport?: (directory: string) => Promise<boolean>;

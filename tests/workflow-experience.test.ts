@@ -4748,3 +4748,95 @@ test('交付阶段连续剔除两项仍能结束空交付', async context => {
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), pending.baselineSha);
   }
 });
+
+test('定时 SOP 终审期间的草稿不提交、不计成功，清理和排队都保留原文件', async context => {
+  const { app, root, db } = setup(context);
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  const issues: string[] = [];
+  for (const mode of ['ops', 'auto', 'queue']) {
+    const repo = path.join(root, mode);
+    db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim'),
+      defaultSwitches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: mode === 'auto' } });
+    const artifact = mode === 'auto' ? 'report.txt' : 'ops-artifacts/report.txt';
+    const sop = db.upsertSopPlaybook({ ...app.importSopSkill('# 提交清单 ' + mode
+      + '\n## 标准步骤\n1. 准备: 创建清单 (产物校验: ' + artifact + ')\n2. 收尾: 模拟关机'),
+      authorizedForDeepseek: true, schedule: { enabled: true, intervalMinutes: 15, defaultInstruction: '核对工单', targetRepoPath: repo } });
+    let sent = 0, calls = 0;
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: {
+      purposeTag: string; cwd: string; slotId: string; onBeforeInvoke?: (slot: string) => void;
+    }) => {
+      opts.onBeforeInvoke?.(opts.slotId);
+      if (opts.purposeTag === 'sop_execute_non_destructive') {
+        fs.mkdirSync(path.dirname(path.join(opts.cwd, artifact)), { recursive: true });
+        fs.writeFileSync(path.join(opts.cwd, artifact), 'approved');
+      }
+      if (opts.purposeTag === 'sop_execute_destructive') sent++;
+      if (opts.purposeTag === 'sop_post_audit_carbon' && ++calls === 1) {
+        fs.writeFileSync(path.join(opts.cwd, 'my-draft.txt'), 'private');
+        if (mode === 'auto') await runGit(['add', 'my-draft.txt'], opts.cwd);
+        if (mode === 'queue') await app.submitFollowUp(id, { prompt: '检查其他项目' });
+      }
+      return { finalText: '{"approved":true,"passed":true}' };
+    });
+    const [id] = await scheduler.tickNow(new Date());
+    await app['pipelineStops'].get(id);
+    const run = db.getRun(id)!;
+    if (run.status !== 'paused') issues.push(mode + ':' + run.status);
+    if (run.sopProgress?.phase !== 'audit' || sent !== 1) issues.push(mode + ':receipt');
+    if (db.getSopPlaybook(sop.id)!.stats.successCount) issues.push(mode + ':count');
+    if (await runGit(['rev-parse', 'HEAD'], repo) !== run.baselineSha) issues.push(mode + ':main');
+    if (await runGit(['ls-tree', '--name-only', 'HEAD', 'my-draft.txt'], run.worktreePath)) issues.push(mode + ':snapshot');
+    await app.cleanupFinishedWorktrees();
+    const draft = path.join(run.worktreePath, 'my-draft.txt');
+    if (!fs.existsSync(draft) || fs.readFileSync(draft, 'utf8') !== 'private') issues.push(mode + ':cleanup');
+    if (mode === 'queue' && !db.getRun(id)?.pendingQueue?.length) issues.push(mode + ':queue');
+    if (mode === 'ops' && run.status === 'paused') {
+      fs.renameSync(draft, path.join(root, 'saved-draft.txt'));
+      await app.resumeRun(id);
+      await app['pipelineStops'].get(id);
+      assert.equal(db.getRun(id)?.status, 'completed_merged');
+      assert.equal(sent, 1);
+      assert.equal(db.getSopPlaybook(sop.id)!.stats.successCount, 1);
+    }
+    agent.mock.restore();
+    db.deleteSopPlaybook(sop.id);
+  }
+  assert.deepEqual(issues, []);
+});
+
+test('节点工作流签发后自动合并前新增的草稿不得被收录', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(n => n.id === 'coder')!.config.postVerifyCommands = ['git rev-parse HEAD'];
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { autoMergeOnPass: true, requireVerification: true });
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    fs.writeFileSync(path.join(opts.cwd, 'approved.txt'), 'approved');
+    return { finalText: 'done' };
+  });
+  let written = false;
+  app.on('run_updated', (run: TaskRun) => {
+    if (run.status === 'ready_to_merge' && !written) {
+      fs.writeFileSync(path.join(run.worktreePath, 'personal.txt'), 'draft');
+      written = true;
+    }
+  });
+  const repoPath = path.join(root, 'auto-merge');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '创建清单', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true },
+    acceptance: { criteria: '', command: 'git rev-parse HEAD' } });
+  await app['pipelineStops'].get(id);
+  const row = db.getRun(id)!;
+  assert.ok(written);
+  assert.equal(await runGit(['ls-tree', '--name-only', 'HEAD', 'personal.txt'], row.worktreePath), '');
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), row.baselineSha);
+  assert.ok(fs.existsSync(path.join(row.worktreePath, 'personal.txt')));
+  assert.equal(row.status, 'paused');
+  fs.renameSync(path.join(row.worktreePath, 'personal.txt'), path.join(root, 'personal.txt'));
+  await app.resumeRun(id);
+  await app['pipelineStops'].get(id);
+  assert.equal(db.getRun(id)?.status, 'completed_merged');
+  assert.equal(fs.readFileSync(path.join(repoPath, 'approved.txt'), 'utf8'), 'approved');
+  assert.ok(!fs.existsSync(path.join(repoPath, 'personal.txt')));
+});

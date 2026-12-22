@@ -27,7 +27,7 @@ import {
 import { invokeRoleAgent, type DeepseekToolFactory, type RoleTurnOptions, type RoleUsageObserver } from './drivers/index.ts';
 import { assertWriteAllowed, resolveSafePath } from './drivers/sandboxTools.ts';
 import { aggregateRunUsage } from './drivers/usage.ts';
-import { type GitWorktreeManager, MainMergeConflict, runGit, runShellVerification } from './gitWorktree.ts';
+import { type GitWorktreeManager, MainMergeConflict, matchesWorktreeVersion, runGit, runShellVerification } from './gitWorktree.ts';
 import { extractJsonObject } from './jsonExtract.ts';
 import { parseFinalAudit } from './finalAudit.ts';
 import {
@@ -1132,6 +1132,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   }
 
   async mergeRunToMainRepo(runId: string, displayedSha?: string): Promise<TaskRun> {
+    return this.mergeDelivery(runId, false, displayedSha);
+  }
+
+  private async mergeDelivery(runId: string, automatic: boolean, displayedSha?: string): Promise<TaskRun> {
     const initial = this.mustGetRun(runId);
     if (displayedSha !== undefined && displayedSha !== (initial.finalDiffSha ?? initial.deliveryEvidence?.sha ?? ''))
       throw new Error('显示的交付版本已过期，请重新查看差异。');
@@ -1156,7 +1160,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     this.editingSandboxes.add(runId);
     let result: TaskRun;
     try {
-      result = await this.mergeSandbox(initial);
+      result = await this.mergeSandbox(initial, automatic);
     } finally {
       this.mergingRepos.delete(repoKey);
       this.editingSandboxes.delete(runId);
@@ -1249,9 +1253,19 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
-  private async mergeSandbox(run: TaskRun): Promise<TaskRun> {
+  private async mergeSandbox(run: TaskRun, automatic: boolean): Promise<TaskRun> {
     await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
-    const sha = await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
+    // Manual merge can present a new snapshot for confirmation. Automatic
+    // delivery must never stage a draft created after review.
+    const sha = automatic ? run.finalDiffSha
+      : await this.gitMgr.commitAll(run.worktreePath, 'chore(final): finalize ' + run.id.slice(0, 8));
+    if (!sha || (automatic && !await matchesWorktreeVersion(run.worktreePath, run.integrationBranch, sha))) {
+      run.status = 'paused';
+      run.activeStageSlot = undefined;
+      run.statusMessage = '自动合并前沙箱已变化。已保留本地改动，请核对并恢复已审查的版本后继续。';
+      this.broadcastRun(run);
+      return run;
+    }
     if (run.finalChangedFiles?.length === 0 || sha !== (run.finalDiffSha ?? run.deliveryEvidence?.sha) ||
         (run.deliveryEvidence && run.deliveryEvidence.sha !== sha)) return this.refreshDelivery(run, sha);
     if (run.acceptance && (run.deliveryEvidence?.sha !== sha || run.deliveryEvidence.decision === 'pending')) {
@@ -1725,7 +1739,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (this.getRunQueue(runId).length === 0) return false;
     const initial = this.mustGetRun(runId);
     const fromMain = initial.status === 'completed_merged';
-    const base = fromMain || initial.executionMode === 'workflow_graph'
+    const base = fromMain || initial.executionMode === 'workflow_graph' || initial.finalDiffSha
       ? await this.prepareIncrementalWorktree(initial)
       : await this.gitMgr.commitAll(initial.worktreePath, 'chore: snapshot before queued follow-up');
     signal.throwIfAborted();
@@ -2122,7 +2136,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           notify: (title, body) => this.emit('attention_needed', { runId, title, body }),
           dequeue: () => this.dequeueNextQueuedMessageIntoRound(runId, signal),
           hasQueuedMessages: () => this.getRunQueue(runId).length > 0,
-          merge: () => this.mergeRunToMainRepo(runId),
+          merge: () => this.mergeDelivery(runId, true),
           scrub: (value) => secretVault.scrubText(runId, value),
         });
         return;
@@ -2798,7 +2812,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             this.broadcastRun(run);
           } else if (run.switches.autoMergeOnPass) {
             this.broadcastRun(run);
-            if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return;
+            if ((await this.mergeDelivery(run.id, true)).status !== 'completed_merged') return;
             signal.throwIfAborted();
             this.emit('attention_needed', {
               runId: run.id,
@@ -2921,7 +2935,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         // Check Toggle Switch: autoMergeOnPass
         if (run.switches.autoMergeOnPass && run.finalAudit.passed) {
           this.broadcastRun(run);
-          if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return;
+          if ((await this.mergeDelivery(run.id, true)).status !== 'completed_merged') return;
           signal.throwIfAborted();
           this.emit('attention_needed', {
             runId: run.id,
@@ -3444,11 +3458,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     // =========================================================================
     run = this.mustGetRun(runId);
     signal.throwIfAborted();
-    run.status = 'final_auditing';
-    run.activeStageSlot = 'auditor_algo_core';
-    run.statusMessage = `${carbonSpec.displayName} × ${astraSpec.displayName} 正在执行 SOP 执行后双盲合规与收尾终审...`;
-    this.broadcastRun(run);
-
+    await this.gitMgr.assertTaskWorktree(run.repoPath, run.worktreePath, run.integrationBranch);
     signal.throwIfAborted();
     const finalDiffSha = await this.gitMgr.commitAll(run.worktreePath, 'chore: snapshot before SOP audit');
     const { diffPatch: fullDiff, changedFiles } = await this.gitMgr.readDiff(
@@ -3456,8 +3466,16 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.baselineSha,
       finalDiffSha,
     );
+    signal.throwIfAborted();
+    run = this.mustGetRun(runId);
+    run.finalDiffSha = finalDiffSha;
     run.finalDiffPatch = fullDiff;
     run.finalChangedFiles = changedFiles;
+    run.finalAudit = undefined;
+    run.status = 'final_auditing';
+    run.activeStageSlot = 'auditor_algo_core';
+    run.statusMessage = `${carbonSpec.displayName} × ${astraSpec.displayName} 正在执行 SOP 执行后双盲合规与收尾终审...`;
+    this.broadcastRun(run);
 
     signal.throwIfAborted();
     const evidence = inspectSopArtifacts(run.worktreePath, sop.steps);
@@ -3511,14 +3529,18 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       { approved: false },
     );
     const parsedAstraPost = parseFinalAudit(astraPostRes.finalText);
+    const unchanged = await matchesWorktreeVersion(run.worktreePath, run.integrationBranch, finalDiffSha);
+    signal.throwIfAborted();
     const artifacts = compareSopArtifacts(evidence, inspectSopArtifacts(run.worktreePath, sop.steps));
-    const passed = artifacts.ok && parsedAstraPost.passed && parsedCarbonPost.approved === true;
+    const passed = unchanged && artifacts.ok && parsedAstraPost.passed && parsedCarbonPost.approved === true;
     const details = [
       { name: carbonSpec.displayName, ok: parsedCarbonPost.approved, summary: parsedCarbonPost.executiveSummary },
       { name: astraSpec.displayName, ok: parsedAstraPost.passed, summary: parsedAstraPost.executiveSummary },
     ].map(({ name, ok, summary }) => `${name} ${ok === true ? '通过' : '未通过'}${typeof summary === 'string' && summary.trim() ? ' · ' + summary : ''}`);
 
     run = this.mustGetRun(runId);
+    const draftWarning = '终审期间沙箱已变化，已保留本地改动。请先移走个人草稿，核对后继续复审当前内容。';
+    if (!unchanged) details.push(draftWarning);
     if (!artifacts.ok) details.push(artifacts.report);
     run.finalDiffSha = finalDiffSha;
     run.finalDiffPatch = fullDiff;
@@ -3538,7 +3560,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (!run.finalAudit.passed) {
       run.status = 'paused';
       run.activeStageSlot = undefined;
-      run.statusMessage = (artifacts.ok ? '' : artifacts.report + '。') + 'SOP 终审未通过，未自动合并。继续时仅重试终审，已完成的步骤不会重发。';
+      run.statusMessage = (!unchanged ? draftWarning : '') + (artifacts.ok ? '' : artifacts.report + '。') + 'SOP 终审未通过，未自动合并。继续时仅重试终审，已完成的步骤不会重发。';
       this.broadcastRun(run);
       this.emit('attention_needed', { runId, title: 'SOP 终审未通过', body: run.statusMessage });
       return false;
@@ -3574,16 +3596,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const hasNonOpsRepoChanges = changedFiles.some((f) => !f.startsWith('ops-artifacts/'));
 
     if (isOpsWorkspace || !hasNonOpsRepoChanges || run.switches.autoMergeOnPass) {
-      await this.gitMgr.commitAll(
-        run.worktreePath,
-        `chore(sop): completed ${sop.name} v${sop.version}`,
-      );
-      signal.throwIfAborted();
-      if (this.getRunQueue(runId).length && await this.dequeueNextQueuedMessageIntoRound(runId, signal)) return true;
       if (!isOpsWorkspace && hasNonOpsRepoChanges) {
         this.requireAuthorizedSop(run);
         this.broadcastRun(run);
-        if ((await this.mergeRunToMainRepo(run.id)).status !== 'completed_merged') return false;
+        if ((await this.mergeDelivery(run.id, true)).status !== 'completed_merged') return false;
         signal.throwIfAborted();
       } else {
         run.mergedCommitSha = undefined;

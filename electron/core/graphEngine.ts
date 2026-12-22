@@ -4,7 +4,7 @@ import { canAutoMerge, collectDeliveryEvidence, runAcceptanceCheck } from './del
 import { allCodeGatesPassed, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 import type { RoleTurnOptions } from './drivers/index.ts';
 import { assertWriteAllowed, getToolDeclarations, resolveSafePath, type DeepseekToolDelegateFn } from './drivers/sandboxTools.ts';
-import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
+import { type GitWorktreeManager, matchesWorktreeVersion, runGit, runShellVerification } from './gitWorktree.ts';
 import { extractJsonObject } from './jsonExtract.ts';
 import { parseFinalAudit } from './finalAudit.ts';
 import {
@@ -1585,12 +1585,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
 
   // A resumed pipeline must never snapshot someone else's changes or trust checks for another revision.
   async function requireVersion(expected: string) {
-    const [head, changes, ref] = await Promise.all([
-      runGit(['rev-parse', 'HEAD'], run.worktreePath),
-      runGit(['status', '--porcelain', '--untracked-files=all'], run.worktreePath),
-      runGit(['symbolic-ref', '--quiet', 'HEAD'], run.worktreePath),
-    ]);
-    if (head !== expected || changes || ref !== 'refs/heads/' + run.integrationBranch)
+    if (!await matchesWorktreeVersion(run.worktreePath, run.integrationBranch, expected))
       throw new Error('沙箱提交或工作区内容已经变化。请保留本地改动并恢复任务版本后继续，原验证结果不能用于新内容。');
   }
   if (!run.rounds.length) {

@@ -1154,7 +1154,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       this.editingSandboxes.delete(runId);
     }
     // Completion listeners may synchronously start a follow-up or undo the merge.
-    if (result.status === 'completed_merged') this.broadcastRun(result);
+    if (result.status === 'completed_merged') {
+      this.broadcastRun(result);
+      return this.continueDeliveryQueue(result);
+    }
     return result;
   }
 
@@ -1365,7 +1368,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         invalidateWorkspaceChecks(latest, sha);
         this.broadcastRun(latest);
       }
-      return { ok: true, run: latest };
+      return { ok: true, run: await this.continueDeliveryQueue(latest) };
     } finally {
       this.editingSandboxes.delete(runId);
     }
@@ -1627,16 +1630,44 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     });
   }
 
-  private async startIncrementalFollowUpRound(run: TaskRun, item: QueuedUserMessage): Promise<TaskRun> {
+  // A manual delivery can finish after the graph has stopped at acceptance.
+  // When a pipeline is still active it owns the dequeue at its next boundary.
+  private async continueDeliveryQueue(run: TaskRun) {
+    const id = run.id;
+    if (run.status !== 'completed_merged' || !this.getRunQueue(id).length ||
+      this.pipelineStops.has(id) || this.startingFollowUps.has(id)) return run;
+    try {
+      return await this.startIncrementalFollowUpRound(run);
+    } catch (error) {
+      const latest = this.mustGetRun(id);
+      latest.statusMessage = '交付已结束，排队消息尚未启动。请检查工作区后重试。';
+      this.emitTelemetry(latest, undefined, 'warning', latest.statusMessage, String(error));
+      this.broadcastRun(latest);
+      return latest;
+    }
+  }
+
+  private async startIncrementalFollowUpRound(run: TaskRun, item?: QueuedUserMessage): Promise<TaskRun> {
     const runId = run.id;
     // The new prompt was masked on this in-memory copy before the pipeline stopped.
     const maskedCount = run.maskedSecretsCount ?? 0;
+    // Queued items may survive a restart or an earlier workspace error.
+    const fromQueue = !item || (item.mode === 'queue' && this.getRunQueue(runId).length > 0);
     this.startingFollowUps.add(runId);
     try {
       await this.pipelineStops.get(runId);
       run = this.mustGetRun(runId);
       if (maskedCount > (run.maskedSecretsCount ?? 0)) run.maskedSecretsCount = maskedCount;
       const base = await this.prepareIncrementalWorktree(run);
+      if (fromQueue) {
+        const [head, ...rest] = this.getRunQueue(runId);
+        if (head) {
+          if (item) rest.push(item);
+          item = head;
+          this.setRunQueue(runId, rest);
+        }
+      }
+      if (!item) return this.mustGetRun(runId);
       const followUpNum = (run.followUps?.length ?? 0) + 1;
       const round = this.appendIncrementalRound(run, item, base, `Follow-up #${followUpNum} · 增量迭代`);
       this.recordFollowUp(run, item, round.roundIndex);

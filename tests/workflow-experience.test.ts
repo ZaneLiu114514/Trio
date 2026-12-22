@@ -4052,3 +4052,42 @@ test('SOP 已完成的步骤在暂停、重启、终审打回和追问后各执�
     db.deleteSopPlaybook(sop.id);
   }
 });
+
+test('文字验收期间剔除最后一项后先执行原队列，后续消息按序续接', async context => {
+  const {app,root,db} = setup(context);
+  const calls: string[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: {cwd:string;userPrompt:string}) => {
+    const message = db.getRun(id)!.followUps?.at(-1)?.prompt ?? 'initial';
+    calls.push(message);
+    assert.ok(opts.userPrompt.includes(message));
+    fs.writeFileSync(path.join(opts.cwd,message + '.txt'),message);
+    return {finalText:'done'};
+  });
+  let sent: Promise<TaskRun> | undefined;
+  const enqueue = (row: TaskRun) => {
+    if (row.status !== 'final_auditing' || !row.statusMessage.includes('验收命令')) return;
+    app.off('run_updated',enqueue);
+    sent = app.submitFollowUp(row.id,{prompt:'FIRST_MESSAGE'});
+  };
+  app.on('run_updated',enqueue);
+  const repoPath = path.join(root,'queue');
+  const {id} = await app.createAndStartRun({repoPath,instruction:'生成 initial 文件',topology:'scheme_a',
+    workflowGraph:structuredClone(SCENARIOS.find(g=>g.id==='quick_edit')!), roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    acceptance:{criteria:'请检查文本',command:'git rev-parse HEAD'},
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:false}});
+  await app['pipelineStops'].get(id);
+  assert.ok(await sent);
+  const first = db.getRun(id)!;
+  assert.equal(first.deliveryEvidence?.commandStatus,'passed');
+  assert.equal(first.pendingQueue?.[0].prompt,'FIRST_MESSAGE');
+  await app.discardRunFile(id,'initial.txt',first.finalDiffSha);
+  await app.submitFollowUp(id,{prompt:'SECOND_MESSAGE'});
+  await app['pipelineStops'].get(id);
+  const result = db.getRun(id)!;
+  assert.deepEqual(calls,['initial','FIRST_MESSAGE','SECOND_MESSAGE']);
+  assert.deepEqual(result.followUps?.map(item=>item.prompt),calls.slice(1));
+  assert.deepEqual(result.pendingQueue,[]);
+  assert.equal(result.workflowRuntime?.waiting?.kind,'acceptance');
+  assert.deepEqual(result.finalChangedFiles,['FIRST_MESSAGE.txt','SECOND_MESSAGE.txt']);
+  assert.equal(await runGit(['rev-parse','HEAD'],repoPath),first.baselineSha);
+});

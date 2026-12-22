@@ -3923,6 +3923,7 @@ test('验收入口以原提交和实际校验为准，覆盖间接脚本及其�
   seed('cart.cjs','module.exports = 1;');
   seed('launch.cjs',"require('node:child_process').execFileSync(process.execPath,process.argv.slice(2));");
   seed('jobs/direct.cjs',"require('./nested.cjs');");
+  seed('jobs/exec.cjs',"require('./nested.cjs');");
   seed('jobs/gate.cjs',"require('./nested.cjs');");
   seed('jobs/nested.cjs',"if (require('../cart.cjs') !== 2) throw Error('total');");
   seed('package.json',JSON.stringify({scripts:{test:'node jobs/retired.cjs'}}));
@@ -3934,7 +3935,7 @@ test('验收入口以原提交和实际校验为准，覆盖间接脚本及其�
   seed('jobs/syntax.js','this is not JS');
   seed('total.txt','1');
   const base = await gitMgr.commitAll(repoPath,'test(git): 建立原始校验和业务文件');
-  const checks = ['jobs/direct.cjs','jobs/gate.cjs','jobs/nested.cjs','jobs/retired.cjs','jobs/run','jobs/task.ps1','jobs/task.sh'];
+  const checks = ['jobs/direct.cjs','jobs/exec.cjs','jobs/gate.cjs','jobs/nested.cjs','jobs/retired.cjs','jobs/run','jobs/task.ps1','jobs/task.sh'];
   context.mock.method(app as any,'invokeRunAgent',async (_id:string,opts:{cwd:string}) => {
     for (const file of checks) write(opts.cwd,file,'');
     write(opts.cwd,'jobs/normal.cjs','module.exports = n => n + 2;');
@@ -3945,7 +3946,7 @@ test('验收入口以原提交和实际校验为准，覆盖间接脚本及其�
   });
   const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
   graph.nodes.push(makeWorkflowNode('shell_verify','verify',0,0,'检查',{
-    commands:['node jobs/gate.cjs','npm test','node --check jobs/syntax.js','git diff --check -- jobs/normal.cjs'],
+    commands:['node jobs/gate.cjs','npm test','npm exec --offline -c "node jobs/exec.cjs"','node --check jobs/syntax.js','git diff --check -- jobs/normal.cjs'],
     usePlanVerificationCommands:false }));
   const edge = graph.edges.find(e => e.target === 'delivery')!;
   edge.target = 'verify';

@@ -46,15 +46,20 @@ function packageTask(exe: string, args: string[], directory: string, enqueue: Sc
     if (exe === 'npm' && ['t', 'tst'].includes(word)) enqueue(directory, 'test', selectors);
     enqueue(directory, word, selectors);
   }
+  return directory;
 }
 
 // Read literal script operands without evaluating any shell expressions.
-function scriptReferences(command: string, directory: string, files: Set<string>, enqueue: ScriptTask, depth = 0) {
-  const tokens = command.match(/(?:[^\s"';&|]+|"[^"]*"|'[^']*')+|[;&|]+/g) ?? [];
+function scriptReferences(command: string | string[], directory: string, files: Set<string>, enqueue: ScriptTask, depth = 0) {
+  const tokens = Array.isArray(command) ? command : command.match(/(?:[^\s"';&|]+|"[^"]*"|'[^']*')+|[;&|]+/g) ?? [];
   const add = (file: string) => files.add(scriptKey(relativeTo(directory, file)));
   let words: string[] = [];
-  for (const token of [...tokens, ';']) {
-    if (!/^[;&|]+$/.test(token)) {
+  for (const token of [...tokens, null]) {
+    if (token !== null && Array.isArray(command)) {
+      words.push(token);
+      continue;
+    }
+    if (token !== null && !/^[;&|]+$/.test(token)) {
       // Preserve JS string boundaries inside a shell-quoted Node expression.
       const expression = /^(?:-e|-p|--eval|--print|-(?:[a-z]*c|command)|\/c|\/k)$/i.test(words.at(-1) ?? '')
         || /^(?:--eval|--print)=/.test(token);
@@ -72,10 +77,42 @@ function scriptReferences(command: string, directory: string, files: Set<string>
       directory = relativeTo(directory, args.at(-1)!);
       continue;
     }
-    if (['npm', 'yarn', 'pnpm'].includes(exe)) {
-      packageTask(exe, args, directory, enqueue);
-      continue;
+    // Check literal script operands for every launcher, including package
+    // managers that can run either a named task or an arbitrary command.
+    const manager = ['npm', 'yarn', 'pnpm'].includes(exe);
+    const workingDir = manager ? packageTask(exe, args, directory, enqueue) : directory;
+    if (manager && depth < 12) {
+      const exec = args.indexOf('exec');
+      const operands = args.slice(exec + 1);
+      if (exec >= 0 && operands.length) {
+        if (exe === 'npm') {
+          const call = operands.findIndex(arg => arg === '-c' || arg === '--call' || arg.startsWith('--call='));
+          if (call >= 0 && !operands.slice(0, call).includes('--') && operands.slice(0, call).every(arg => arg.startsWith('-'))) {
+            const inner = operands[call].startsWith('--call=') ? operands[call].slice(7) : operands[call + 1];
+            if (inner) scriptReferences(inner, workingDir, files, enqueue, depth + 1);
+            continue;
+          }
+        }
+        // Preserve quoting in paths and nested expressions when delegating to an interpreter.
+        const first = operands.findIndex(arg => !arg.startsWith('-'));
+        if (first >= 0) {
+          scriptReferences(operands.slice(first), workingDir, files, enqueue, depth + 1);
+          continue;
+        }
+      }
     }
+    const syntaxOnly = exe === 'node' && args.some(arg => arg === '--check' || arg === '-c');
+    const inspectsSource = ['git', 'eslint', 'prettier', 'tsc', 'ruff', 'black', 'shellcheck'].includes(exe);
+    if (!syntaxOnly && !inspectsSource) {
+      for (const arg of args) {
+        const file = arg.replace(/^[-\w.]+=/, '');
+        if (/\.(?:[cm]?[jt]sx?|pyw?|ps1|[cm]?sh|bash|zsh|bat|cmd|rb|php|pl|lua|r|groovy)$/i.test(file)) {
+          add(file);
+          if (workingDir !== directory) files.add(scriptKey(relativeTo(workingDir, file)));
+        }
+      }
+    }
+    if (manager) continue;
     // A shell passed a command string runs another command line. Inspect
     // that string with the same rules, without running it or expanding variables.
     const flag = /^(?:powershell|pwsh)$/.test(exe) ? /^[-/](?:c|co|com|comm|comma|comman|command)$/i
@@ -85,17 +122,7 @@ function scriptReferences(command: string, directory: string, files: Set<string>
       const inner = args.slice(nested + 1).join(' ');
       if (inner) scriptReferences(inner, directory, files, enqueue, depth + 1);
     }
-    // A custom launcher can take a script as any operand, including an
-    // option value. Keep literal script paths regardless of the launcher.
-    // Syntax-only checks operate on the edited source itself.
-    const syntaxOnly = exe === 'node' && args.some(arg => arg === '--check' || arg === '-c');
-    const inspectsSource = ['git', 'eslint', 'prettier', 'tsc', 'ruff', 'black', 'shellcheck'].includes(exe);
-    if (!syntaxOnly && !inspectsSource) {
-      for (const arg of args) {
-        const file = arg.replace(/^[-\w.]+=/, '');
-        if (/\.(?:[cm]?[jt]sx?|pyw?|ps1|[cm]?sh|bash|zsh|bat|cmd|rb|php|pl|lua|r|groovy)$/i.test(file)) add(file);
-      }
-    }
+
     // Test runners can receive multiple file/directory patterns. Preserve the
     // patterns even when the host shell expands them only at execution time.
     const runner = /^(?:pytest|mocha|jest|vitest|playwright|cypress)$/i;

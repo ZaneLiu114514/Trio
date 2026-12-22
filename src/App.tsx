@@ -681,7 +681,8 @@ export const App: React.FC = () => {
         onToggleInspector={() => setInspectorOpen((v) => !v)}
         onOpenBudgetInspector={() => openInspectorOn('nodes')}
         onPauseRun={view === 'canvas' ? handleStopRun : undefined}
-        onResumeRun={() => activeRun && void window.aiHub.resumeRun(activeRun.id)}
+        onResumeRun={() => activeRun && void window.aiHub.resumeRun(activeRun.id)
+          .catch(error => setBanner({ kind: 'error', text: String(error) }))}
         onMergeRun={handleMergeRun}
         onRevertRun={() => activeRun && void handleRevertRun(activeRun.id)}
       />

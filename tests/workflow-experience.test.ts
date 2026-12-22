@@ -3965,3 +3965,90 @@ test('验收入口以原提交和实际校验为准，覆盖间接脚本及其�
   assert.equal(run.status,'waiting_human_arbitration');
   assert.equal(await runGit(['rev-parse','HEAD'],repoPath),base);
 });
+
+test('SOP 已完成的步骤在暂停、重启、终审打回和追问后各执行一次', async context => {
+  const { app, root, db, gitMgr } = setup(context);
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  for (const mode of ['pause','restart','reject','message','force','retry','unknown','budget','normal']) {
+    const sop = db.upsertSopPlaybook({
+      ...parseSkillMarkdownToSop('---\nname: receipt-' + mode + '\n---\n## 标准步骤\n1. 准备: 核对示例' +
+        (mode === 'normal' ? '' : '\n2. 收尾: 模拟关机')),
+      authorizedForDeepseek: true,
+      schedule: { enabled: true, intervalMinutes: 1, defaultInstruction: '合成示例 密码: sample_value',
+        targetRepoPath: path.join(root,mode) },
+    });
+    const calls: string[] = [];
+    const audits: string[] = [];
+    let blocked = true;
+    const agent = async (id: string, opts: { purposeTag: string; userPrompt: string; slotId: string; onBeforeInvoke?: (slot: string) => void }) => {
+      const tag = opts.purposeTag;
+      opts.onBeforeInvoke?.(opts.slotId);
+      calls.push(tag);
+      if (tag === 'sop_execute_non_destructive') return { finalText: 'ordinary sample_value' };
+      if (tag === 'sop_pre_destructive_audit') return { finalText: JSON.stringify({ approved: !blocked || !['force','retry'].includes(mode) }) };
+      if (tag === 'sop_execute_destructive') {
+        if (mode === 'unknown') throw new Error('模拟中断，回执未送达');
+        return { finalText: 'receipt sample_value' };
+      }
+      if (tag.startsWith('sop_post_audit')) audits.push(opts.userPrompt);
+      return { finalText: JSON.stringify({ approved: true, passed: !blocked, executiveSummary:'checked' }) };
+    };
+    const callback = context.mock.method(app as any,'invokeRunAgent',agent);
+    const pause = (row: TaskRun) => {
+      if (blocked && ['pause','restart'].includes(mode) && row.status === 'final_auditing') app.pauseRun(row.id);
+    };
+    app.on('run_updated',pause);
+    const now = new Date('2026-12-22T02:00:00Z');
+    db.saveConfig({ defaultSwitches:{ ...DEFAULT_AUTOMATION_SWITCHES, maxAgentCallsPerRun:mode === 'budget' ? 2 : 36 } });
+    const [id] = await scheduler.tickNow(now);
+    await app['pipelineStops'].get(id);
+    app.off('run_updated',pause);
+    blocked = false;
+    const first = db.getRun(id)!;
+    const count = (tag: string) => calls.filter(t => t === 'sop_' + tag).length;
+    if (mode === 'unknown') {
+      assert.equal(first.status,'failed');
+      await assert.rejects(app.resumeRun(id),/核实|核对/);
+      await assert.rejects(app.submitFollowUp(id,{prompt:'仅解释'}),/核实|核对/);
+      await assert.rejects(app.rerunFromCheckpoint(id,'baseline'),/核实|核对/);
+      assert.equal(db.getRun(id)?.pendingQueue?.length,0);
+      assert.deepEqual(await scheduler.tickNow(new Date(now.getTime()+61_000)),[]);
+    } else {
+      let instance = app;
+      if (mode === 'force' || mode === 'retry') {
+        assert.equal(first.status,'waiting_human_arbitration');
+        await app.resolveHumanArbitration(id,mode === 'force' ? 'force_pass_round' : 'retry_more_loops');
+      } else {
+        assert.equal(first.status,'paused',mode);
+        if (mode === 'restart') {
+          db.upsertRun({...first,status:'final_auditing'});
+          instance = new ControlPlaneOrchestrator({db,gitMgr,agyBridgeScriptPath:''});
+          context.mock.method(instance as any,'invokeRunAgent',agent);
+          assert.deepEqual(instance.recoverInterruptedRunsOnStartup().runIds,[id]);
+        }
+        if (mode === 'budget') {
+          assert.equal(count('execute_destructive'),0);
+          db.upsertRun({...first,switches:{...first.switches,maxAgentCallsPerRun:36}});
+        }
+        if (mode === 'message') await instance.submitFollowUp(id,{prompt:'请只解释，不要重新执行'});
+        else await instance.resumeRun(id);
+      }
+      await instance['pipelineStops'].get(id);
+      const last = db.getRun(id)!;
+      if (mode === 'message') assert.equal(last.followUps?.[0].prompt,'请只解释，不要重新执行');
+      else assert.equal(last.status,'completed_merged',mode);
+      assert.equal(db.getSopPlaybook(sop.id)!.stats.successCount,1);
+      assert.ok(audits.length >= 2);
+      assert.ok(audits.every(text => text.includes('ordinary') && (mode === 'normal' || text.includes('receipt')) && !text.includes('sample_value')),mode);
+    }
+    assert.equal(count('execute_destructive'),mode === 'normal' ? 0 : 1,mode);
+    assert.equal(count('execute_non_destructive'),mode === 'retry' ? 2 : 1,mode);
+    assert.equal(db.getSopPlaybook(sop.id)!.occurrenceCount,sop.occurrenceCount + 1,mode);
+    assert.doesNotMatch(JSON.stringify([db.getRun(id),db.listEvents(id)]),/sample_value/);
+    callback.mock.restore();
+    db.deleteSopPlaybook(sop.id);
+  }
+});

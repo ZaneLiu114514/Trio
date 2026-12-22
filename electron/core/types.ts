@@ -523,6 +523,14 @@ export interface TaskRun {
     modelName: string;
     recorded?: boolean;
   };
+  /** Direct SOP progress survives client restarts. Only scrubbed receipts are persisted. */
+  sopProgress?: {
+    phase: 'new' | 'routine' | 'gate' | 'dispatching' | 'audit';
+    stepsDigest: string;
+    destructive: boolean;
+    output?: string;
+    recorded?: boolean;
+  };
   matchedSopId?: string;
   matchedSopVersion?: number;
   matchedSopName?: string;

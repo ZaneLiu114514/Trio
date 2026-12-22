@@ -82,7 +82,11 @@ export class SopScheduler {
       if (!isDue) continue;
 
       if (this.inFlightSopIds.has(sop.id)) continue;
-      if (this.db.hasActiveSopRun(sop.id, [...ACTIVE_RUN_STATUSES])) continue;
+      // A paused or failed high-risk run may still own an external operation,
+      // including runs from versions that did not store receipts.
+      const active = [...ACTIVE_RUN_STATUSES];
+      if (sop.steps.some(step => step.isDestructive)) active.push('paused', 'failed');
+      if (this.db.hasActiveSopRun(sop.id, active)) continue;
 
       this.inFlightSopIds.add(sop.id);
       try {

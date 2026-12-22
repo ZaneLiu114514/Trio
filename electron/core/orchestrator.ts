@@ -78,6 +78,12 @@ const FOLLOW_UP_STATUSES = new Set<RunStatus>([
   'ready_to_merge', 'completed_merged', 'reverted', 'paused', 'failed', 'cancelled',
 ]);
 
+const uncertainSopMessage = '高危步骤可能已经执行，尚无可核实的回执。为避免重复操作，已停止自动重试。请核对外部状态后按需新建任务。';
+
+function sopStepsDigest(sop: SopPlaybook) {
+  return crypto.createHash('sha256').update(JSON.stringify([sop.steps, sop.pitfallsAndGuards])).digest('hex');
+}
+
 class BudgetExceededError extends Error {
   readonly limit: number;
   constructor(limit: number) {
@@ -429,6 +435,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       matchedSopVersion: matchedSop?.version,
       matchedSopName: matchedSop?.name,
       sopExecution,
+      sopProgress: matchedSop && !workflowGraph ? {
+        phase: 'new', stepsDigest: sopStepsDigest(matchedSop), destructive: matchedSop.steps.some(step => step.isDestructive),
+      } : undefined,
       maskedSecretsCount: secretCount > 0 ? secretCount : undefined,
       routingDecision: routed?.decision,
       agentCallCount: routed?.calls ?? 0,
@@ -799,7 +808,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       run.activeNodeIds = [];
       for (const state of Object.values(run.nodeStates ?? {})) if (state.status === 'running') state.status = 'pending';
     }
-    run.statusMessage = message ?? '已暂停流水线（可切换任意阶段模型后点击继续或从检查点重跑）';
+    run.statusMessage = run.sopProgress?.phase === 'dispatching' ? uncertainSopMessage
+      : message ?? (run.sopProgress?.phase === 'audit' && run.executionMode === 'deepseek_sop'
+        ? '已暂停 SOP，继续时仅重试终审，已完成的步骤不会重发。'
+        : '已暂停流水线（可切换任意阶段模型后点击继续或从检查点重跑）');
     this.broadcastRun(run);
     return run;
   }
@@ -879,7 +891,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     // Handle DeepSeek SOP Pre-Shutdown Audit arbitration
     if (run.executionMode === 'deepseek_sop') {
       if (run.status !== 'waiting_human_arbitration') return run;
-      this.requireAuthorizedSop(run);
+      this.checkSopResume(run);
       if (extraGuidance?.trim()) extraGuidance = this.maskMessagePrompt(run, extraGuidance);
       if (decision === 'force_pass_round') {
         run.status = 'executing_round';
@@ -900,7 +912,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         run.userPlanFeedback = extraGuidance.trim();
       }
       run.status = 'executing_round';
-      run.statusMessage = '正在按人工补充意见重新执行 SOP 数据拉回与保命审计...';
+      if (run.sopProgress) {
+        run.sopProgress.phase = 'routine';
+        run.sopProgress.output = undefined;
+      }
+      run.statusMessage = '正在按人工补充意见重新执行 SOP 常规步骤与前置审计...';
       this.broadcastRun(run);
       void this.drivePipeline(runId);
       return run;
@@ -997,6 +1013,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
   async rerunFromCheckpoint(runId: string, stageKey: string): Promise<TaskRun> {
     if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId))
       throw new Error('正在处理其他沙箱操作，请稍后重试。');
+    const initial = this.mustGetRun(runId);
+    if (initial.executionMode === 'deepseek_sop') this.checkSopResume(initial, true);
     this.editingSandboxes.add(runId);
     try {
       if (this.activeAborts.has(runId)) this.pauseRun(runId);
@@ -1017,6 +1035,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const runId = run.id;
     if (run.status === 'completed_merged' || run.status === 'reverted')
       throw new Error('任务已合并或撤销，请从当前主线发起追问。');
+    if (run.executionMode === 'deepseek_sop') this.checkSopResume(run, true);
     if (run.checkpoints.find(cp => cp.stageKey === 'baseline')?.gitSha !== run.baselineSha)
       throw new Error('旧检查点与当前任务基线不一致，请从当前主线新建任务。');
     const cpIndex = run.checkpoints.map(c => c.stageKey).lastIndexOf(stageKey);
@@ -1030,6 +1049,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const expected = run.finalDiffSha ?? run.deliveryEvidence?.sha ?? intermediate ?? run.checkpoints.at(-1)?.gitSha ?? run.baselineSha;
     run.integrationBranch = await this.gitMgr.startCheckpointBranch(run.repoPath, run.worktreePath,
       run.integrationBranch, expected, run.baselineSha, cp.gitSha, run.id);
+    if (run.executionMode === 'deepseek_sop' && run.sopProgress && run.sopProgress.phase !== 'new') {
+      run.sopProgress.phase = 'routine';
+      run.sopProgress.output = undefined;
+    }
     run.checkpoints = run.checkpoints.slice(0, cpIndex + 1);
     run.deliveryEvidence = undefined;
     run.errorMessage = undefined;
@@ -1095,7 +1118,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (this.activeAborts.get(runId)?.signal.aborted) await this.pipelineStops.get(runId);
     const run = this.mustGetRun(runId);
     if (run.status !== 'paused' && run.status !== 'failed') return run;
-    if (run.executionMode === 'deepseek_sop') this.requireAuthorizedSop(run);
+    if (run.executionMode === 'deepseek_sop') this.checkSopResume(run);
     if (this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) throw new Error('沙箱正在处理其他变更，请稍后重试。');
     run.errorMessage = undefined;
     run.status = run.plan ? 'executing_round' : 'queued';
@@ -1400,6 +1423,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const run = this.mustGetRun(runId);
     if (FOLLOW_UP_STATUSES.has(run.status) && this.editingSandboxes.has(runId))
       throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
+    if (run.executionMode === 'deepseek_sop' && (run.status === 'paused' || run.status === 'failed')) this.checkSopResume(run);
     const item: QueuedUserMessage = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
@@ -1432,6 +1456,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       return this.resolveHumanArbitration(runId, 'retry_more_loops', item.prompt);
     }
     if (item.mode === 'steer') {
+      if (run.executionMode === 'deepseek_sop' && run.sopProgress?.phase === 'dispatching')
+        throw new Error('高危步骤正在执行，无法中断并重发。请改为排队或暂停后核对外部状态。');
       this.broadcastRun(run);
       return this.triggerMidRunSteer(runId, item);
     }
@@ -1548,7 +1574,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       };
     }
 
-    if (run.executionMode !== 'workflow_graph') run.executionMode = 'standard';
+    if (run.executionMode !== 'workflow_graph') {
+      run.executionMode = 'standard';
+      run.sopProgress = undefined;
+    }
 
     // When a workflow uses plan commands for its verification node, re-run
     // the latest applicable checks on the new round instead of copying a verdict.
@@ -1696,6 +1725,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       }
       if (run.executionMode === 'deepseek_sop') {
         run.status = 'executing_round';
+        if (run.sopProgress?.phase === 'gate') {
+          run.sopProgress.phase = 'routine';
+          run.sopProgress.output = undefined;
+        }
         run.statusMessage = '⚡ 已按中途插话指令继续 SOP 执行...';
       } else {
         run.plan = undefined;
@@ -2846,6 +2879,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       if (signal.aborted) return;
       const latest = this.db.getRun(runId);
       if (!latest) return;
+      if (latest.executionMode === 'deepseek_sop' && latest.sopProgress?.phase === 'dispatching') {
+        latest.status = 'failed';
+        latest.statusMessage = uncertainSopMessage;
+        latest.errorMessage = err instanceof Error ? err.message : String(err);
+        this.emitTelemetry(latest, latest.activeStageSlot, 'error', uncertainSopMessage, latest.errorMessage);
+        this.broadcastRun(latest);
+        this.emit('attention_needed', { runId, title: '请核对高危步骤执行结果', body: uncertainSopMessage });
+        return;
+      }
       if (err instanceof BudgetExceededError) {
         latest.status = 'paused';
         latest.errorMessage = undefined;
@@ -2920,10 +2962,22 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const current = run.matchedSopId && this.db.getSopPlaybook(run.matchedSopId);
     if (!current || !current.authorizedForDeepseek || current.ignoredByUser ||
         (run.matchedSopVersion !== undefined && current.version !== run.matchedSopVersion) ||
+        (run.sopProgress && run.sopProgress.stepsDigest !== sopStepsDigest(current)) ||
         (current.projectKey && current.projectKey !== sopProjectKey(run.repoPath))) {
       throw new Error('SOP 已删除、撤销授权或发生变更，请核对后启动新任务。');
     }
     return current;
+  }
+
+  private checkSopResume(run: TaskRun, rewind = false) {
+    const sop = this.requireAuthorizedSop(run);
+    const progress = run.sopProgress;
+    // Old clients did not persist receipts. Never infer safety from a missing log.
+    if (progress?.phase === 'dispatching' || (!progress && sop.steps.some(step => step.isDestructive)))
+      throw new Error(uncertainSopMessage);
+    if (rewind && progress?.destructive && progress.phase === 'audit')
+      throw new Error('高危步骤已有回执，不能回滚重发。请继续终审或核对外部状态后新建任务。');
+    return sop;
   }
 
   private async invokeRunAgent(runId: string, opts: RoleTurnOptions) {
@@ -2968,7 +3022,19 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     failoverHook: (slotId: RoleSlotId, fromDesc: string, toDesc: string, errMsg: string) => void,
   ): Promise<boolean> {
     let run = this.mustGetRun(runId);
-    let sop = this.requireAuthorizedSop(run);
+    let sop = this.checkSopResume(run);
+    const progress: NonNullable<TaskRun['sopProgress']> = run.sopProgress ?? {
+      phase: 'new', stepsDigest: sopStepsDigest(sop), destructive: false,
+    };
+    const saveProgress = (phase: typeof progress.phase, output = progress.output) => {
+      signal.throwIfAborted();
+      run = this.mustGetRun(runId);
+      progress.phase = phase;
+      progress.output = output;
+      run.sopProgress = progress;
+      this.broadcastRun(run);
+      signal.throwIfAborted();
+    };
     // Recheck between steps and provider retries. The user may change the
     // playbook while the current turn is in flight.
     const invokeAuthorized = async (options: RoleTurnOptions) => {
@@ -2979,6 +3045,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         onBeforeInvoke: slot => {
           this.requireAuthorizedSop(run);
           budgetHook(slot);
+          // Mark the first actual request after budget admission and before dispatch.
+          if (options.purposeTag === 'sop_execute_destructive' && progress.phase !== 'dispatching')
+            saveProgress('dispatching');
+          signal.throwIfAborted();
         },
       });
       signal.throwIfAborted();
@@ -2986,11 +3056,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       return result;
     };
 
-    // Track SOP usage count
-    sop = this.db.upsertSopPlaybook({
-      ...sop,
-      occurrenceCount: Math.max(1, sop.occurrenceCount) + 1,
-    });
+    if (progress.phase === 'new') {
+      sop = this.db.upsertSopPlaybook({
+        ...sop,
+        occurrenceCount: Math.max(1, sop.occurrenceCount) + 1,
+      });
+      saveProgress('routine');
+    }
 
     const nonDestructiveSteps = sop.steps.filter((s) => !s.isDestructive);
     const destructiveSteps = sop.steps.filter((s) => Boolean(s.isDestructive));
@@ -3001,13 +3073,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     const astraSpec = this.db.resolveModelSpec(run.roleBindings.auditor_algo_core.modelSpecId);
     const carbonSpec = this.db.resolveModelSpec(run.roleBindings.reviewer_arch.modelSpecId);
 
-    let phase1Output = '';
-    let hadEscalation = false;
+    let phase1Output = progress.output ?? '';
+    let hadEscalation = !!run.sopEscalatedFromDeepseek;
 
     // =========================================================================
     // PHASE 1: Non-Destructive SOP Steps via DeepSeek
     // =========================================================================
-    if (!forceAllowDestructive) {
+    if (!forceAllowDestructive && progress.phase === 'routine') {
       run.status = 'executing_round';
       run.activeStageSlot = 'auto_chore';
       run.statusMessage = `⚡ DeepSeek (${choreSpec.displayName}) 正在按 SOP v${sop.version} 执行常规步骤...`;
@@ -3061,7 +3133,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           onToolCall: (n, d) =>
             this.emitTelemetry(run, 'auto_chore', 'tool_call', `${choreSpec.displayName} 执行: ${n}`, d),
         });
-        phase1Output = res.finalText;
+        phase1Output = secretVault.scrubText(runId, res.finalText);
+        saveProgress(progress.destructive ? 'gate' : 'audit', phase1Output);
       } catch (err) {
         if (signal.aborted || !(err instanceof SopDiagnosisRequested)) throw err;
         lastErr = err;
@@ -3078,7 +3151,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           },
         });
 
-        const reason = lastErr.message;
+        const reason = secretVault.scrubText(runId, lastErr.message);
         run = this.mustGetRun(runId);
         run.sopEscalatedFromDeepseek = { reason };
         run.activeStageSlot = 'planner';
@@ -3143,7 +3216,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           onToolCall: (n, d) =>
             this.emitTelemetry(run, 'executor_lead', 'tool_call', `${neonSpec.displayName} 排障: ${n}`, d),
         });
-        phase1Output = `[Escalated & Recovered by Carbon + Neon]\n${diagRes.finalText}\n\n${recoverRes.finalText}`;
+        phase1Output = secretVault.scrubText(runId, `[Escalated & Recovered by Carbon + Neon]\n${diagRes.finalText}\n\n${recoverRes.finalText}`);
+        saveProgress(progress.destructive ? 'gate' : 'audit', phase1Output);
         this.emitTelemetry(
           run,
           'executor_lead',
@@ -3165,7 +3239,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     // =========================================================================
     // GATE A: Universal Pre-Side-Effect / Pre-Destructive Audit Gate (Astra)
     // =========================================================================
-    if (destructiveSteps.length > 0) {
+    if (destructiveSteps.length > 0 && progress.phase !== 'audit') {
       if (!forceAllowDestructive) {
         run = this.mustGetRun(runId);
         run.status = 'cross_reviewing';
@@ -3291,7 +3365,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           this.emitTelemetry(run, 'auto_chore', 'tool_call', `${choreSpec.displayName} 收尾执行: ${n}`, d),
       });
 
-      phase1Output = `${phase1Output}\n\n[Destructive Step Output]\n${destructiveRes.finalText}`;
+      phase1Output = secretVault.scrubText(runId, `${phase1Output}\n\n[Destructive Step Output]\n${destructiveRes.finalText}`);
+      saveProgress('audit', phase1Output);
       this.emitTelemetry(
         run,
         'auto_chore',
@@ -3305,11 +3380,14 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     // GATE B: Post-SOP Dual Audit (Carbon × Astra)
     // =========================================================================
     run = this.mustGetRun(runId);
+    signal.throwIfAborted();
     run.status = 'final_auditing';
     run.activeStageSlot = 'auditor_algo_core';
     run.statusMessage = `${carbonSpec.displayName} × ${astraSpec.displayName} 正在执行 SOP 执行后双盲合规与收尾终审...`;
     this.broadcastRun(run);
 
+    signal.throwIfAborted();
+    if (run.userPlanFeedback) phase1Output += '\n人工补充意见：' + run.userPlanFeedback;
     const finalDiffSha = await this.gitMgr.commitAll(run.worktreePath, 'chore: snapshot before SOP audit');
     const { diffPatch: fullDiff, changedFiles } = await this.gitMgr.readDiff(
       run.worktreePath,
@@ -3393,21 +3471,26 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (!run.finalAudit.passed) {
       run.status = 'paused';
       run.activeStageSlot = undefined;
-      run.statusMessage = 'SOP 终审未通过，未自动合并。继续前请核实已经执行的步骤，避免重复操作。';
+      run.statusMessage = 'SOP 终审未通过，未自动合并。继续时仅重试终审，已完成的步骤不会重发。';
       this.broadcastRun(run);
       this.emit('attention_needed', { runId, title: 'SOP 终审未通过', body: run.statusMessage });
       return false;
     }
     const latestSop = this.requireAuthorizedSop(run);
-    this.db.upsertSopPlaybook({
-      ...latestSop,
-      stats: {
-        successCount: (latestSop.stats?.successCount ?? 0) + 1,
-        failCount: latestSop.stats?.failCount ?? 0,
-        savedFlagshipCalls:
-          (latestSop.stats?.savedFlagshipCalls ?? 0) + (hadEscalation ? 1 : 3),
-      },
-    });
+    if (!progress.recorded) {
+      this.db.upsertSopPlaybook({
+        ...latestSop,
+        stats: {
+          successCount: (latestSop.stats?.successCount ?? 0) + 1,
+          failCount: latestSop.stats?.failCount ?? 0,
+          savedFlagshipCalls:
+            (latestSop.stats?.savedFlagshipCalls ?? 0) + (hadEscalation ? 1 : 3),
+        },
+      });
+      progress.recorded = true;
+      run.sopProgress = progress;
+    }
+    this.broadcastRun(run);
 
     this.emitTelemetry(
       run,
@@ -3478,8 +3561,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
       run.status = 'paused';
       run.activeStageSlot = undefined;
-      run.statusMessage =
-        '上次客户端异常退出导致中断，已自动保护现场；点击继续或从检查点即可续跑';
+      run.statusMessage = run.sopProgress?.phase === 'dispatching' ? uncertainSopMessage
+        : run.sopProgress?.phase === 'audit' ? '上次客户端异常退出，SOP 执行回执已保存，继续时仅重试终审。'
+        : '上次客户端异常退出导致中断，已自动保护现场；点击继续或从检查点即可续跑';
       this.broadcastRun(run);
       this.emitTelemetry(
         run,

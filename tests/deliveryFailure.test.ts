@@ -311,3 +311,47 @@ test('graph waits, remembers retry only for this repo, asks again then clears th
     assert.equal(db.getFailurePolicy(repoPath), 'ask');
   } finally { db.close(); }
 });
+
+test('拒答、过滤和异常结束不能签发终审或执行工具，兼容正常结束及缺省标记', async context => {
+  const text = '{"passed":true,"executiveSummary":"fixture"}';
+  const replies: Response[] = [];
+  const opts = request(context,replies);
+  opts.purposeTag = 'final_audit_astra';
+  let failures = 0;
+  let calls = 0;
+  opts.onToolCall = () => calls++;
+  opts.onDeliveryFailure = async () => { failures++; return 'pause'; };
+  const tool = {id:'check',index:0,type:'function',function:{name:'read_file',arguments:'{"path":"package.json"}'}};
+  const open = {choices:[{delta:{content:text}}]};
+  const gemini = {candidates:[{content:{parts:[{text}]}}]};
+  const anthropic = {content:[{type:'text',text}]};
+  const cases: [string,Response][] = [
+    ['astra',stream(open,{choices:[{finish_reason:'content_filter'}]},'[DONE]')],
+    ['astra',Response.json({choices:[{message:{content:text,refusal:'blocked'},finish_reason:'stop'}]})],
+    ['astra',stream({choices:[{delta:{refusal:'blocked'}}]},open,'[DONE]')],
+    ['astra',Response.json({choices:[{message:{content:text},finish_reason:'tool_calls'}]})],
+    ['astra',stream({choices:[{delta:{tool_calls:[tool]}}]},{choices:[{finish_reason:'content_filter'}]})],
+    ['neon',stream(gemini,{candidates:[{finishReason:'SAFETY'}]})],
+    ['neon',Response.json({...gemini,promptFeedback:{blockReason:'SAFETY'}})],
+    ['neon',Response.json({candidates:[{finishReason:'OTHER',content:{parts:[{text}]}}]})],
+    ['neon',Response.json({candidates:[{finishReason:'MALFORMED_FUNCTION_CALL',content:{parts:[{functionCall:{name:'read_file',args:{path:'package.json'}}}]}}]})],
+    ['fable',stream(anthropic,{type:'message_delta',delta:{stop_reason:'refusal'}},{type:'message_stop'})],
+    ['fable',Response.json({...anthropic,stop_reason:'pause_turn'})],
+    ['fable',Response.json({...anthropic,stop_reason:'tool_use'})],
+    ['fable',Response.json({stop_reason:'refusal',content:[{type:'tool_use',name:'read_file',id:'abc',input:{path:'package.json'}}]})],
+  ];
+  for (const [model,response] of cases) {
+    replies.push(response);
+    opts.binding.modelSpecId = model;
+    await assert.rejects(invokeRoleAgent(opts),/未收到完整结果/);
+  }
+  assert.equal(calls,0);
+  assert.equal(failures,cases.length);
+  for (const model of ['astra','neon','fable']) {
+    opts.binding.modelSpecId = model;
+    replies.push(model === 'astra' ? stream(open,{choices:[{finish_reason:'stop'}]}) :
+      model === 'neon' ? Response.json(gemini) : Response.json({...anthropic,stop_reason:'stop_sequence'}));
+    assert.equal((await invokeRoleAgent(opts)).finalText,text);
+  }
+  assert.equal(replies.length,0);
+});

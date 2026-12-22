@@ -1,4 +1,4 @@
-import { classifyFailure } from '../deliveryFailure.ts';
+import { classifyFailure, providerCompletion } from '../deliveryFailure.ts';
 import { tokenCount, UsageTracker } from './usage.ts';
 import { loadNodeTools, callNodeTool } from './nodeTools.ts';
 import type { ApiProtocol, ModelSpec } from '../types.ts';
@@ -45,6 +45,7 @@ async function requestModel(ctx: DriverInvokeContext, endpoint: string, options:
 interface OpenAiMessage {
   role?: string;
   content?: string | null;
+  refusal?: string | null;
   reasoning_content?: string;
   reasoning?: string;
   tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>;
@@ -76,6 +77,7 @@ interface GeminiPart {
   functionCall?: { name: string; args: Record<string, unknown> };
 }
 interface GeminiResponse {
+  promptFeedback?: { blockReason?: string };
   candidates?: Array<{ content?: { role?: string; parts?: GeminiPart[] }; finishReason?: string }>;
   usageMetadata?: {
     promptTokenCount?: number;
@@ -150,7 +152,7 @@ function observeText(ctx: DriverInvokeContext, usage: UsageTracker | undefined, 
 async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: ApiUsage) {
   const streamedUsage = resp.headers.get('content-type')?.includes('text/event-stream') ? usage : undefined;
   let msg: OpenAiMessage | undefined;
-  let truncated = false;
+  const completion = providerCompletion('openai_compatible');
   const calls = new Map<number, NonNullable<OpenAiMessage['tool_calls']>[number]>();
   for await (const data of readProviderResponse<OpenAiResponse>(resp,
     event => !!event.choices?.[0]?.finish_reason, true)) {
@@ -164,7 +166,7 @@ async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: Ap
       totalTokens: tokenCount(reported.total_tokens),
     };
     const choice = data.choices?.[0];
-    truncated ||= choice?.finish_reason === 'length';
+    completion.observe(choice?.finish_reason, choice?.message?.refusal || choice?.delta?.refusal);
     if (choice?.message) {
       msg = choice.message;
       observeText(ctx, streamedUsage, msg.reasoning_content ?? msg.reasoning, true);
@@ -187,6 +189,7 @@ async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: Ap
       calls.set(part.index, call);
     }
   }
+  const { truncated } = completion.finish(!!calls.size || !!msg?.tool_calls?.length);
   if (!msg && truncated) throw new Error('模型输出被截断');
   if (!msg) throw new Error('API returned empty choices.');
   if (calls.size) msg.tool_calls = [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call);
@@ -197,7 +200,7 @@ async function collectOpenAi(resp: Response, ctx: DriverInvokeContext, usage: Ap
 
 async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: ApiUsage) {
   const streamedUsage = resp.headers.get('content-type')?.includes('text/event-stream') ? usage : undefined;
-  let truncated = false;
+  const completion = providerCompletion('gemini_native');
   const parts: GeminiPart[] = [];
   for await (const data of readProviderResponse<GeminiResponse>(resp, event => !!event.candidates?.[0]?.finishReason)) {
     if (data.error) throw new Error(classifyFailure(data.error.message).reason);
@@ -212,12 +215,13 @@ async function collectGemini(resp: Response, ctx: DriverInvokeContext, usage: Ap
         totalTokens: tokenCount(reported.totalTokenCount) || inputTokens + outputTokens + reasoningTokens,
       };
     }
-    truncated ||= data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
+    completion.observe(data.candidates?.[0]?.finishReason, data.promptFeedback?.blockReason);
     for (const part of data.candidates?.[0]?.content?.parts ?? []) {
       parts.push(part);
       observeText(ctx, streamedUsage, part.text, part.thought);
     }
   }
+  const { truncated } = completion.finish(parts.some(part => part.functionCall));
   if (!parts.length && !truncated) throw new Error('Gemini API returned empty candidate parts.');
   return { parts, truncated };
 }
@@ -310,7 +314,7 @@ interface AnthropicResponse {
   type: string;
   content?: AnthropicBlock[];
   usage?: AnthropicUsage;
-  message?: { content?: AnthropicBlock[]; usage?: AnthropicUsage };
+  message?: { content?: AnthropicBlock[]; usage?: AnthropicUsage; stop_reason?: string };
   error?: { type?: string; message?: string };
   index?: number;
   content_block?: AnthropicBlock;
@@ -322,7 +326,7 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
   const blocks = new Map<number, AnthropicBlock>();
   const partialInputs = new Map<number, string>();
   let reported: AnthropicUsage | undefined;
-  let truncated = false;
+  const completion = providerCompletion('anthropic_native');
   const startBlock = (index: number, block: AnthropicBlock) => {
     blocks.set(index, { ...block });
     observeText(ctx, usage, block.text);
@@ -334,7 +338,9 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
       throw new Error(classifyFailure([data.error.type, data.error.message].join(' ')).reason);
     }
     const metrics = data.message?.usage ?? data.usage;
-    truncated ||= (data.delta?.stop_reason ?? data.stop_reason) === 'max_tokens';
+    completion.observe(data.stop_reason);
+    completion.observe(data.delta?.stop_reason);
+    completion.observe(data.message?.stop_reason);
     if (metrics) {
       reported = { ...reported, ...metrics };
       const cached = tokenCount(reported.cache_read_input_tokens);
@@ -362,6 +368,7 @@ async function collectAnthropic(resp: Response, ctx: DriverInvokeContext, usage:
     observeText(ctx, usage, text);
     observeText(ctx, usage, thinking, true);
   }
+  const { truncated } = completion.finish([...blocks.values()].some(block => block.type === 'tool_use'));
   if (!blocks.size && !truncated) throw new Error('Anthropic API returned empty content.');
   const content = [...blocks.entries()].sort(([a], [b]) => a - b).map(([index, block]) => {
     const input = partialInputs.get(index);

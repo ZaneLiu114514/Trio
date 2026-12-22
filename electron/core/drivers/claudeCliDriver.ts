@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { providerStop } from '../deliveryFailure.ts';
 import { stopCliProcess } from '../platform.ts';
 import type { DriverInvokeContext, DriverInvokeResult } from './codexCliDriver.ts';
 import { tokenCount, UsageTracker } from './usage.ts';
@@ -121,7 +122,6 @@ export async function runClaudeCliDriver(ctx: DriverInvokeContext): Promise<Driv
         reject(new Error('Claude CLI 退出码 ' + code + ': ' + detail.trim().slice(-2000)));
         return;
       }
-      ctx.onDelta?.(finalText);
       const reported = response?.usage;
       if (reported) {
         const cached = tokenCount(reported.cache_read_input_tokens);
@@ -134,7 +134,14 @@ export async function runClaudeCliDriver(ctx: DriverInvokeContext): Promise<Driv
       } else {
         usage.estimate(prompt, finalText);
       }
-      resolve({ finalText, sessionId: response?.session_id, truncated: response?.stop_reason === 'max_tokens', usage: usage.finish() });
+      const stop = providerStop('anthropic_native', response?.stop_reason);
+      if (stop === 'invalid' || stop === 'tools') {
+        ctx.onPartialUsage?.(usage.finish());
+        reject(new Error('未收到完整结果，Claude CLI 返回异常结束标记。'));
+        return;
+      }
+      ctx.onDelta?.(finalText);
+      resolve({ finalText, sessionId: response?.session_id, truncated: stop === 'truncated', usage: usage.finish() });
     });
     child.stdin.end(prompt, 'utf8');
   });

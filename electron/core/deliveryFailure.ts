@@ -1,4 +1,4 @@
-import type { RoleSlotId } from './types.ts';
+import type { ApiProtocol, RoleSlotId } from './types.ts';
 
 export type FailureAction = 'pause' | 'retry' | 'auto';
 export type FailurePolicy = 'ask' | FailureAction;
@@ -22,6 +22,44 @@ export function isFailureAction(value: unknown): value is FailureAction {
 }
 
 export class SopDiagnosisRequested extends Error {}
+
+// JSON-compatible services may omit the reason. Explicit failure and
+// incomplete markers must survive later chunks, usage frames and [DONE].
+export function providerStop(protocol: ApiProtocol, reason: unknown) {
+  if (reason == null || reason === '') return 'missing';
+  if (protocol === 'gemini_native') {
+    if (reason === 'STOP') return 'text';
+    if (reason === 'MAX_TOKENS') return 'truncated';
+  } else if (protocol === 'anthropic_native') {
+    if (reason === 'end_turn' || reason === 'stop_sequence') return 'text';
+    if (reason === 'max_tokens') return 'truncated';
+    if (reason === 'tool_use') return 'tools';
+  } else {
+    if (reason === 'stop') return 'text';
+    if (reason === 'length') return 'truncated';
+    if (reason === 'tool_calls') return 'tools';
+  }
+  return 'invalid';
+}
+
+export function providerCompletion(protocol: ApiProtocol) {
+  let truncated = false;
+  let invalid = false;
+  let requestedTools = false;
+  return {
+    observe(reason: unknown, blocked?: unknown) {
+      const state = providerStop(protocol, reason);
+      truncated ||= state === 'truncated';
+      requestedTools ||= state === 'tools';
+      invalid ||= !!blocked || state === 'invalid';
+    },
+    finish(hasTools: boolean) {
+      if (invalid || (requestedTools && !hasTools && !truncated))
+        throw new Error('未收到完整结果，模型拒绝回复或返回异常结束标记。');
+      return { truncated };
+    },
+  };
+}
 
 export function classifyFailure(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);

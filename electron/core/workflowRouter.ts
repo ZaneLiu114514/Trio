@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { providerStop } from './deliveryFailure.ts';
 import { dispatchCli, resolveCliModelWithThinking } from './drivers/index.ts';
 import { resolveRoutes, type ResolvedRoute } from './routingModels.ts';
 import type { GlobalCredentials, ModelRoutes, ModelSpec, TaskRun } from './types.ts';
@@ -36,10 +37,12 @@ function classificationRequest(model: ModelSpec, base: string, key: string | und
 }
 
 interface ClassificationResponse {
-  choices?: { finish_reason?: string; message?: { content?: string } }[];
+  error?: unknown;
+  promptFeedback?: { blockReason?: string };
+  choices?: { finish_reason?: string; message?: { content?: string; refusal?: string; tool_calls?: unknown[] } }[];
   stop_reason?: string;
   content?: { type: string; text?: string }[];
-  candidates?: { finishReason?: string; content?: { parts?: { thought?: boolean; text?: string }[] } }[];
+  candidates?: { finishReason?: string; content?: { parts?: { thought?: boolean; text?: string; functionCall?: unknown }[] } }[];
 }
 
 interface RoutingRuntime {
@@ -79,20 +82,22 @@ async function classify(route: ResolvedRoute, content: string, credentials: Glob
     return;
   }
   const data = await response.json() as ClassificationResponse;
+  if (data.error) return;
+  const valid = (reason?: string) => ['missing', 'text'].includes(providerStop(model.preferredApiProtocol, reason));
   // A provider can return syntactically valid JSON even after truncation.
   // Accept missing stop metadata from compatible endpoints, but never an
   // explicit incomplete response, refusal or tool request.
   if (model.preferredApiProtocol === 'anthropic_native') {
-    if (data.stop_reason && !['end_turn', 'stop_sequence'].includes(data.stop_reason)) return;
+    if (!valid(data.stop_reason) || data.content?.some(block => block.type === 'tool_use')) return;
     return data.content?.find(block => block.type === 'text')?.text;
   }
   if (model.preferredApiProtocol === 'gemini_native') {
     const candidate = data.candidates?.[0];
-    if (candidate?.finishReason && candidate.finishReason !== 'STOP') return;
+    if (!valid(candidate?.finishReason) || data.promptFeedback?.blockReason || candidate?.content?.parts?.some(p => p.functionCall)) return;
     return candidate?.content?.parts?.find(part => !part.thought && part.text)?.text;
   }
   const choice = data.choices?.[0];
-  if (choice?.finish_reason && choice.finish_reason !== 'stop') return;
+  if (!valid(choice?.finish_reason) || choice?.message?.refusal || choice?.message?.tool_calls?.length) return;
   return choice?.message?.content;
 }
 

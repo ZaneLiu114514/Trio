@@ -1539,7 +1539,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       recreateFromMain,
       run.finalDiffSha ?? run.deliveryEvidence?.sha ?? run.rounds.at(-1)?.latestCommitSha,
     );
-    this.mustGetRun(run.id);
+    const previous = this.mustGetRun(run.id);
+    // Recreating a tree has already switched the branch on disk. Persist just
+    // the new location even if the queue is emptied or the pipeline is paused
+    // before a follow-up starts. Keep the original delivery and undo history.
+    if (previous.worktreePath !== wt.worktreePath || previous.integrationBranch !== wt.integrationBranch) {
+      previous.worktreePath = wt.worktreePath;
+      previous.integrationBranch = wt.integrationBranch;
+      this.db.upsertRun(previous);
+    }
 
     if (wt.worktreePath !== run.worktreePath)
       this.emitTelemetry(run, undefined, 'phase', '已为追问新建沙箱', '含有本地文件的旧工作树已保留在 ' + run.worktreePath);
@@ -1667,7 +1675,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           this.setRunQueue(runId, rest);
         }
       }
-      if (!item) return this.mustGetRun(runId);
+      if (!item) {
+        const current = this.mustGetRun(runId);
+        this.broadcastRun(current);
+        return current;
+      }
       const followUpNum = (run.followUps?.length ?? 0) + 1;
       const round = this.appendIncrementalRound(run, item, base, `Follow-up #${followUpNum} · 增量迭代`);
       this.recordFollowUp(run, item, round.roundIndex);
@@ -1695,7 +1707,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
     // Re-read after Git I/O so edits, reordering and removals apply until the round starts.
     const [item, ...remaining] = this.getRunQueue(runId);
-    if (!item) return false;
+    if (!item) {
+      if (fromMain) this.broadcastRun(this.mustGetRun(runId));
+      return false;
+    }
     const run = fromMain ? initial : this.mustGetRun(runId);
     const round = this.appendIncrementalRound(run, item, base, `Round ${(run.plan?.rounds.length ?? 0) + 1} · 队列续接指令`);
     this.recordFollowUp(run, item, round.roundIndex);

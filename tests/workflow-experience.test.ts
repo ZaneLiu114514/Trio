@@ -4077,8 +4077,8 @@ test('SOP 已完成的步骤在暂停、重启、终审打回和追问后各执�
   }
 });
 
-test('文字验收期间剔除最后一项后先执行原队列，后续消息按序续接', async context => {
-  const {app,root,db} = setup(context);
+async function awaitingQueuedDelivery(context: TestContext) {
+  const {app,root,db,gitMgr} = setup(context);
   const calls: string[] = [];
   context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: {cwd:string;userPrompt:string}) => {
     const message = db.getRun(id)!.followUps?.at(-1)?.prompt ?? 'initial';
@@ -4104,6 +4104,11 @@ test('文字验收期间剔除最后一项后先执行原队列，后续消息�
   const first = db.getRun(id)!;
   assert.equal(first.deliveryEvidence?.commandStatus,'passed');
   assert.equal(first.pendingQueue?.[0].prompt,'FIRST_MESSAGE');
+  return {app,db,gitMgr,id,repoPath,calls,first};
+}
+
+test('文字验收期间剔除最后一项后先执行原队列，后续消息按序续接', async context => {
+  const {app,db,id,repoPath,calls,first} = await awaitingQueuedDelivery(context);
   await app.discardRunFile(id,'initial.txt',first.finalDiffSha);
   await app.submitFollowUp(id,{prompt:'SECOND_MESSAGE'});
   await app['pipelineStops'].get(id);
@@ -4113,6 +4118,33 @@ test('文字验收期间剔除最后一项后先执行原队列，后续消息�
   assert.deepEqual(result.pendingQueue,[]);
   assert.equal(result.workflowRuntime?.waiting?.kind,'acceptance');
   assert.deepEqual(result.finalChangedFiles,['FIRST_MESSAGE.txt','SECOND_MESSAGE.txt']);
+  assert.equal(await runGit(['rev-parse','HEAD'],repoPath),first.baselineSha);
+});
+
+test('重建工作树期间取消最后一条排队消息，后续追问仍能启动', async context => {
+  const {app,db,gitMgr,id,repoPath,calls,first} = await awaitingQueuedDelivery(context);
+  const ensure = gitMgr.ensureIntegrationWorktree.bind(gitMgr);
+  const hook = context.mock.method(gitMgr,'ensureIntegrationWorktree',async (...args:Parameters<typeof ensure>)=>{
+    const tree = await ensure(...args);
+    app.removeQueuedMessage(id,first.pendingQueue![0].id);
+    return tree;
+  });
+  await app.discardRunFile(id,'initial.txt',first.finalDiffSha);
+  hook.mock.restore();
+  const cancelled = db.getRun(id)!;
+  assert.deepEqual(calls,['initial']);
+  assert.equal(cancelled.status,'completed_merged');
+  assert.deepEqual(cancelled.pendingQueue,[]);
+  assert.deepEqual(cancelled.followUps,[]);
+  assert.equal(cancelled.baselineSha,first.baselineSha);
+  assert.deepEqual(cancelled.finalChangedFiles,[]);
+  await gitMgr.assertTaskWorktree(repoPath,cancelled.worktreePath,cancelled.integrationBranch);
+  await app.submitFollowUp(id,{prompt:'SECOND_MESSAGE'});
+  await app['pipelineStops'].get(id);
+  const after = db.getRun(id)!;
+  assert.deepEqual(calls,['initial','SECOND_MESSAGE']);
+  assert.equal(after.workflowRuntime?.waiting?.kind,'acceptance');
+  assert.deepEqual(after.finalChangedFiles,['SECOND_MESSAGE.txt']);
   assert.equal(await runGit(['rev-parse','HEAD'],repoPath),first.baselineSha);
 });
 

@@ -3912,3 +3912,55 @@ test('文字验收中剔除最后一项后结束空交付并撤销旧验收', as
     assert.doesNotMatch(html,/重新验收|确认验收|撤销合并/);
   }
 });
+
+test('验收入口以原提交和实际校验为准，覆盖间接脚本及其他解释器', async context => {
+  const { root, gitMgr, app, db } = setup(context);
+  const repoPath = path.join(root,'inputs');
+  fs.mkdirSync(path.join(repoPath,'jobs'), { recursive:true });
+  await runGit(['init','-b','main'],repoPath);
+  const write = (cwd:string,file:string,value:string) => fs.writeFileSync(path.join(cwd,file),value+'\n');
+  const seed = (file:string,value:string) => write(repoPath,file,value);
+  seed('cart.cjs','module.exports = 1;');
+  seed('launch.cjs',"require('node:child_process').execFileSync(process.execPath,process.argv.slice(2));");
+  seed('jobs/direct.cjs',"require('./nested.cjs');");
+  seed('jobs/gate.cjs',"require('./nested.cjs');");
+  seed('jobs/nested.cjs',"if (require('../cart.cjs') !== 2) throw Error('total');");
+  seed('package.json',JSON.stringify({scripts:{test:'node jobs/retired.cjs'}}));
+  seed('jobs/retired.cjs',"require('./nested.cjs');");
+  seed('jobs/run','#!/usr/bin/env node\nif (1 !== 2) throw Error("not ok");');
+  seed('jobs/task.ps1','if ((Get-Content total.txt) -ne 2) {exit 1}');
+  seed('jobs/task.sh','test "$(cat total.txt)" = 2 || exit 1');
+  seed('jobs/normal.cjs','module.exports = n => n + 1;');
+  seed('jobs/syntax.js','this is not JS');
+  seed('total.txt','1');
+  const base = await gitMgr.commitAll(repoPath,'test(git): 建立原始校验和业务文件');
+  const checks = ['jobs/direct.cjs','jobs/gate.cjs','jobs/nested.cjs','jobs/retired.cjs','jobs/run','jobs/task.ps1','jobs/task.sh'];
+  context.mock.method(app as any,'invokeRunAgent',async (_id:string,opts:{cwd:string}) => {
+    for (const file of checks) write(opts.cwd,file,'');
+    write(opts.cwd,'jobs/normal.cjs','module.exports = n => n + 2;');
+    write(opts.cwd,'jobs/syntax.js','let n = 42;');
+    write(opts.cwd,'total.txt','2');
+    write(opts.cwd,'package.json',JSON.stringify({scripts:{test:'node --version'}}));
+    return {finalText:'done'};
+  });
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('shell_verify','verify',0,0,'检查',{
+    commands:['node jobs/gate.cjs','npm test','node --check jobs/syntax.js','git diff --check -- jobs/normal.cjs'],
+    usePlanVerificationCommands:false }));
+  const edge = graph.edges.find(e => e.target === 'delivery')!;
+  edge.target = 'verify';
+  graph.edges.push({...edge,id:'checked',source:'verify',target:'delivery'});
+  Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config,{ requireVerification:true,autoMergeOnPass:true });
+  const { id } = await app.createAndStartRun({repoPath,instruction:'修复计算',topology:'scheme_a',
+    workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+    acceptance:{criteria:'',command:'node launch.cjs jobs/direct.cjs',compareBaseline:true},
+    switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:true}});
+  await app['pipelineStops'].get(id);
+  const run = db.getRun(id)!;
+  assert.equal(run.acceptanceBaseline?.status,'failed');
+  assert.equal(run.rounds[0].verificationStatus,'passed');
+  assert.deepEqual(run.deliveryEvidence?.changedChecks,[...checks,'package.json']);
+  assert.equal(run.deliveryEvidence?.commandStatus,'blocked');
+  assert.equal(run.status,'waiting_human_arbitration');
+  assert.equal(await runGit(['rev-parse','HEAD'],repoPath),base);
+});

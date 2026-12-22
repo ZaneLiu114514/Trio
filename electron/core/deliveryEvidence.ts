@@ -4,7 +4,7 @@ import { type GitWorktreeManager, runGit, runShellVerification } from './gitWork
 import type { DeliveryEvidence, TaskRun } from './types.ts';
 import { allCodeGatesPassed, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 
-const checkDirectory = /(^|\/)(?:__tests__|__snapshots__|tests?|specs?|e2e|cypress|\.github\/workflows|\.circleci|testdata|fixtures)\//i;
+const checkDirectory = /(^|\/)(?:__tests__|__snapshots__|tests?|specs?|qa|checks?|verification|acceptance|e2e|cypress|\.github\/workflows|\.circleci|testdata|fixtures)\//i;
 const checkConfig = /^(?:package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|tsconfig(?:\..+)?\.json|conftest\.py|setup\.cfg|requirements.*\.txt|pyproject\.toml|pytest\.ini|tox\.ini|pom\.xml|build\.gradle(?:\.kts)?|Cargo\.toml|Makefile|(?:jest|vitest|playwright|cypress)\.config\..+|\.gitlab-ci\.yml)$/i;
 
 function checkPath(file: string) {
@@ -84,6 +84,17 @@ function scriptReferences(command: string, directory: string, files: Set<string>
     if (nested >= 0 && depth < 12) {
       const inner = args.slice(nested + 1).join(' ');
       if (inner) scriptReferences(inner, directory, files, enqueue, depth + 1);
+    }
+    // A custom launcher can take a script as any operand, including an
+    // option value. Keep literal script paths regardless of the launcher.
+    // Syntax-only checks operate on the edited source itself.
+    const syntaxOnly = exe === 'node' && args.some(arg => arg === '--check' || arg === '-c');
+    const inspectsSource = ['git', 'eslint', 'prettier', 'tsc', 'ruff', 'black', 'shellcheck'].includes(exe);
+    if (!syntaxOnly && !inspectsSource) {
+      for (const arg of args) {
+        const file = arg.replace(/^[-\w.]+=/, '');
+        if (/\.(?:[cm]?[jt]sx?|pyw?|ps1|[cm]?sh|bash|zsh|bat|cmd|rb|php|pl|lua|r|groovy)$/i.test(file)) add(file);
+      }
     }
     // Test runners can receive multiple file/directory patterns. Preserve the
     // patterns even when the host shell expands them only at execution time.
@@ -184,19 +195,39 @@ function scriptReferences(command: string, directory: string, files: Set<string>
   }
 }
 
-async function acceptanceScripts(command: string, cwd: string, sha: string) {
+// An acceptance command can delegate to a project script, and a separate
+// workflow gate may have run a different check on the same delivery.
+function verificationCommands(run: TaskRun, command: string) {
+  const commands = new Set([command]);
+  for (const node of run.workflowGraph?.nodes ?? []) {
+    if (node.bypassed || !['passed', 'waived'].includes(run.nodeStates?.[node.id]?.status ?? '')) continue;
+    for (const post of node.config.postVerifyCommands ?? []) commands.add(post);
+    if (node.kind !== 'shell_verify') continue;
+    for (const fixed of node.config.commands ?? []) commands.add(fixed);
+    if (node.config.usePlanVerificationCommands) {
+      for (const round of run.plan?.rounds ?? []) {
+        for (const planned of round.verificationCommands ?? []) commands.add(planned);
+      }
+    }
+  }
+  return commands;
+}
+
+async function acceptanceScripts(commands: Set<string>, cwd: string, sha: string) {
   const files = new Set<string>();
   const requests = new Map<string, { directory: string; task: string; selectors: string[] }>();
   const enqueue: ScriptTask = (directory, task, selectors) => {
     const key = JSON.stringify([directory, task, selectors]);
     if (!requests.has(key)) requests.set(key, { directory, task, selectors });
   };
-  scriptReferences(command, '.', files, enqueue);
+  for (const command of commands) scriptReferences(command, '.', files, enqueue);
   if (!requests.size) return files;
   // Resolve each workspace by its manifest, even if the changed check is a
   // shared script outside the workspace. Read each manifest at most once.
-  const manifestPaths = (await runGit(['ls-files', '--cached', '-z', '--', 'package.json', '*/package.json'], cwd))
-    .split('\0').filter(Boolean);
+  // Both the list and the contents must come from the original commit, even
+  // if the delivery deleted a manifest or replaced the package entry point.
+  const manifestPaths = (await runGit(['ls-tree', '-r', '--name-only', '-z', sha], cwd))
+    .split('\0').filter(file => path.posix.basename(file) === 'package.json');
   const manifests = new Map<string, { name?: string; scripts?: Record<string, unknown> }>();
   const visited = new Set<string>();
   for (const { directory, task, selectors } of requests.values()) {
@@ -271,15 +302,19 @@ async function originalCheckModules(cwd: string, sha: string, paths: string[]) {
     String.raw`(require|import|from)[[:space:]]*[(]?[[:space:]]*['"]((node:)?(assert(/strict)?|test)|vitest|mocha|@jest/globals|@playwright/test|chai)['"]`,
     String.raw`^[[:space:]]*(from|import)[[:space:]]+(pytest|unittest)([.[:space:]]|$)`,
   ].join('|');
+  // Check the original files independently of how an interpreter, package
+  // manager or wrapper dispatched them. Include scripts without an extension.
+  const groups = [
+    { matches: /\.pyw?$/i, pattern: '^[[:space:]]*assert[[:space:](]|(raise[[:space:]]+(SystemExit|AssertionError)|sys[.]exit)[[:space:]]*[(]' },
+    { matches: /\.[cm]?[jt]sx?$/i, pattern: 'process[.](exit[[:space:]]*[(]|exitCode[[:space:]]*=)|^if[[:space:]]*[(].*[)][[:space:]]*[{]?[[:space:]]*throw[[:space:]]' },
+    { matches: /\.(?:ps1|psm1|bat|cmd|sh|bash|zsh|fish|ksh|rb|php|pl|lua|r|groovy)$/i,
+      pattern: '(^|[^[:alnum:]_])(exit|exitCode|Exit|EXIT|throw|Throw|THROW|assert|abort|die|raise|fail|Write-Error)([^[:alnum:]_]|$)' },
+    { matches: /(?:^|\/)[^.\/]+$/, pattern: '^#!' },
+  ];
   // Bound the argument list on Windows. Git returns <tree>:<path> separated by NULs.
-  const python = paths.filter(file => /\.py$/i.test(file));
-  const sources = paths.filter(file => !/\.py$/i.test(file));
-  for (const group of [python, sources]) {
-    // A wrapper may import an otherwise unmarked check that sets the exit
-    // code directly. Treat an existing exit-status check as reviewable.
-    const pattern = imports + (group === python
-      ? '|^[[:space:]]*assert[[:space:](]|(raise[[:space:]]+SystemExit|sys[.]exit)[[:space:]]*[(]'
-      : '|process[.](exit[[:space:]]*[(]|exitCode[[:space:]]*=)');
+  for (const rule of groups) {
+    const group = paths.filter(file => rule.matches.test(file));
+    const pattern = imports + '|' + rule.pattern;
     for (let i = 0; i < group.length;) {
       const batch: string[] = [];
       let size = 0;
@@ -326,7 +361,8 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
       (freshBaselineSha !== run.baselineSha || run.acceptanceBaseline?.sha !== run.baselineSha)) {
     run.acceptanceBaseline = await runAcceptanceCheck(run, git, signal, scrub, run.baselineSha);
   }
-  const scripts = command && paths.length ? await acceptanceScripts(command, cwd, sha) : new Set<string>();
+  const scripts = command && paths.length
+    ? await acceptanceScripts(verificationCommands(run, command), cwd, run.baselineSha) : new Set<string>();
   if (run.acceptance?.compareBaseline && run.acceptanceBaseline?.sha === run.baselineSha) {
     for (const file of run.acceptanceBaseline.assertionFiles ?? []) scripts.add(scriptKey(file));
   }
@@ -337,8 +373,7 @@ export async function collectDeliveryEvidence(run: TaskRun, git: GitWorktreeMana
       key.startsWith(pattern + '/') || path.posix.matchesGlob(key, pattern));
   }));
   if (command) {
-    const candidates = paths.filter(file => !known.has(file) && /(?:\.[cm]?[jt]sx?|\.py|^[^.]+)$/i.test(file));
-    for (const file of await originalCheckModules(cwd, run.baselineSha, candidates)) known.add(file);
+    for (const file of await originalCheckModules(cwd, run.baselineSha, paths.filter(file => !known.has(file)))) known.add(file);
   }
   const changedChecks = paths.filter(file => known.has(file));
   const evidence: DeliveryEvidence = { sha, baseline: run.acceptanceBaseline, changedChecks, commandStatus: 'absent',

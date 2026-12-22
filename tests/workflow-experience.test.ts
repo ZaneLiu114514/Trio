@@ -3692,7 +3692,7 @@ test('引号内的敏感配置不进入分类、执行请求或 SQLite，命令�
     let body = '';
     for await (const chunk of req) body += chunk;
     bodies.push(body);
-    const content = bodies.length === 1 ? JSON.stringify({id:'quick_edit', risk:'low',confidence:0.99}) : 'done';
+    const content = bodies.length % 2 === 1 ? JSON.stringify({id:'quick_edit', risk:'low',confidence:0.99}) : 'done';
     res.writeHead(200, {'Content-Type':'application/json'}).end(JSON.stringify({choices:[{message:{role:'assistant',content}}]}));
   });
   await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -3724,6 +3724,21 @@ test('引号内的敏感配置不进入分类、执行请求或 SQLite，命令�
   await assert.rejects(app.createAndStartRun({ ...params, acceptance:{
     criteria:'',command:'echo password="' + values[4] + '"'} }),/明文凭据/);
   assert.equal(bodies.length, 2);
+
+  const ordinary = '给登录页密码输入框添加显示和隐藏按钮';
+  const criteria = '密码重置后跳转到登录页';
+  const task = await app.createAndStartRun({...params, instruction:ordinary,
+    acceptance:{criteria, command:'', privateCriteria:false}});
+  await app['pipelineStops'].get(task.id);
+  const saved = db.getRun(task.id)!;
+  assert.equal(saved.instruction,ordinary);
+  assert.equal(saved.acceptance?.criteria,criteria);
+  assert.equal(saved.maskedSecretsCount,undefined);
+  assert.equal(bodies.length,4);
+  for (const body of bodies.slice(2)) {
+    assert.ok(body.includes(ordinary));
+    assert.ok(body.includes(criteria));
+  }
 });
 
 test('多种引号、空格和重复凭据保留引用并在追问中脱敏', async context => {
@@ -3732,6 +3747,15 @@ test('多种引号、空格和重复凭据保留引用并在追问中脱敏', as
   const data = ['fixture one, two', 'fixture;three', 'fixture"four', 'fixture-five', 'fixture-six'];
   const source = ['password = "' + data[0] + '"', "密钥：‘" + data[1] + "’", JSON.stringify({ apiKey:data[2] }),
     "access_token='" + data[3] + "'", 'Authorization: Bearer ' + data[4], '密码：“' + data[0] + '”'].join(' ');
+  for (const text of ['修复忘记密码页面的返回按钮','优化密钥管理页面的加载动画','增加 token 计数器和预算显示',
+    'Test password visibility and password reset', 'show token count', '修改密码输入框并调整密钥格式']) {
+    assert.equal(vault.extractAndMask('business',text).maskedText,text);
+  }
+  const explicit = '--password reset APP_TOKEN count password is fictional-z 密钥：“密钥管理”';
+  assert.equal(vault.extractAndMask('explicit',explicit).secretCount,4);
+  const mixed = '新增密码输入框并设置密码为fictional-a，token 计数器 token=fictional-b pass=true password "visibility"';
+  assert.deepEqual(vault.extractAndMask('mixed',mixed).maskedText,
+    '新增密码输入框并设置密码为$HUB_SECRET_1，token 计数器 token=$HUB_SECRET_2 pass=$HUB_SECRET_3 password "$HUB_SECRET_4"');
   const result = vault.extractAndMask('run', source);
   assert.equal(result.secretCount, data.length);
   assert.deepEqual(Object.values(vault.getEnvForRun('run')), data);

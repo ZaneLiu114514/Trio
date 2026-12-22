@@ -195,7 +195,7 @@ export class SecretVault {
 
     // Parse the key and the complete value together. A value can contain
     // spaces, separators, escaped quotes or labels of its own.
-    const label = /(?:\b(?:[a-z0-9]+[_-])*(?:password|passwd|token|api[_-]?key|secret|pass)\b["'`”’]?(?:[ \t]*[:=：][ \t]*|[ \t]+)|(?:密码|密钥)["'`”’]?[ \t]*[:：=是为]?[ \t]*|\bBearer[ \t]+)/gi;
+    const label = /(?:\b(?:[a-z0-9]+[_-])*(?:password|passwd|token|api[_-]?key|secret|pass)\b["'`”’]?(?:[ \t]*(?:[:=：]|is\b)[ \t]*|[ \t]+)|(?:密码|密钥)["'`”’]?[ \t]*[:：=是为]?[ \t]*|\bBearer[ \t]+)/gi;
     const quotes: Record<string, string> = { '"':'"', "'":"'", '`':'`', '“':'”', '‘':'’' };
     let masked = '';
     let cursor = 0;
@@ -203,6 +203,18 @@ export class SecretVault {
       const prefix = match[0];
       const start = label.lastIndex;
       const closing = quotes[text[start]];
+      // Assignment, quoted values and Bearer tokens always take priority.
+      // A bare label may instead be part of a UI requirement. Keep scanning
+      // that phrase, since it can contain a second label with a real value.
+      const prose = !closing && text[match.index - 1] !== '-' &&
+        /^(?:密码|密钥|password|passwd|token|api[_-]?key|secret|pass)\s*$/i.test(prefix);
+      if (prose) {
+        const tail = text.slice(start, start + 48);
+        if (/^(?:密码|密钥)$/.test(prefix) && /^\p{Script=Han}/u.test(tail)) continue;
+        if (/^(?:计数|统计|数目|预算|用量|消耗|输入|重置|管理|校验|验证|显示|隐藏|页面|字段|长度|格式|过期|刷新|有效期)/.test(tail)
+          || /^(?:field|input|visibility|reset|manager|management|policy|validation|strength|confirmation|recovery|button|toggle|rules?|length|form|page|requirements?|change|indicator|count(?:er|ing)?|usage|budget|limit|cost|expiry|expiration|refresh|rotation|storage|settings?)(?=$|[\s,，;；。]|[.!?](?:\s|$))/i.test(tail)) continue;
+        if (/^pass\b/i.test(prefix) && PASS_STOPWORDS.has(tail.split(/\s/, 1)[0].toLowerCase())) continue;
+      }
       let end = start;
       if (closing) {
         end++;
@@ -216,7 +228,7 @@ export class SecretVault {
       const valueStart = start + (closing ? 1 : 0);
       const value = text.slice(valueStart, end);
       label.lastIndex = end + (closing && text[end] === closing ? 1 : 0);
-      if (!value || (/^pass\b/i.test(prefix) && !closing && PASS_STOPWORDS.has(value.toLowerCase()))) continue;
+      if (!value) continue;
       const raw = closing ? value.replaceAll('\\' + closing, closing) : value;
       masked += text.slice(cursor, valueStart) + registerSecret(raw);
       cursor = end;

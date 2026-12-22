@@ -53,6 +53,7 @@ function packageTask(exe: string, args: string[], directory: string, enqueue: Sc
 function scriptReferences(command: string | string[], directory: string, files: Set<string>, enqueue: ScriptTask, depth = 0) {
   const tokens = Array.isArray(command) ? command : command.match(/(?:[^\s"';&|]+|"[^"]*"|'[^']*')+|[;&|]+/g) ?? [];
   const add = (file: string) => files.add(scriptKey(relativeTo(directory, file)));
+  const directories: string[] = [];
   let words: string[] = [];
   for (const token of [...tokens, null]) {
     if (token !== null && Array.isArray(command)) {
@@ -73,7 +74,13 @@ function scriptReferences(command: string | string[], directory: string, files: 
     const [entry, ...args] = words;
     words = [];
     const exe = path.posix.basename(entry.replace(/\\/g, '/')).replace(/\.(exe|cmd)$/i, '').toLowerCase();
-    if (['cd', 'chdir', 'set-location'].includes(exe) && args.length) {
+    if (['popd', 'pop-location'].includes(exe)) {
+      directory = directories.pop() ?? directory;
+      continue;
+    }
+    const push = ['pushd', 'push-location'].includes(exe);
+    if ((push || ['cd', 'chdir', 'set-location', 'sl'].includes(exe)) && args.length) {
+      if (push) directories.push(directory);
       directory = relativeTo(directory, args.at(-1)!);
       continue;
     }
@@ -253,28 +260,53 @@ async function acceptanceScripts(commands: Set<string>, cwd: string, sha: string
   // shared script outside the workspace. Read each manifest at most once.
   // Both the list and the contents must come from the original commit, even
   // if the delivery deleted a manifest or replaced the package entry point.
-  const manifestPaths = (await runGit(['ls-tree', '-r', '--name-only', '-z', sha], cwd))
-    .split('\0').filter(file => path.posix.basename(file) === 'package.json');
-  const manifests = new Map<string, { name?: string; scripts?: Record<string, unknown> }>();
+  const manifestPaths = new Map<string, string>();
+  for (const file of (await runGit(['ls-tree', '-r', '--name-only', '-z', sha], cwd)).split('\0')) {
+    if (path.posix.basename(file) === 'package.json') manifestPaths.set(scriptKey(path.posix.dirname(file)), file);
+  }
+  type Manifest = { name?: string; scripts?: Record<string, unknown>; workspaces?: unknown };
+  const manifests = new Map<string, Manifest>();
+  const readManifest = async (key: string): Promise<Manifest> => {
+    if (!manifests.has(key)) {
+      const raw = await runGit(['show', sha + ':' + manifestPaths.get(key)!], cwd);
+      try { manifests.set(key, JSON.parse(raw.replace(/^\uFEFF/, '')) ?? {}); }
+      catch { manifests.set(key, {}); }
+    }
+    return manifests.get(key)!;
+  };
   const visited = new Set<string>();
   for (const { directory, task, selectors } of requests.values()) {
-    const base = scriptKey(directory);
-    for (const file of manifestPaths) {
-      const folder = path.posix.dirname(file);
-      const key = scriptKey(folder);
-      if (selectors.length) {
-        if (base !== '.' && key !== base && !key.startsWith(base + '/')) continue;
-      } else if (key !== base) continue;
+    // npm and node --run can be started below the package. A nested package
+    // shadows its parent, even if it doesn't define the requested script.
+    const start = scriptKey(directory);
+    if (start === '..' || start.startsWith('../') || path.posix.isAbsolute(start)) continue;
+    const ancestors: string[] = [];
+    for (let key = start; ; key = path.posix.dirname(key)) {
+      if (manifestPaths.has(key)) ancestors.push(key);
+      if (key === '.') break;
+    }
+    let base = ancestors[0] ?? start;
+    if (selectors.length) {
+      // A selector issued inside a workspace may address a sibling package.
+      for (const parent of ancestors.slice(1)) {
+        const { workspaces } = await readManifest(parent);
+        const patterns = Array.isArray(workspaces) ? workspaces : (workspaces as { packages?: unknown })?.packages;
+        if (Array.isArray(patterns) && patterns.some(pattern => typeof pattern === 'string'
+          && path.posix.matchesGlob(base, scriptKey(relativeTo(parent, pattern))))) {
+          base = parent;
+          break;
+        }
+      }
+    }
+    for (const key of selectors.length ? manifestPaths.keys() : [base]) {
+      const file = manifestPaths.get(key);
+      if (!file || (base !== '.' && key !== base && !key.startsWith(base + '/'))) continue;
       const id = JSON.stringify([key, task]);
       if (visited.has(id)) continue;
-      if (!manifests.has(key)) {
-        const raw = await runGit(['show', sha + ':' + file], cwd);
-        try { manifests.set(key, JSON.parse(raw.replace(/^\uFEFF/, '')) ?? {}); }
-        catch { continue; }
-      }
-      const { name, scripts } = manifests.get(key)!;
+      const { name, scripts } = await readManifest(key);
       if (selectors.length && !selectors.some(value => value === '*' || value === name
-        || scriptKey(relativeTo(directory, value)) === key)) continue;
+        || scriptKey(relativeTo(directory, value)) === key || scriptKey(relativeTo(base, value)) === key)) continue;
+      const folder = path.posix.dirname(file);
       visited.add(id);
       for (const step of ['pre' + task, task, 'post' + task]) {
         const definition = scripts?.[step];

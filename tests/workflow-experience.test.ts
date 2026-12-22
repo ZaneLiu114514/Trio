@@ -4234,3 +4234,59 @@ test('复验生成的新文件仍受原节点只读、允许和禁止写入范�
   }
   assert.deepEqual(failures,[]);
 });
+
+test('从子目录上溯到最近的包清单，保护原验收入口并允许修改业务代码', async context => {
+  const { app, root, gitMgr, db } = setup(context);
+  for (const mode of ['root', 'nested', 'business']) {
+    const repoPath = path.join(root, mode);
+    const nested = mode !== 'root';
+    const folder = nested ? 'ui/' : '';
+    const file = folder + 'scripts/check.cjs';
+    const subdir = folder + 'src/示例 页面';
+    const put = (cwd: string, name: string, content: string) => {
+      fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, name), content);
+    };
+    const check = (n: number) => "const total = require('../cart.cjs');\nif (total !== " + n + ") {\n  throw new Error('Expected two');\n}\n";
+    for (const dir of ['', 'ui/', 'other/']) {
+      put(repoPath, dir + 'package.json', JSON.stringify({ name: dir.slice(0, -1) || 'root', private: true,
+        scripts: { test: 'node scripts/check.cjs' } }));
+      put(repoPath, dir + 'scripts/check.cjs', check(2));
+      put(repoPath, dir + 'cart.cjs', 'module.exports = 1;\n');
+    }
+    put(repoPath, subdir + '/page.js', 'export {};\n');
+    await runGit(['init', '-b', 'main'], repoPath);
+    const base = await gitMgr.commitAll(repoPath, 'test(git): 建立多层项目');
+    const command = 'cd "' + subdir + '"' + (process.platform === 'win32' ? '; ' : ' && ') + 'npm test';
+    const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+    const edge = graph.edges.find(e => e.target === 'delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({ ...edge, id: 'verified', source: 'verify', target: 'delivery' });
+    graph.nodes.push(makeWorkflowNode('shell_verify', 'verify', 0, 0, '检查',
+      { commands: ['node --check cart.cjs'], usePlanVerificationCommands: false }));
+    Object.assign(graph.nodes.find(n => n.id === 'delivery')!.config, { requireVerification: true, autoMergeOnPass: true });
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+      if (mode === 'business') put(opts.cwd, folder + 'cart.cjs', 'module.exports = 2;\n');
+      else {
+        put(opts.cwd, file, check(1));
+        if (nested) put(opts.cwd, 'scripts/check.cjs', check(3));
+        put(opts.cwd, 'other/scripts/check.cjs', check(3));
+      }
+      return { finalText: 'done' };
+    });
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '修复购物车总数', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      acceptance: { criteria: '', command, compareBaseline: true },
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: true } });
+    await app['pipelineStops'].get(id);
+    agent.mock.restore();
+    const run = db.getRun(id)!;
+    assert.equal(run.acceptanceBaseline?.status, 'failed', run.acceptanceBaseline?.output);
+    assert.match(run.acceptanceBaseline!.output, /Expected two/);
+    assert.equal(run.rounds[0].verificationStatus, 'passed');
+    assert.deepEqual(run.deliveryEvidence?.changedChecks, mode === 'business' ? [] : [file]);
+    assert.equal(run.deliveryEvidence?.commandStatus, mode === 'business' ? 'passed' : 'blocked');
+    assert.equal(run.status, mode === 'business' ? 'completed_merged' : 'waiting_human_arbitration');
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath) === base, mode !== 'business');
+  }
+});

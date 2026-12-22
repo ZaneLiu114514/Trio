@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parseSkillText, sensitive, skillPackages } from './skillPackage.ts';
 import type { HubDatabase } from './db.ts';
-import { sopProjectKey } from './sopEngine.ts';
+import { sopProjectKey, unsafeWorkflowSopText } from './sopEngine.ts';
 import type { McpServerConfig, SopPlaybook } from './types.ts';
 import type { NodeMcpBinding, NodeSkill, NodeSkillRef, WorkflowNode } from './workflowGraph.ts';
 
@@ -20,7 +20,12 @@ export function importNodeSkill(db: HubDatabase, text: string): NodeSkill {
 
 function fromSop(sop: SopPlaybook, key: string): NodeSkill | undefined {
   if (!sop.authorizedForDeepseek || sop.ignoredByUser || !sop.steps.length || sop.steps.some(step => step.isDestructive)) return;
-  if (sop.projectKey ? sop.projectKey !== key : !sop.id.startsWith('sop-skill-')) return;
+  if (sop.projectKey) {
+    if (sop.projectKey !== key) return;
+  } else {
+    if (!/^sop-(?:skill|custom)-/.test(sop.id) || sop.sourceRunId || sop.recentTraces.length) return;
+    if (sop.steps.some(step => unsafeWorkflowSopText(step.title + ' ' + step.action))) return;
+  }
   // Only include the approved procedure, never past traces, slot values, schedules or project paths.
   const markdown = ['# ' + sop.name + ' · v' + sop.version,
     ...sop.steps.map((step, i) => (i + 1) + '. ' + step.title + ' — ' + step.action),

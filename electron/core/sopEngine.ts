@@ -606,16 +606,17 @@ function sameRoutine(first: string, second: string) {
     && template(original) === template(current);
 }
 
+export const unsafeWorkflowSopText = (text: string) => DESTRUCTIVE_ACTION_REGEX.test(text) || /\$HUB_SECRET_|上线|部署|清空|强制|推送|发版|\bdeploy\b/i.test(text);
+
 export function matchWorkflowSop(db: HubDatabase, instruction: string, repoPath: string): SopPlaybook | null {
   const key = sopProjectKey(repoPath);
   const task = triggerText(instruction);
-  const unsafe = (text: string) => DESTRUCTIVE_ACTION_REGEX.test(text) || /\$HUB_SECRET_|上线|部署|清空|强制|推送|发版|\bdeploy\b/i.test(text);
-  if (task.length < 4 || unsafe(instruction)) return null;
+  if (task.length < 4 || unsafeWorkflowSopText(instruction)) return null;
   const matches = db.listSopPlaybooks().filter(sop => {
     if (!sop.authorizedForDeepseek || sop.ignoredByUser || !sop.steps.length || sop.projectKey !== key) return false;
     if (triggerText(sop.name) !== task && !sop.recentTraces.some(trace => sameRoutine(trace.instruction, instruction))) return false;
-    if (sop.steps.some(step => step.isDestructive || unsafe(`${step.title} ${step.action}`))) return false;
-    return sop.recentTraces.every(trace => !unsafe(trace.instruction) && supportsWorkflowSop(routeWorkflow({ instruction: trace.instruction }).graph));
+    if (sop.steps.some(step => step.isDestructive || unsafeWorkflowSopText(`${step.title} ${step.action}`))) return false;
+    return sop.recentTraces.every(trace => !unsafeWorkflowSopText(trace.instruction) && supportsWorkflowSop(routeWorkflow({ instruction: trace.instruction }).graph));
   });
   return matches.length === 1 ? matches[0] : null;
 }

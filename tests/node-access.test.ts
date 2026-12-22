@@ -17,7 +17,7 @@ import { importSkillPackage, readSkillDirectory, validateFiles } from '../electr
 import { mcpManager } from '../electron/core/mcpManager.ts';
 import { checkNodeAccess, importNodeSkill, nodeSkillCatalog, nodeSkillPrompt } from '../electron/core/nodeAccess.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
-import { parseSkillMarkdownToSop, sopProjectKey } from '../electron/core/sopEngine.ts';
+import { matchWorkflowSop, parseSkillMarkdownToSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 import type { ApiProtocol, McpServerConfig, ModelRoute } from '../electron/core/types.ts';
 import { exportShareableNode, exportShareableWorkflow, importShareableNode, importShareableWorkflow,
   makeWorkflowNode, normalizeWorkflowNode, type NodeSkillRef, type WorkflowGraph } from '../electron/core/workflowGraph.ts';
@@ -196,6 +196,22 @@ test('bound SOP reference is project-specific and pinned to approved steps, neve
   const md = importNodeSkill(db, skillB);
   db.deleteNodeSkill(md.id);
   assert.throws(() => nodeSkillPrompt(db, dir, [ref(md)]), /删除/);
+});
+
+test('授权的通用 SOP 可手动绑定，自动匹配仍限定原项目，高危或撤权时失效', t => {
+  const {db,dir} = local(t);
+  const sop = db.upsertSopPlaybook({...parseSkillMarkdownToSop('---\nname: 订单表格统计\n---\n## 标准步骤\n1. 核对: 检查订单数量'),
+    id:'sop-custom-123', authorizedForDeepseek:true, keywords:['订单','表格','核对','统计']});
+  const [entry] = nodeSkillCatalog(db, dir);
+  assert.equal(entry.id,sop.id);
+  assert.match(nodeSkillPrompt(db,dir,[ref(entry)]),/检查订单数量/);
+  assert.equal(matchWorkflowSop(db,sop.name,dir),null);
+  for (const patch of [{authorizedForDeepseek:false},{ignoredByUser:true},{projectKey:sopProjectKey(path.join(dir,'other'))},
+    {steps:[{...sop.steps[0],isDestructive:true}]}, {steps:[{...sop.steps[0],action:'部署到线上'}]}]) {
+    db.upsertSopPlaybook({...sop,...patch});
+    assert.deepEqual(nodeSkillCatalog(db,dir),[]);
+    assert.throws(()=>nodeSkillPrompt(db,dir,[ref(entry)]),/重新选择|其他项目/);
+  }
 });
 
 async function loopback(t: TestContext, protocol: ApiProtocol = 'openai_compatible') {

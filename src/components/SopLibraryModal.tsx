@@ -415,7 +415,7 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
               </span>
             </div>
             <p className="text-[11.5px] text-zinc-500 mt-0.5">
-              跨轨迹自动提炼研发、测试、构建发布与自动化作业的通用 SOP；命中后直派 DeepSeek 执行并受 Astra 前置审计护航
+              项目提炼的 SOP 可在原项目自动匹配。新建和导入的通用 SOP 可设定时任务，授权的安全步骤还可手动绑定到工作流节点。
             </p>
           </div>
           <button
@@ -526,7 +526,7 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-zinc-400 mb-1">
-                    触发关键词（逗号或空格分隔）
+                    传统任务匹配关键词（自动安排不使用）
                   </label>
                   <input
                     type="text"

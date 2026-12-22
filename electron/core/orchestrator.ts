@@ -34,6 +34,7 @@ import {
   buildFinalAstraAuditPrompts,
   buildPlannerPrompts,
   buildSingleDirectExecPrompts,
+  taskGuidance,
   buildStage1PlanAuditPrompts,
   buildStage1PlanRevisionPrompts,
 } from './prompts.ts';
@@ -892,7 +893,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (run.executionMode === 'deepseek_sop') {
       if (run.status !== 'waiting_human_arbitration') return run;
       this.checkSopResume(run);
-      if (extraGuidance?.trim()) extraGuidance = this.maskMessagePrompt(run, extraGuidance);
+      if (extraGuidance?.trim()) {
+        extraGuidance = this.maskMessagePrompt(run, extraGuidance);
+        run.userPlanFeedback = [run.userPlanFeedback, extraGuidance].filter(Boolean).join('\n\n');
+      }
       if (decision === 'force_pass_round') {
         run.status = 'executing_round';
         run.statusMessage = '人工已确认放行高危关机步骤，继续执行收尾与终审...';
@@ -908,9 +912,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         return run;
       }
 
-      if (extraGuidance?.trim()) {
-        run.userPlanFeedback = extraGuidance.trim();
-      }
       run.status = 'executing_round';
       if (run.sopProgress) {
         run.sopProgress.phase = 'routine';
@@ -3086,6 +3087,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       this.requireAuthorizedSop(run);
       const result = await this.invokeRunAgent(runId, {
         ...options,
+        userPrompt: options.userPrompt + taskGuidance(run.userPlanFeedback),
         onBeforeInvoke: slot => {
           this.requireAuthorizedSop(run);
           budgetHook(slot);
@@ -3143,7 +3145,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       const nonDestructivePrompt = [
         `你正在执行已授权的通用标准作业程序 (SOP)：${sop.name} (v${sop.version} · ${sop.evolutionStage.toUpperCase()})`,
         `用户任务指令（敏感凭据已脱敏为 $HUB_SECRET_* 环境变量）：\n${run.instruction}`,
-        run.userPlanFeedback ? `人工补充指导意见：\n${run.userPlanFeedback}` : '',
         sopMemoryBlock,
         pitfallsSection,
         `本阶段仅执行以下常规/可逆步骤（严禁提前执行高危/不可逆收尾操作）：`,
@@ -3394,7 +3395,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         purposeTag: 'sop_execute_destructive',
         cwd: run.worktreePath,
         systemPrompt:
-          '你是 DeepSeek SOP 执行引擎。Astra 高危步骤前置审计已放行，请安全执行最终不可逆/外部副作用收尾步骤并汇报状态回执。',
+          '你是 DeepSeek SOP 执行引擎。' + (forceAllowDestructive ? '操作员已人工放行。' : 'Astra 前置审计已放行。') +
+          '只执行本次已放行的收尾步骤并汇报状态回执。如补充条件与授权范围冲突，请停止并说明原因。',
         userPrompt: `任务: ${run.instruction}\n执行以下已放行的高危/不可逆步骤:\n${destructiveSteps
           .map((s) => `- ${s.title}: ${s.action}`)
           .join('\n')}`,
@@ -3431,7 +3433,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     this.broadcastRun(run);
 
     signal.throwIfAborted();
-    if (run.userPlanFeedback) phase1Output += '\n人工补充意见：' + run.userPlanFeedback;
     const finalDiffSha = await this.gitMgr.commitAll(run.worktreePath, 'chore: snapshot before SOP audit');
     const { diffPatch: fullDiff, changedFiles } = await this.gitMgr.readDiff(
       run.worktreePath,
@@ -3451,7 +3452,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         purposeTag: 'sop_post_audit_carbon',
         cwd: run.worktreePath,
         systemPrompt: '你是 Carbon SOP 合规审计官。核验交付完整性与历史防坑护栏是否全部遵守。返回 JSON，含 approved 布尔值和 executiveSummary。',
-        userPrompt: `SOP: ${sop.name} (v${sop.version})\n防坑护栏: ${sop.pitfallsAndGuards.join('；') || '无'}\n执行日志:\n${phase1Output}`,
+        userPrompt: `SOP: ${sop.name} (v${sop.version})\n指令: ${run.instruction}\n防坑护栏: ${sop.pitfallsAndGuards.join('；') || '无'}\n执行日志:\n${phase1Output}`,
         writable: false,
         allowShellCommands: false,
         ephemeralCleanRoom: true,

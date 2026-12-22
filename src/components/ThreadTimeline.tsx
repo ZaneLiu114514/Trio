@@ -571,7 +571,10 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onResolveArbitration('force_pass_round')}
+                onClick={() => {
+                  onResolveArbitration('force_pass_round', run.executionMode === 'deepseek_sop' ? arbGuidance : undefined);
+                  setArbGuidance('');
+                }}
                 disabled={accepting && (!evidence || Boolean(arbGuidance.trim()))}
                 className="px-3 py-1.5 rounded-lg text-[12px] font-medium bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 border border-white/[0.08] transition-colors"
               >

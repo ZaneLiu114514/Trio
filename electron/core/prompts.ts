@@ -6,6 +6,13 @@ import type {
   WorkflowTopology,
 } from './types.ts';
 
+// Keep corrections separate from model output and execution receipts.
+export function taskGuidance(feedback?: string) {
+  return feedback?.trim()
+    ? '\n\n用户补充意见按时间顺序列出。冲突时以较新的意见为准。请遵守当前阶段的权限和审核要求，依据实际回执判断执行结果。\n' + feedback.trim()
+    : '';
+}
+
 function formatPlan(plan: ArchitecturePlan) {
   const rounds = plan.rounds.map(({ neonTasks, solBackendTasks, ...other }) =>
     ({ ...other, generalTasks: neonTasks, backendTasks: solBackendTasks }));

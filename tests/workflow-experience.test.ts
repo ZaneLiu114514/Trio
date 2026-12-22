@@ -4376,3 +4376,67 @@ test('旧库项目设置只迁移明确归属的记录，冲突记录留存且�
   try { assert.ok(check.prepare('SELECT 1 FROM repo_memories WHERE repo_path = ?').get(first.toLowerCase())); }
   finally { check.close(); }
 });
+
+test('定时 SOP 的更正意见按顺序送达常规、诊断、前审、收尾和双审', async context => {
+  const { app, root, db } = setup(context);
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const { SopDiagnosisRequested } = await import('../electron/core/deliveryFailure.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  const issues: string[] = [];
+  for (const mode of ['retry', 'follow', 'steer', 'force', 'twice', 'diagnose']) {
+    const sop = db.upsertSopPlaybook({
+      ...parseSkillMarkdownToSop('---\nname: guidance-' + mode + '\n---\n## 标准步骤\n1. 准备: 核对清单\n2. 收尾: 模拟关机'),
+      authorizedForDeepseek: true, schedule: { enabled: true, intervalMinutes: 5,
+        defaultInstruction: '工单 ORIGINAL_A', targetRepoPath: path.join(root, mode) },
+    });
+    const calls: Array<{ tag: string; text: string }> = [];
+    const correction = '更正工单 CORRECTED_B 密码: sample_value';
+    let gates = 0;
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: {
+      purposeTag: string; userPrompt: string; slotId: string; onBeforeInvoke: (slot: string) => void;
+    }) => {
+      opts.onBeforeInvoke(opts.slotId);
+      const tag = opts.purposeTag;
+      const text = opts.userPrompt;
+      calls.push({ tag, text });
+      if (tag === 'sop_execute_non_destructive' && mode === 'diagnose' && gates === 1)
+        throw new SopDiagnosisRequested('模拟需要诊断');
+      if (tag === 'sop_pre_destructive_audit') {
+        gates++;
+        if (mode === 'steer' && gates === 1) await app.sendRunMessage(id, { prompt: correction, mode: 'steer' });
+        return { finalText: JSON.stringify({ approved: gates > (mode === 'twice' ? 2 : 1) }) };
+      }
+      if (tag.startsWith('sop_post_audit')) return { finalText: '{"approved":true,"passed":true}' };
+      return { finalText: '模拟回执' };
+    });
+    const [id] = await scheduler.tickNow(new Date());
+    await app['pipelineStops'].get(id);
+    if (mode === 'steer') {
+      for (let i = 0; i < 100 && gates < 2; i++) await delay(20);
+    } else {
+      assert.equal(db.getRun(id)?.status, 'waiting_human_arbitration');
+      if (mode === 'follow') await app.submitFollowUp(id, { prompt: correction });
+      else await app.resolveHumanArbitration(id, mode === 'force' ? 'force_pass_round' : 'retry_more_loops', correction);
+    }
+    await app['pipelineStops'].get(id);
+    if (mode === 'twice') {
+      assert.equal(db.getRun(id)?.status, 'waiting_human_arbitration');
+      await app.resolveHumanArbitration(id, 'retry_more_loops', '追加 SECOND_C');
+      await app['pipelineStops'].get(id);
+    }
+    assert.equal(db.getRun(id)?.status, 'completed_merged', mode);
+    assert.equal(calls.filter(c => c.tag === 'sop_execute_destructive').length, 1);
+    assert.equal(gates, mode === 'force' ? 1 : mode === 'twice' ? 3 : 2);
+    for (const [i, { tag, text }] of calls.entries()) {
+      if (i >= 2 && !text.includes('CORRECTED_B')) issues.push(mode + ':' + tag + ':B');
+      if (mode === 'twice' && i >= 4 && text.indexOf('SECOND_C') <= text.indexOf('CORRECTED_B')) issues.push(tag + ':C');
+      assert.doesNotMatch(text, /sample_value/);
+    }
+    assert.doesNotMatch(JSON.stringify([db.getRun(id), db.listEvents(id)]), /sample_value/);
+    agent.mock.restore();
+    db.deleteSopPlaybook(sop.id);
+  }
+  assert.deepEqual(issues, []);
+});

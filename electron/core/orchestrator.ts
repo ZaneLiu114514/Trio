@@ -1,3 +1,4 @@
+import { compareSopArtifacts, describeSopStep, inspectSopArtifacts } from './sopArtifacts.ts';
 import { normalizeArchitecturePlan } from './architecturePlan.ts';
 import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, publishableCommit, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
@@ -3085,6 +3086,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     };
     // Recheck between steps and provider retries. The user may change the
     // playbook while the current turn is in flight.
+    let gateEvidence: ReturnType<typeof inspectSopArtifacts> | undefined;
     const invokeAuthorized = async (options: RoleTurnOptions) => {
       signal.throwIfAborted();
       this.requireAuthorizedSop(run);
@@ -3095,8 +3097,13 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           this.requireAuthorizedSop(run);
           budgetHook(slot);
           // Mark the first actual request after budget admission and before dispatch.
-          if (options.purposeTag === 'sop_execute_destructive' && progress.phase !== 'dispatching')
+          if (options.purposeTag === 'sop_execute_destructive' && progress.phase !== 'dispatching') {
+            if (gateEvidence) {
+              const checked = compareSopArtifacts(gateEvidence, inspectSopArtifacts(run.worktreePath, nonDestructiveSteps));
+              if (!checked.ok) throw new Error('收尾前核对产物失败。' + checked.report);
+            }
             saveProgress('dispatching');
+          }
           signal.throwIfAborted();
         },
       });
@@ -3151,7 +3158,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         sopMemoryBlock,
         pitfallsSection,
         `本阶段仅执行以下常规/可逆步骤（严禁提前执行高危/不可逆收尾操作）：`,
-        ...nonDestructiveSteps.map((s, i) => `${i + 1}. [${s.title}] ${s.action}`),
+        ...nonDestructiveSteps.map((step, i) => (i + 1) + '. ' + describeSopStep(step)),
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -3253,7 +3260,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           purposeTag: 'sop_escalation_recover',
           cwd: run.worktreePath,
           systemPrompt: '你是 Neon 主执行引擎。按 Carbon 的诊断方案修复并完成常规 SOP 步骤，禁止跳过前置审计执行高危步骤。',
-          userPrompt: `任务: ${run.instruction}\nCarbon 诊断方案:\n${diagRes.finalText}`,
+          userPrompt: `任务: ${run.instruction}\n常规步骤与产物要求\n${nonDestructiveSteps.map(describeSopStep).join('\n')}\nCarbon 诊断方案:\n${diagRes.finalText}`,
           writable: true,
           allowShellCommands: true,
           extraEnv: secretEnv,
@@ -3295,26 +3302,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         run.statusMessage = `🛡️ ${astraSpec.displayName} 正在执行高危/不可逆步骤前置审计（核验前置产物与执行状态）...`;
         this.broadcastRun(run);
 
-        const expectedArtifactPaths = nonDestructiveSteps.flatMap(
-          (s) => s.artifactCheckPaths || [],
-        );
-        const missingArtifacts: string[] = [];
-        const verifiedArtifacts: string[] = [];
-        for (const rel of expectedArtifactPaths) {
-          const full = path.resolve(run.worktreePath, rel);
-          if (!fs.existsSync(full) || fs.statSync(full).size <= 0) {
-            missingArtifacts.push(rel);
-          } else {
-            verifiedArtifacts.push(`${rel} (${fs.statSync(full).size} bytes)`);
-          }
-        }
-
-        const deterministicReport =
-          expectedArtifactPaths.length === 0
-            ? '未声明固定产物路径，请基于前置步骤退出状态与执行日志核验。'
-            : missingArtifacts.length > 0
-              ? `MISSING_ARTIFACT: 以下前置产物文件缺失或为空: ${missingArtifacts.join(', ')}`
-              : `ALL_ARTIFACTS_OK: ${verifiedArtifacts.join(', ')}`;
+        gateEvidence = inspectSopArtifacts(run.worktreePath, nonDestructiveSteps);
+        let deterministicReport = gateEvidence.report;
 
         const preAuditRes = await invokeAuthorized({
           db: this.db,
@@ -3326,7 +3315,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           systemPrompt:
             '你是 Astra 高危/不可逆步骤前置审计官（只读净室）。在允许执行任何不可逆或外部副作用操作前，必须确认前置步骤退出正常且必需产物完整。仅返回 JSON: { "approved": boolean, "summary": string, "missingArtifacts": string[] }',
           userPrompt: `任务指令:\n${run.instruction}\n\n待放行的高危/不可逆步骤:\n${destructiveSteps
-            .map((s) => `- ${s.title}: ${s.action}`)
+            .map(describeSopStep)
             .join('\n')}\n\n确定性前置产物校验:\n${deterministicReport}\n\nPhase 1 执行日志:\n${phase1Output}`,
           writable: false,
           allowShellCommands: false,
@@ -3348,7 +3337,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
         const reported = parsedPre.missingArtifacts;
         const clear = reported === undefined || (Array.isArray(reported) && reported.length === 0);
-        const prePassed = parsedPre.approved === true && clear && missingArtifacts.length === 0;
+        const preCheck = compareSopArtifacts(gateEvidence, inspectSopArtifacts(run.worktreePath, nonDestructiveSteps));
+        deterministicReport = preCheck.report;
+        const prePassed = parsedPre.approved === true && clear && preCheck.ok;
 
         if (!prePassed) {
           run = this.mustGetRun(runId);
@@ -3401,7 +3392,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           '你是 DeepSeek SOP 执行引擎。' + (forceAllowDestructive ? '操作员已人工放行。' : 'Astra 前置审计已放行。') +
           '只执行本次已放行的收尾步骤并汇报状态回执。如补充条件与授权范围冲突，请停止并说明原因。',
         userPrompt: `任务: ${run.instruction}\n执行以下已放行的高危/不可逆步骤:\n${destructiveSteps
-          .map((s) => `- ${s.title}: ${s.action}`)
+          .map(describeSopStep)
           .join('\n')}`,
         writable: true,
         allowShellCommands: true,
@@ -3446,6 +3437,9 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     run.finalChangedFiles = changedFiles;
 
     signal.throwIfAborted();
+    const evidence = inspectSopArtifacts(run.worktreePath, sop.steps);
+    const auditContext = ['SOP 步骤和产物要求', ...sop.steps.map(describeSopStep), evidence.report,
+      '执行日志', phase1Output].join('\n');
     const [carbonPost, astraPost] = await Promise.allSettled([
       invokeAuthorized({
         db: this.db,
@@ -3455,7 +3449,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         purposeTag: 'sop_post_audit_carbon',
         cwd: run.worktreePath,
         systemPrompt: '你是 Carbon SOP 合规审计官。核验交付完整性与历史防坑护栏是否全部遵守。返回 JSON，含 approved 布尔值和 executiveSummary。',
-        userPrompt: `SOP: ${sop.name} (v${sop.version})\n指令: ${run.instruction}\n防坑护栏: ${sop.pitfallsAndGuards.join('；') || '无'}\n执行日志:\n${phase1Output}`,
+        userPrompt: `SOP: ${sop.name} (v${sop.version})\n指令: ${run.instruction}\n防坑护栏: ${sop.pitfallsAndGuards.join('；') || '无'}\n${auditContext}`,
         writable: false,
         allowShellCommands: false,
         ephemeralCleanRoom: true,
@@ -3473,7 +3467,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         cwd: run.worktreePath,
         systemPrompt:
           '你是 Astra 终局收尾与安全审计官。确认全部步骤退出码 0、交付物完整且外部状态/资源收尾干净。返回 JSON，含 passed 布尔值和 executiveSummary。',
-        userPrompt: `SOP: ${sop.name} (v${sop.version})\n指令: ${run.instruction}\n执行日志:\n${phase1Output}`,
+        userPrompt: `SOP: ${sop.name} (v${sop.version})\n指令: ${run.instruction}\n${auditContext}`,
         writable: false,
         allowShellCommands: false,
         ephemeralCleanRoom: true,
@@ -3494,13 +3488,15 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       { approved: false },
     );
     const parsedAstraPost = parseFinalAudit(astraPostRes.finalText);
-    const passed = parsedAstraPost.passed && parsedCarbonPost.approved === true;
+    const artifacts = compareSopArtifacts(evidence, inspectSopArtifacts(run.worktreePath, sop.steps));
+    const passed = artifacts.ok && parsedAstraPost.passed && parsedCarbonPost.approved === true;
     const details = [
       { name: carbonSpec.displayName, ok: parsedCarbonPost.approved, summary: parsedCarbonPost.executiveSummary },
       { name: astraSpec.displayName, ok: parsedAstraPost.passed, summary: parsedAstraPost.executiveSummary },
     ].map(({ name, ok, summary }) => `${name} ${ok === true ? '通过' : '未通过'}${typeof summary === 'string' && summary.trim() ? ' · ' + summary : ''}`);
 
     run = this.mustGetRun(runId);
+    if (!artifacts.ok) details.push(artifacts.report);
     run.finalDiffSha = finalDiffSha;
     run.finalDiffPatch = fullDiff;
     run.finalChangedFiles = changedFiles;
@@ -3519,7 +3515,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (!run.finalAudit.passed) {
       run.status = 'paused';
       run.activeStageSlot = undefined;
-      run.statusMessage = 'SOP 终审未通过，未自动合并。继续时仅重试终审，已完成的步骤不会重发。';
+      run.statusMessage = (artifacts.ok ? '' : artifacts.report + '。') + 'SOP 终审未通过，未自动合并。继续时仅重试终审，已完成的步骤不会重发。';
       this.broadcastRun(run);
       this.emit('attention_needed', { runId, title: 'SOP 终审未通过', body: run.statusMessage });
       return false;

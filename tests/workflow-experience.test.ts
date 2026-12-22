@@ -4562,3 +4562,76 @@ test('后台定时任务不改用户上次选择的仓库及运行偏好', async
   assert.equal(db.getRun(result.runId)?.repoPath, background);
   assert.equal(db.getConfig().defaultSwitches.maxAgentCallsPerRun, 47);
 });
+
+test('SOP 校验常规与收尾步骤的非空文件，模型同意也不能放行缺失产物', async context => {
+  const { app, root, db } = setup(context);
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim'),
+    defaultSwitches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false } });
+  const issues: string[] = [];
+  for (const mode of ['missing', 'empty', 'directory', 'gate', 'gate-edit', 'gate-empty', 'dispatch', 'finish', 'removed', 'ready', 'auditing']) {
+    const before = mode === 'dispatch' || mode.startsWith('gate') || mode === 'removed';
+    const last = mode === 'finish' || mode === 'ready';
+    const filename = 'ops-artifacts/清单 ' + mode + '.txt';
+    const check = ' (产物校验: ' + filename + ')';
+    const markdown = '---\nname: files-' + mode + '\n---\n## 标准步骤\n1. 准备: 核对清单' + (last ? '' : check)
+      + (before || last ? '\n2. 收尾: 模拟关机' + (last ? check : '') : '');
+    const sop = db.upsertSopPlaybook({ ...app.importSopSkill(markdown),
+      authorizedForDeepseek: true, schedule: { enabled: true, intervalMinutes: 15, defaultInstruction: '核对工单',
+        targetRepoPath: path.join(root, mode) } });
+    assert.deepEqual(sop.steps.flatMap(step => step.artifactCheckPaths ?? []), [filename]);
+    let sent = 0, audits = 0;
+    const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: {
+      purposeTag: string; userPrompt: string; cwd: string; slotId: string; onBeforeInvoke: (slot: string) => void;
+    }) => {
+      const tag = opts.purposeTag;
+      const file = path.join(opts.cwd, filename);
+      if (mode === 'dispatch' && tag === 'sop_execute_destructive') fs.writeFileSync(file, 'changed');
+      opts.onBeforeInvoke(opts.slotId);
+      if (tag === 'sop_execute_non_destructive') {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        if (mode === 'directory') fs.mkdirSync(file);
+        if (mode === 'empty') fs.writeFileSync(file, '');
+        if (mode.startsWith('gate-') || mode === 'dispatch' || mode === 'removed' || mode === 'auditing') fs.writeFileSync(file, 'ready');
+      }
+      if (tag === 'sop_pre_destructive_audit' && mode.startsWith('gate-'))
+        fs.writeFileSync(file, mode === 'gate-edit' ? 'altered' : '');
+      if (tag === 'sop_execute_destructive') {
+        sent++;
+        if (mode === 'removed') fs.unlinkSync(file);
+        if (mode === 'ready') fs.writeFileSync(file, 'ready');
+      }
+      const audit = tag.startsWith('sop_post_audit');
+      if (audit) {
+        audits++;
+        if (mode === 'auditing' && audits === 1) fs.unlinkSync(file);
+      }
+      if ((audit || tag === (last ? 'sop_execute_destructive' : 'sop_execute_non_destructive'))
+        && !opts.userPrompt.includes(filename)) issues.push(mode + ':prompt:' + tag);
+      return { finalText: '{"approved":true,"passed":true,"executiveSummary":"ok"}' };
+    });
+    const [id] = await scheduler.tickNow(new Date());
+    await app['pipelineStops'].get(id);
+    const row = db.getRun(id)!;
+    const expected = mode === 'dispatch' ? 'failed' : mode.startsWith('gate') ? 'waiting_human_arbitration' : mode === 'ready' ? 'completed_merged' : 'paused';
+    if (mode === 'dispatch') assert.equal(row.sopProgress?.phase, 'gate');
+    if (row.status !== expected) issues.push(mode + ':' + row.status);
+    if (db.getSopPlaybook(sop.id)!.stats.successCount !== Number(mode === 'ready')) issues.push(mode + ':count');
+    if (expected === 'paused' && row.status === 'paused') {
+      assert.equal(row.finalAudit?.passed, false);
+      assert.ok(row.finalAudit?.executiveSummary.includes(filename));
+      if (mode === 'finish') {
+        fs.writeFileSync(path.join(row.worktreePath, filename), 'verified');
+        await app.resumeRun(id);
+        await app['pipelineStops'].get(id);
+        assert.equal(db.getRun(id)?.status, 'completed_merged');
+        assert.equal(db.getSopPlaybook(sop.id)!.stats.successCount, 1);
+      }
+    }
+    assert.equal(sent, Number(last || mode === 'removed'));
+    agent.mock.restore();
+    db.deleteSopPlaybook(sop.id);
+  }
+  assert.deepEqual(issues, []);
+});

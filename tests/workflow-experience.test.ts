@@ -4635,3 +4635,116 @@ test('SOP 校验常规与收尾步骤的非空文件，模型同意也不能放�
   }
   assert.deepEqual(issues, []);
 });
+
+test('第一轮裁决时连续剔除全部文件，恢复后仍须执行后续轮次', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'regression')!);
+  graph.nodes.find(n => n.kind === 'code_consensus_gate')!.config.maxReworkLoops = 1;
+  graph.nodes.find(n => n.kind === 'delivery_output')!.config.enableFinalAudit = false;
+  let accepted = false;
+  const written: number[] = [];
+  context.mock.method(app as any, 'invokeRunAgent', async (id: string, opts: { purposeTag: string; cwd: string }) => {
+    if (opts.purposeTag === 'stage1_plan') return { finalText: JSON.stringify({ rounds: ['first', 'last'].map(objective =>
+      ({ objective, verificationCommands: ['git rev-parse HEAD'] })) }) };
+    if (opts.purposeTag === 'single_direct_exec') {
+      const index = db.getRun(id)!.currentRoundIndex;
+      written.push(index);
+      for (const name of index ? ['last.txt'] : ['first.txt', 'also.txt'])
+        fs.writeFileSync(path.join(opts.cwd, name), 'work');
+      return { finalText: 'done' };
+    }
+    return { finalText: JSON.stringify({ approved: accepted, summary: 'review', findings: accepted ? []
+      : [{ severity: 'major', title: 'review', detail: 'review', file: 'first.txt' }] }) };
+  });
+  const repoPath = path.join(root, 'multi');
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '修改按钮颜色', topology: 'scheme_a', workflowGraph: graph,
+    roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+  await app['pipelineStops'].get(id);
+  const pending = db.getRun(id)!;
+  assert.equal(pending.status, 'waiting_human_arbitration');
+  assert.equal(pending.currentRoundIndex, 0);
+  const first = (await app.discardRunFile(id, 'first.txt', pending.workflowRuntime!.intermediateSha)).run;
+  assert.equal(first.status, 'paused');
+  const second = (await app.discardRunFile(id, 'also.txt', first.workflowRuntime!.intermediateSha)).run;
+  assert.equal(second.status, 'paused');
+  assert.equal(second.rounds[1].status, 'pending');
+  accepted = true;
+  await app.resumeRun(id);
+  await app['pipelineStops'].get(id);
+  const done = db.getRun(id)!;
+  assert.ok(written.includes(1));
+  assert.equal(done.status, 'ready_to_merge');
+  assert.deepEqual(done.finalChangedFiles, ['last.txt']);
+  assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), pending.baselineSha);
+});
+
+test('SOP 终审失败后剔除本地文件仍须复审，不能解除调度保护或重发收尾', async context => {
+  const { app, root, db } = setup(context);
+  const { SopScheduler } = await import('../electron/core/sopScheduler.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  const sop = db.upsertSopPlaybook({ ...app.importSopSkill('# 核对工单\n## 标准步骤\n1. 准备: 生成清单 (产物校验: report.txt)\n2. 收尾: 模拟关机'),
+    authorizedForDeepseek: true, schedule: { enabled: true, intervalMinutes: 1, defaultInstruction: '核对工单',
+      targetRepoPath: path.join(root, 'review') } });
+  let sent = 0, accepted = false;
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: {
+    purposeTag: string; cwd: string; slotId: string; onBeforeInvoke: (slot: string) => void;
+  }) => {
+    opts.onBeforeInvoke(opts.slotId);
+    if (opts.purposeTag === 'sop_execute_non_destructive') fs.writeFileSync(path.join(opts.cwd, 'report.txt'), 'ready');
+    if (opts.purposeTag === 'sop_execute_destructive') sent++;
+    return { finalText: JSON.stringify({ approved: true, passed: accepted }) };
+  });
+  const now = new Date();
+  const [id] = await scheduler.tickNow(now);
+  await app['pipelineStops'].get(id);
+  const paused = db.getRun(id)!;
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.sopProgress?.phase, 'audit');
+  assert.equal(sent, 1);
+  const due = new Date(+now + 61_000);
+  assert.deepEqual(await scheduler.tickNow(due), []);
+  const { run } = await app.discardRunFile(id, 'report.txt', paused.finalDiffSha);
+  assert.equal(run.status, 'paused');
+  assert.equal(run.sopProgress?.phase, 'audit');
+  assert.deepEqual(run.finalAudit, paused.finalAudit);
+  assert.deepEqual(await scheduler.tickNow(due), []);
+  assert.equal(db.getSopPlaybook(sop.id)!.stats.successCount, 0);
+  await assert.rejects(app.mergeRunToMainRepo(id), /终审/);
+  accepted = true;
+  fs.writeFileSync(path.join(run.worktreePath, 'report.txt'), 'verified');
+  await app.resumeRun(id);
+  await app['pipelineStops'].get(id);
+  assert.equal(sent, 1);
+  assert.equal(db.getRun(id)?.finalAudit?.passed, true);
+  assert.ok(['completed_merged', 'ready_to_merge'].includes(db.getRun(id)!.status));
+  assert.equal(db.getSopPlaybook(sop.id)!.stats.successCount, 1);
+});
+
+test('交付阶段连续剔除两项仍能结束空交付', async context => {
+  const { app, root, db } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(n => n.kind === 'coder')!.config.postVerifyCommands = ['git rev-parse HEAD'];
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    for (const name of ['a.txt', 'b.txt']) fs.writeFileSync(path.join(opts.cwd, name), 'work');
+    return { finalText: 'done' };
+  });
+  for (const acceptance of [undefined, { criteria: '核对清单', command: '' }]) {
+    const repoPath = path.join(root, acceptance ? 'pending' : 'ready');
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '整理清单', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'), acceptance,
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+    await app['pipelineStops'].get(id);
+    const pending = db.getRun(id)!;
+    assert.equal(pending.status, acceptance ? 'waiting_human_arbitration' : 'ready_to_merge');
+    const first = (await app.discardRunFile(id, 'a.txt', pending.finalDiffSha)).run;
+    assert.equal(first.status, 'paused');
+    const second = (await app.discardRunFile(id, 'b.txt', first.finalDiffSha)).run;
+    assert.equal(second.status, 'completed_merged');
+    assert.equal(second.workflowRuntime?.waiting, undefined);
+    assert.deepEqual(second.finalChangedFiles, []);
+    assert.equal(second.mergedCommitSha, undefined);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), pending.baselineSha);
+  }
+});

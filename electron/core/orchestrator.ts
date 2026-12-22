@@ -1140,6 +1140,11 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (initial.executionMode === 'workflow_graph' && initial.status !== 'ready_to_merge') {
       throw new Error('该工作流尚未完成交付验收，不能直接合并。');
     }
+    if (initial.executionMode === 'deepseek_sop') {
+      this.checkSopResume(initial);
+      if (!initial.finalAudit?.passed || !['ready_to_merge', 'final_auditing'].includes(initial.status))
+        throw new Error('SOP 尚未通过终审，请先完成终审。');
+    }
     if (!initial.worktreePath || initial.status === 'completed_merged') {
       throw new Error('此任务没有可合并的沙箱分支。');
     }
@@ -1185,8 +1190,19 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       last.changedFiles = diff.changedFiles;
       last.diffPreview = diff.diffPatch;
     }
-    run.finalAudit = undefined;
+    if (run.executionMode !== 'deepseek_sop' || run.finalAudit?.passed !== false) run.finalAudit = undefined;
     run.deliveryEvidence = undefined;
+    if (run.executionMode === 'deepseek_sop') {
+      // Editing a local diff cannot resolve a rejected remote receipt. Keep
+      // the phase and scheduler hold until an explicit resume rechecks it.
+      run.status = 'paused';
+      run.activeStageSlot = undefined;
+      run.statusMessage = run.sopProgress?.phase === 'dispatching' ? uncertainSopMessage
+        : run.sopProgress?.phase === 'audit' ? 'SOP 交付内容已变更，请核对后继续终审。已完成的步骤不会重发。'
+        : 'SOP 交付内容已变更，请核对后继续未完成的步骤。';
+      this.broadcastRun(run);
+      return run;
+    }
     const emptyDelivery = !diff.changedFiles.length && (run.status === 'ready_to_merge' || discardedDelivery);
     const runtime = run.workflowRuntime;
     if (runtime) {
@@ -1207,6 +1223,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         runtime.decision = undefined;
         runtime.guidance = undefined;
         runtime.deliveryReviewSha = undefined;
+        runtime.editingDeliverySha = undefined;
         runtime.finalAudits = undefined;
         runtime.pendingPostChecks = [];
       }
@@ -1352,7 +1369,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       const latest = this.mustGetRun(runId);
       const sha = await runGit(['rev-parse', 'HEAD'], run.worktreePath);
       latest.finalDiffSha = sha;
-      latest.finalAudit = undefined;
+      if (latest.executionMode !== 'deepseek_sop') latest.finalAudit = undefined;
       latest.finalDiffPatch = diff.diffPatch;
       latest.finalChangedFiles = diff.changedFiles;
       latest.deliveryEvidence = undefined;
@@ -1362,11 +1379,17 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         round.diffPreview = roundDiff.diffPatch;
         round.changedFiles = roundDiff.changedFiles;
       }
-      // Discarding the last item from a delivery also ends an outstanding
-      // acceptance or final review. Intermediate round checks stay resumable.
-      const discardedDelivery = !diff.changedFiles.length && !!(run.finalDiffSha || run.deliveryEvidence?.sha);
-      if (latest.status === 'ready_to_merge' || discardedDelivery)
-        await this.refreshDelivery(latest, sha, discardedDelivery);
+      // A diff SHA can also describe intermediate work. Remember whether the
+      // first removal actually started at delivery, until execution resumes.
+      const runtime = latest.workflowRuntime;
+      const reviewingDelivery = latest.rounds.length > 0 && latest.currentRoundIndex === latest.rounds.length
+        && latest.rounds.every(record => record.status === 'passed')
+        && (runtime?.deliveryReviewSha === expected || run.deliveryEvidence?.sha === expected);
+      const delivery = latest.status === 'ready_to_merge' || (latest.executionMode === 'workflow_graph'
+        && !!expected && (runtime?.editingDeliverySha === expected || reviewingDelivery));
+      if (runtime) runtime.editingDeliverySha = delivery ? sha : undefined;
+      if (latest.executionMode === 'deepseek_sop' || latest.status === 'ready_to_merge' || (delivery && !diff.changedFiles.length))
+        await this.refreshDelivery(latest, sha, delivery);
       else {
         invalidateWorkspaceChecks(latest, sha);
         this.broadcastRun(latest);

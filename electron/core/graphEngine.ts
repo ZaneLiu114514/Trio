@@ -51,6 +51,8 @@ export interface WorkflowRuntime {
   guidance?: string;
   finalForced?: string[];
   deliveryReviewSha?: string;
+  /** Consecutive file removals that started on a completed delivery. */
+  editingDeliverySha?: string;
   finalAudits?: Array<{ nodeId: string; sha: string; report: NonNullable<TaskRun['finalAudit']> }>;
   /** Integrated writer output awaiting this round's verification. Never a delivery or a passed checkpoint. */
   intermediateSha?: string;
@@ -506,6 +508,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   const usesSop = (node: WorkflowNode) => run.sopExecution?.nodeId === node.id && !run.followUps?.length;
   const slotFor = (node: WorkflowNode): RoleSlotId => usesSop(node) ? 'auto_chore' : defaultSlot(node);
   const runtime: WorkflowRuntime = run.workflowRuntime ??= initialRuntime();
+  runtime.editingDeliverySha = undefined;
   runtime.modelConfigKey ??= svc.modelConfigKey?.();
   const out = runtime.outputs;
   const roundDiffs = new Map<string, ReturnType<GitWorktreeManager['captureDiffAgainst']>>();

@@ -4840,3 +4840,57 @@ test('节点工作流签发后自动合并前新增的草稿不得被收录', as
   assert.equal(fs.readFileSync(path.join(repoPath, 'approved.txt'), 'utf8'), 'approved');
   assert.ok(!fs.existsSync(path.join(repoPath, 'personal.txt')));
 });
+
+test('剔除后恢复检查点时本轮预览、全量差异和导出使用相同的提交', async context => {
+  const { app, root, db, gitMgr } = setup(context);
+  let count = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
+    count++;
+    fs.writeFileSync(path.join(opts.cwd, 'round' + count + '.txt'), 'ROUND_' + count);
+    if (count === 1) fs.writeFileSync(path.join(opts.cwd, 'keep.txt'), 'keep');
+    return { finalText: 'done' };
+  });
+  for (const index of [1, 2]) {
+    count = 0;
+    const repoPath = path.join(root, 'rounds' + index);
+    const { id } = await app.createAndStartRun({ repoPath, instruction: '写两个文件',
+      topology: 'scheme_a', workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!),
+      roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false } });
+    await app['pipelineStops'].get(id);
+    if (index === 2) {
+      await app.submitFollowUp(id, { prompt: '再写一个文件' });
+      await app['pipelineStops'].get(id);
+    }
+    const before = db.getRun(id)!;
+    const file = 'round' + index + '.txt';
+    fs.writeFileSync(path.join(before.worktreePath, 'edit.txt'), 'EDIT');
+    const updated = await app.mergeRunToMainRepo(id, before.finalDiffSha);
+    assert.equal(updated.status, 'ready_to_merge');
+    assert.ok(updated.rounds.at(-1)?.changedFiles?.includes('edit.txt'));
+    assert.ok(updated.rounds.at(-1)?.diffPreview?.includes('EDIT'));
+    const { run } = await app.discardRunFile(id, file, updated.finalDiffSha);
+    assert.equal(run.status, 'ready_to_merge');
+    assert.ok(!run.rounds.at(-1)?.changedFiles?.includes(file));
+    assert.ok(!run.finalChangedFiles?.includes(file));
+    await app.rerunFromCheckpoint(id, 'round_' + index + '_done');
+    await app['pipelineStops'].get(id);
+    const after = db.getRun(id)!;
+    assert.equal(after.status, 'ready_to_merge');
+    assert.equal(after.finalDiffSha, before.finalDiffSha);
+    assert.deepEqual(after.finalChangedFiles, before.finalChangedFiles);
+    const last = after.rounds.at(-1)!;
+    const actual = await gitMgr.readDiff(after.worktreePath, last.baseCommitSha, after.finalDiffSha);
+    const [, view] = await renderDeliveryViews({ ...after, rounds: [last] }, 'diff');
+    assert.ok(view.buttons.has(file));
+    assert.ok(view.html.includes('ROUND_' + index));
+    assert.equal(last.diffPreview, actual.diffPatch);
+    assert.deepEqual(last.changedFiles, actual.changedFiles);
+    assert.equal(last.latestCommitSha, after.finalDiffSha);
+    const bundle = await app.exportPrBundle(id);
+    const entry = bundle.prMarkdown.split('\n').find(line => line.startsWith('| Round ' + index + ' ('));
+    assert.ok(entry?.includes('| - | ' + actual.changedFiles.length + ' |'), entry);
+    assert.equal(count, index);
+    assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), after.baselineSha);
+  }
+});

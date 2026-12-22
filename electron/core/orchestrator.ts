@@ -1047,6 +1047,10 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       throw new Error(`Checkpoint not found: ${stageKey}`);
     }
     const cp = run.checkpoints[cpIndex];
+    // Discarding or editing a delivery changes the displayed round, but the
+    // checkpoint still points to the original commit. Read it before switching.
+    const retained = cp.roundIndex ? run.rounds[cp.roundIndex - 1] : undefined;
+    await this.refreshRoundPreview(run, retained, cp.gitSha);
     const runtime = run.workflowRuntime;
     const intermediate = runtime?.roundIndex === -1 ? runtime.replanFromSha ?? runtime.intermediateSha
       : runtime?.roundIndex === run.currentRoundIndex ? runtime.intermediateSha : undefined;
@@ -1184,16 +1188,23 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
+  private async refreshRoundPreview(run: TaskRun, round: TaskRun['rounds'][number] | undefined, sha: string,
+    full?: { changedFiles: string[]; diffPatch: string }) {
+    if (!round?.baseCommitSha) return;
+    const diff = full && round.baseCommitSha === run.baselineSha ? full
+      : await this.gitMgr.readDiff(run.repoPath, round.baseCommitSha, sha);
+    round.changedFiles = diff.changedFiles;
+    round.diffPreview = diff.diffPatch;
+    if (round.status === 'passed') round.latestCommitSha = sha;
+  }
+
   private async refreshDelivery(run: TaskRun, sha: string, discardedDelivery = false) {
     const diff = await this.gitMgr.readDiff(run.worktreePath, run.baselineSha, sha);
     run.finalDiffSha = sha;
     run.finalChangedFiles = diff.changedFiles;
     run.finalDiffPatch = diff.diffPatch;
     const last = run.rounds.at(-1);
-    if (last && last.baseCommitSha === run.baselineSha) {
-      last.changedFiles = diff.changedFiles;
-      last.diffPreview = diff.diffPatch;
-    }
+    await this.refreshRoundPreview(run, last, sha, diff);
     if (run.executionMode !== 'deepseek_sop' || run.finalAudit?.passed !== false) run.finalAudit = undefined;
     run.deliveryEvidence = undefined;
     if (run.executionMode === 'deepseek_sop') {
@@ -1387,12 +1398,6 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       latest.finalDiffPatch = diff.diffPatch;
       latest.finalChangedFiles = diff.changedFiles;
       latest.deliveryEvidence = undefined;
-      const round = latest.rounds[latest.currentRoundIndex] ?? latest.rounds.at(-1);
-      if (round) {
-        const roundDiff = await this.gitMgr.captureDiffAgainst(latest.worktreePath, round.baseCommitSha);
-        round.diffPreview = roundDiff.diffPatch;
-        round.changedFiles = roundDiff.changedFiles;
-      }
       // A diff SHA can also describe intermediate work. Remember whether the
       // first removal actually started at delivery, until execution resumes.
       const runtime = latest.workflowRuntime;
@@ -1405,6 +1410,8 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       if (latest.executionMode === 'deepseek_sop' || latest.status === 'ready_to_merge' || (delivery && !diff.changedFiles.length))
         await this.refreshDelivery(latest, sha, delivery);
       else {
+        const round = latest.rounds[latest.currentRoundIndex] ?? latest.rounds.at(-1);
+        await this.refreshRoundPreview(latest, round, sha, diff);
         invalidateWorkspaceChecks(latest, sha);
         this.broadcastRun(latest);
       }

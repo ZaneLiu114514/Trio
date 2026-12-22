@@ -4156,3 +4156,49 @@ test('工作流工具即使与 MCP 或 Skill 同前缀，模型也能按声明�
   assert.deepEqual(responses.sort(),['DOC_FOUND_0','DOC_FOUND_1','DOC_FOUND_2','DOC_FOUND_3']);
   for (const i of names.keys()) assert.equal(db.getRun(id)!.nodeStates?.['docs'+i].status,'passed');
 });
+
+test('复验生成的新文件仍受原节点只读、允许和禁止写入范围限制', async context => {
+  const { app,root,gitMgr,db } = setup(context);
+  context.mock.method(app as any,'invokeRunAgent',async (id:string,opts:{cwd:string})=>{
+    if (!db.getRun(id)!.repoPath.endsWith('readonly')) {
+      fs.mkdirSync(path.join(opts.cwd,'src'),{recursive:true});
+      fs.writeFileSync(path.join(opts.cwd,'src/main.js'),'// example');
+    }
+    return {finalText:'done'};
+  });
+  const failures: string[] = [];
+  for (const mode of ['allow','deny','readonly','valid']) {
+    const repoPath = path.join(root,mode);
+    fs.mkdirSync(repoPath);
+    await runGit(['init','-b','main'],repoPath);
+    const report = mode === 'valid' ? 'src/summary.txt' : 'summary.txt';
+    fs.writeFileSync(path.join(repoPath,'summarize.cjs'),"const fs=require('node:fs'); if (fs.existsSync('build-index.txt')) fs.writeFileSync('" + report + "', 'summary');");
+    fs.writeFileSync(path.join(repoPath,'index.cjs'),"require('node:fs').writeFileSync('build-index.txt','index');");
+    const base = await gitMgr.commitAll(repoPath,'test(git): 建立复验样例');
+    const graph = structuredClone(SCENARIOS.find(g=>g.id==='quick_edit')!);
+    const config = graph.nodes.find(n=>n.id==='coder')!.config;
+    config.postVerifyCommands = ['node summarize.cjs'];
+    if (mode === 'readonly') config.writable = false;
+    else if (mode === 'deny') config.blockedWritePrefixes = ['summary.txt'];
+    else config.allowedWritePrefixes = ['src'];
+    const edge = graph.edges.find(e=>e.target==='delivery')!;
+    edge.target = 'verify';
+    graph.edges.push({...edge,id:'verified',source:'verify',target:'delivery'});
+    graph.nodes.push(makeWorkflowNode('shell_verify','verify',0,0,'索引',{commands:['node index.cjs'],usePlanVerificationCommands:false}));
+    Object.assign(graph.nodes.find(n=>n.id==='delivery')!.config,{requireVerification:true,autoMergeOnPass:true});
+    const {id} = await app.createAndStartRun({repoPath,instruction:'生成索引',topology:'scheme_a',
+      workflowGraph:graph,roleBindings:createDefaultRoleBindings('dry_run_sim'),
+      switches:{...DEFAULT_AUTOMATION_SWITCHES,requirePlanApproval:false,autoMergeOnPass:true},
+      acceptance:{criteria:'',command:'git rev-parse HEAD',compareBaseline:false}});
+    await app['pipelineStops'].get(id);
+    const row = db.getRun(id)!;
+    const exists = (dir:string) => fs.existsSync(path.join(dir,report));
+    const unchanged = (await runGit(['rev-parse','HEAD'],repoPath)) === base;
+    if (mode === 'valid') {
+      assert.equal(row.status,'completed_merged');
+      assert.ok(exists(repoPath));
+    } else if (row.status !== 'failed' || exists(repoPath) || exists(row.worktreePath) || !unchanged || row.nodeStates?.coder.status !== 'failed' ||
+      !/Scope Guard|Read-Only/.test(row.errorMessage ?? '')) failures.push(mode+' '+row.status);
+  }
+  assert.deepEqual(failures,[]);
+});

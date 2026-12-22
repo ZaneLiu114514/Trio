@@ -966,7 +966,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   // Only incorporate reports produced by the command itself. A user can edit
   // the visible worktree at any time, including while a slow check is running.
   const writtenReports = new Set<string>();
-  async function isolatedCheck(commands: string[], checkId: string, delivery = false) {
+  async function isolatedCheck(node: WorkflowNode, commands: string[], post = false) {
+    const checkId = post ? 'post:' + node.id : node.id;
+    const delivery = post && executionKind(node) === 'delivery_output';
     const base = runtime.intermediateSha ?? activeRound()?.baseCommitSha ?? runtime.deliveryReviewSha ?? run.baselineSha;
     await requireVersion(base);
     if (!commands.length) return runShellVerification([], run.worktreePath, 90_000, svc.signal);
@@ -985,6 +987,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
           (!delivery && changes.split('\0').some(entry => entry && !entry.startsWith('?? ')))) {
         throw new Error('终端校验改动了受跟踪文件或提交，结果无效。');
       }
+      // A replay runs in a fresh child worktree, outside the original writer's
+      // guardedWrite/coder scope. Validate its own delta before importing reports.
+      if (changes) await checkScope(child.worktreePath, base, writePolicy(node, executionKind(node) !== 'advisor'));
       const next = changes ? await svc.git.commitAll(child.worktreePath, 'chore: record workflow verification outputs') : base;
       if (next !== base) {
         const key = run.currentRoundIndex + ':' + checkId;
@@ -1013,7 +1018,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     if (!commands?.length) return;
     const blocked = blockedPost(node);
     const result = blocked ? { passed: false, skipped: true, combinedOutput: blocked.text }
-      : cwd === run.worktreePath ? await isolatedCheck(commands, 'post:' + node.id, executionKind(node) === 'delivery_output')
+      : cwd === run.worktreePath ? await isolatedCheck(node, commands, true)
       : await runShellVerification(commands, cwd, 90_000, svc.signal);
     const text = svc.scrub(result.combinedOutput).slice(0, 12000);
     const report: Verification = { nodeId: 'post:' + node.id, passed: result.passed, skipped: result.skipped, text,
@@ -1311,7 +1316,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         // Repeating a command can test idempotence or expose a flaky result.
         const commands = [...fixed, ...planned];
         const result = blocked ? { passed: false, skipped: true, attempted: 0, combinedOutput: '外部导入的终端命令尚未确认信任，已跳过执行。' }
-          : await isolatedCheck(commands, node.id);
+          : await isolatedCheck(node, commands);
         svc.signal.throwIfAborted();
         const text = svc.scrub(result.combinedOutput).slice(0, 12_000);
         const sources: Verification['sources'] = [];
@@ -1345,7 +1350,16 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       svc.signal.throwIfAborted();
       if (runtime.waiting) return false;
       if (phase === roundNodes) for (const id of runtime.pendingPostChecks ?? []) {
-        if (out[id]) await postVerify(nodes.get(id)!, out[id], run.worktreePath);
+        if (out[id]) {
+          const node = nodes.get(id)!;
+          try {
+            await postVerify(node, out[id], run.worktreePath);
+            if (run.nodeStates?.[id]?.status === 'failed') finish(node, 'passed', '后置校验复验通过。');
+          } catch (error) {
+            finish(node, svc.signal.aborted ? 'pending' : 'failed', String(error));
+            throw error;
+          }
+        }
         runtime.pendingPostChecks = runtime.pendingPostChecks!.filter(item => item !== id);
       }
       // A post-check can also write a report after its own reviewer or gate ran.

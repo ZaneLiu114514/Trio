@@ -92,7 +92,7 @@ export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('diff');
-  const [workflowModal, setWorkflowModal] = useState<{ mode: 'import' | 'share'; graph: WorkflowGraph }>();
+  const [workflowModal, setWorkflowModal] = useState<{ mode: 'import' | 'share'; graph: WorkflowGraph; repoPath: string }>();
   const [sopModalOpen, setSopModalOpen] = useState(false);
   const [memoryModalRepoPath, setMemoryModalRepoPath] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState<'channels' | 'models_system' | null>(null);
@@ -249,6 +249,7 @@ export const App: React.FC = () => {
   const router = config?.routingModelId && !Object.values(config.defaultRoleBindings).some(binding => binding.channel === 'dry_run_sim')
     && (config.defaultSwitches.maxAgentCallsPerRun ?? 36) > 3 ? availableRouters(allModels, config.credentials, config.modelRoutes).find(model => model.id === config.routingModelId) : undefined;
   const selectedGraph = routing === 'auto' ? route.graph : draftGraph;
+  const displayRepoPath = activeRun?.repoPath ?? draftRepoPath;
   const displayGraph = useMemo(() => activeRun
     ? activeRun.workflowGraph ?? buildGraphFromLegacyConfig(activeRun.stageConfig, activeRun.topology, activeRun.roleBindings, activeRun.switches)
     : selectedGraph, [activeRun, selectedGraph]);
@@ -362,8 +363,8 @@ export const App: React.FC = () => {
     },
     onLibrary: () => setShowLibrary(true),
     onSelect: activateGraph, onSetChannel: handleBatchChannelChange, onShowView: showWorkflowView,
-    onCreate: createWorkflow, onImport: () => setWorkflowModal({ mode: 'import', graph: draftGraph }),
-    onShare: () => setWorkflowModal({ mode: 'share', graph: displayGraph }),
+    onCreate: createWorkflow, onImport: () => setWorkflowModal({ mode: 'import', graph: draftGraph, repoPath: draftRepoPath }),
+    onShare: () => setWorkflowModal({ mode: 'share', graph: displayGraph, repoPath: displayRepoPath }),
   };
 
   const handleLaunch = useCallback(async (explicitGraph?: WorkflowGraph) => {
@@ -787,7 +788,7 @@ export const App: React.FC = () => {
                     setConfig(result.config);
                   }}
                   run={activeRun} models={allModels} full={view === 'canvas'}
-                  repoPath={draftRepoPath} instruction={draftInstruction} launching={launching}
+                  repoPath={displayRepoPath} instruction={draftInstruction} launching={launching}
                   onChange={(graph) => { setRouting('manual'); setDraftGraph(graph); }} onActivate={activateGraph} onSave={saveGraph} onPickRepo={() => void handlePickRepo()}
                   onResourcesImported={() => { void window.aiHub.getConfig().then(({ config }) => setConfig(config)); }}
                   onImport={importWorkflow} onOpenImport={workflowSwitch.onImport} onOpenShare={workflowSwitch.onShare}
@@ -875,13 +876,13 @@ export const App: React.FC = () => {
           <InspectorDrawer
             activeTab={inspectorTab}
             run={activeRun}
-            repoPath={activeRun ? activeRun.repoPath : draftRepoPath}
+            repoPath={displayRepoPath}
             graph={displayGraph}
             maxAgentCallsPerRun={(activeRun?.switches ?? config.defaultSwitches).maxAgentCallsPerRun ?? 36}
             onChangeTab={setInspectorTab}
             onClose={() => setInspectorOpen(false)}
             onOpenMemory={() => {
-              const target = (activeRun ? activeRun.repoPath : draftRepoPath).trim();
+              const target = displayRepoPath.trim();
               if (target) setMemoryModalRepoPath(target);
             }}
             onOpenGraphSplit={() => setView('split')}
@@ -909,10 +910,10 @@ export const App: React.FC = () => {
           setView(edit ? 'canvas' : 'dialogue');
         }}
         onDelete={(id) => void persistDefaults({ savedWorkflowGraphs: config?.savedWorkflowGraphs?.filter(item => item.id !== id) })}
-        onShare={(graph) => { setShowLibrary(false); setWorkflowModal({ mode: 'share', graph }); }}
+        onShare={(graph) => { setShowLibrary(false); setWorkflowModal({ mode: 'share', graph, repoPath: draftRepoPath }); }}
         onImport={() => { setShowLibrary(false); workflowSwitch.onImport(); }} />}
       {workflowModal && <WorkflowShareModal mode={workflowModal.mode} graph={workflowModal.graph}
-        repoPath={draftRepoPath} onClose={() => setWorkflowModal(undefined)} onImport={importWorkflow} />}
+        repoPath={workflowModal.repoPath} onClose={() => setWorkflowModal(undefined)} onImport={importWorkflow} />}
 
       {sopDraft && <SopCaptureModal draft={sopDraft.draft} enabled={config?.defaultSwitches.enableAutoSopRouting !== false}
         canPrefill={!draftInstruction.trim() && !draftPinnedFiles.length && !draftAttachments.length && !acceptance.command && !acceptance.criteria}

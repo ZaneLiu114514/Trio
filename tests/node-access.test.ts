@@ -1003,3 +1003,81 @@ test('本机纯文本终审对全局和指定 MCP 使用同一检查，空范围
   assert.equal((await invokeRoleAgent({...opts,allowMcpTools:false})).finalText,'{"passed":true}');
   assert.equal(fetch.mock.callCount(),2);
 });
+
+test('历史任务画布和分享用原项目，切回新任务和库分享仍用草稿', async t => {
+  const { db, dir } = local(t);
+  const a = path.join(dir, 'A'), b = path.join(dir, 'B');
+  mkdirSync(a);
+  mkdirSync(b);
+  db.upsertSopPlaybook({ ...parseSkillMarkdownToSop('---\nname: inspect\n---\n## 标准步骤\n1. 核对: 标记内容'),
+    authorizedForDeepseek: true, projectKey: sopProjectKey(a) });
+  const graph = graphWith([nodeSkillCatalog(db, a)[0]]);
+  Object.assign(graph.nodes[1].config, { allowMcpTools: false, mcpBindings: [] });
+  const draft = { ...graphWith([]), id:'draft' };
+  const run = { id:'history', repoPath:a, workflowGraph:graph, instruction:'演练' };
+  const config = db.saveConfig({ lastRepoPath:b, activeWorkflowGraph:draft, workflowRouting:'manual' });
+  const { createRequire } = await import('node:module');
+  const { build } = await import('esbuild');
+  const React = await import('react');
+  const bundle = await build({ entryPoints:['src/App.tsx'], platform:'node', format:'cjs', bundle:true, write:false,
+    external:['react', 'react-dom'], loader:{'.css':'empty'}, logLevel:'silent', jsx:'transform',
+    jsxFactory:'capture', jsxFragment:'Fragment', tsconfigRaw:{compilerOptions:{jsx:'react'}} });
+  // Record actual JSX props without mounting the Electron renderer. Only the
+  // initial effects run, later renders are driven by the captured callbacks.
+  const widgets = new Map<string, any>(), state:any[] = [], effects:any[] = [];
+  let cursor = 0, mounted = false;
+  const hooks = { ...React, useMemo:(f:Function)=>f(), useCallback:(f:Function)=>f,
+    useEffect:(f:Function)=>{ if (!mounted) effects.push(f); },
+    useState:(initial:any)=>{
+      const i = cursor++;
+      if (!mounted) state[i] = typeof initial==='function' ? initial() : initial;
+      return [state[i], (v:any)=>{ state[i] = typeof v==='function' ? v(state[i]) : v; }];
+    } };
+  const capture = (type:any, props:any) => { if (typeof type === 'function') widgets.set(type.name, props); };
+  const win = { aiHub:{ getBootstrap:async()=>({config, runs:[run], allModels:[], builtinModels:[], cliStatuses:[]}),
+    onRunUpdated:()=>{}, onTelemetry:()=>{}, onAttentionNeeded:()=>{}, onToastClicked:()=>{} } };
+  const mod = {exports:{} as any};
+  const require = createRequire(import.meta.url);
+  new Function('module', 'exports', 'require', 'capture', 'Fragment', 'window', bundle.outputFiles[0].text)(
+    mod, mod.exports,(key:string)=>key==='react'?hooks:require(key), capture, React.Fragment, win);
+  function show(name: string) {
+    cursor=0; widgets.clear(); mod.exports.App();
+    assert.ok(widgets.has(name), [...widgets.keys()].join(', '));
+    return widgets.get(name);
+  }
+  mod.exports.App();
+  mounted = true;
+  effects.forEach(f=>f());
+  await new Promise(resolve=>setImmediate(resolve));
+  show('Sidebar').onSelectRun(run.id);
+  show('ThreadTimeline').onOpenWorkflowSplit();
+  const canvas = show('WorkflowCanvas');
+  assert.equal(canvas.run.id, run.id);
+  canvas.onOpenShare();
+  let modal = show('WorkflowShareModal');
+  assert.equal(canvas.repoPath, a);
+  assert.equal(modal.repoPath, a);
+  assert.equal(modal.graph.id, graph.id);
+  show('Sidebar').onNewTask();
+  modal = show('WorkflowShareModal');
+  assert.equal(modal.repoPath, a);
+  const resources = collectShareResources(db, modal.graph.nodes, nodeSkillCatalog(db, modal.repoPath));
+  const share = exportShareableWorkflow(modal.graph, {includeResources:true},[], resources);
+  for (const raw of [share.shareCode, share.json]) {
+    const dest = local(t).db;
+    const data = importShareableWorkflow(raw);
+    applySharedResources(dest, data.graph, data.resources!, data.bindings!);
+    assert.equal(dest.listNodeSkills().length, 1);
+    assert.equal(data.graph.nodes[1].config.skillRefs![0].id, dest.listNodeSkills()[0].id);
+  }
+  modal.onClose();
+  show('HeroComposer').workflow.onShare();
+  modal = show('WorkflowShareModal');
+  assert.equal(modal.repoPath, b);
+  assert.equal(modal.graph.id, draft.id);
+  modal.onClose();
+  show('HeroComposer').workflow.onLibrary();
+  show('Sidebar').onSelectRun(run.id);
+  show('WorkflowLibrary').onShare(draft);
+  assert.equal(show('WorkflowShareModal').repoPath, b);
+});

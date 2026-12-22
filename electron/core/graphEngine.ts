@@ -10,7 +10,7 @@ import { parseFinalAudit } from './finalAudit.ts';
 import {
   buildAstraAlgoAuditPrompts, buildCarbonArchReviewPrompts, buildClaudeEngAuditPrompts,
   buildCrossRebuttalPrompt, buildDeepseekAutoChorePrompts, buildFinalAstraAuditPrompts, followUpPrompt,
-  buildPlannerPrompts, buildSchemeBCommanderPrompts, buildSchemeBWorkerPrompts,
+  buildPlannerPrompts, taskGuidance, buildSchemeBCommanderPrompts, buildSchemeBWorkerPrompts,
   buildSingleDirectExecPrompts, buildStage1PlanAuditPrompts, buildStage1PlanRevisionPrompts,
 } from './prompts.ts';
 import type {
@@ -604,9 +604,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const findings = runtime.failedScopes[node.id] ?? [];
     const directives = findings.filter(item => item.file === '(human-directive)');
     const reviews = findings.filter(item => item.file !== '(human-directive)');
-    const feedback = executionKind(node) === 'planner' && run.userPlanFeedback?.trim();
     return prompt + followUpPrompt(updates)
-      + (feedback ? '\n\n用户对方案的修改要求：\n' + feedback : '')
       + (reviews.length ? '\n\n本轮复核要求整改的事项：\n' + JSON.stringify(reviews) : '')
       + (directives.length ? '\n\n人工补充整改要求：\n' + directives.map(item => item.suggestedFix).join('\n') : '');
   }
@@ -641,6 +639,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         ? [custom, protocols[executionKind(node)]] : [prompts.systemPrompt, custom]).filter(Boolean).join('\n\n'),
       userPrompt: (prepared ? prompts.userPrompt : await userPromptFor(node, prompts.userPrompt))
         + reference
+        + (purposeTag === 'stage1_plan' && !node.config.userPromptTemplate ? '' : taskGuidance(run.userPlanFeedback))
         + (run.acceptance?.criteria && !run.acceptance.privateCriteria ? `\n\n用户在启动前指定的验收条件（不得自行改写或代替用户确认）：\n${run.acceptance.criteria}` : ''),
       writable: false, allowShellCommands: false,
       allowMcpTools: node.config.allowMcpTools ?? !!node.config.mcpBindings,

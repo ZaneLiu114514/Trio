@@ -1870,6 +1870,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       purposeTag,
       cwd: run.worktreePath,
       ...prompts,
+      userPrompt: prompts.userPrompt + taskGuidance(run.userPlanFeedback),
       writable: false,
       allowShellCommands: false,
       allowMcpTools: false,
@@ -2390,7 +2391,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
               run.worktreePath,
               run.repoPath,
               roundPinnedFiles,
-            );
+            ) + taskGuidance(run.userPlanFeedback);
 
             const createOnDemandDeepseekTool: DeepseekToolFactory | undefined =
               run.switches.enableDeepseekAutoChore !== false && run.roleBindings.auto_chore
@@ -2810,7 +2811,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           run.worktreePath,
           run.repoPath,
           run.pinnedFiles,
-        );
+        ) + taskGuidance(run.userPlanFeedback);
         const finalPrompts = buildFinalAstraAuditPrompts({
           instruction: run.instruction,
           followUps: run.followUps,

@@ -4440,3 +4440,47 @@ test('定时 SOP 的更正意见按顺序送达常规、诊断、前审、收尾
   }
   assert.deepEqual(issues, []);
 });
+
+test('批准方案时填写的意见送达默认及自定义执行和终审，不会改变原任务', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  const delivery = graph.nodes.find(n => n.id === 'delivery')!;
+  delivery.config.autoMergeOnPass = true;
+  graph.nodes.push(makeWorkflowNode('planner', 'planner', 0, 0, 'planner', { userPromptTemplate: 'Design {{task}}' }),
+    makeWorkflowNode('reviewer', 'design', 0, 0, 'design', { auditFocus: 'algorithm' }),
+    makeWorkflowNode('plan_consensus_gate', 'pg', 0, 0, 'pg', { maxLoops: 1, requireHumanApproval: true }),
+    makeWorkflowNode('shell_verify', 'verify', 0, 0, 'verify', { commands: ['git rev-parse HEAD'], usePlanVerificationCommands: false }));
+  graph.edges[0].target = 'planner';
+  graph.edges.find(e => e.target === 'delivery')!.target = 'verify';
+  const link = (source: string, target: string, sourcePort: string, targetPort = sourcePort) =>
+    graph.edges.push({ id: 'edge' + graph.edges.length, source, target, sourcePort, targetPort });
+  link('planner', 'design', 'plan');
+  link('planner', 'pg', 'plan');
+  link('design', 'pg', 'verdict', 'verdicts');
+  link('pg', 'coder', 'plan');
+  link('verify', 'delivery', 'workspace');
+  delivery.config.enableFinalAudit = true;
+  const coder = graph.nodes.find(node => node.id === 'coder')!;
+  const outputs: Record<string, boolean[]> = {};
+  context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
+    if (opts.purposeTag === 'stage1_plan') return { finalText: JSON.stringify({ summary: 'plan', rounds: [{ objective: 'update' }] }) };
+    if (opts.purposeTag.includes('plan_audit')) return { finalText: '{"approved":true,"findings":[]}' };
+    (outputs[opts.purposeTag] ??= []).push(opts.userPrompt.includes('APPROVED_NOTE'));
+    assert.doesNotMatch(opts.userPrompt, /fixture_hidden/);
+    if (opts.purposeTag === 'final_audit_astra') return { finalText: '{"passed":true}' };
+    fs.writeFileSync(path.join(opts.cwd, 'feature.txt'), 'done');
+    return { finalText: 'done' };
+  });
+  for (const custom of [false, true]) {
+    if (custom) coder.config.userPromptTemplate = delivery.config.userPromptTemplate = 'Execute {{task}}';
+    const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'plan-' + custom), instruction: 'modify code', topology: 'scheme_a',
+      workflowGraph: graph, roleBindings: createDefaultRoleBindings('dry_run_sim'),
+      switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: false, requirePlanApproval: true } });
+    await wait(id, 'waiting_plan_approval');
+    await app.approvePlanAndContinue(id, { replan: false, feedback: 'APPROVED_NOTE password: fixture_hidden' });
+    const row = await wait(id, 'ready_to_merge');
+    assert.equal(row.instruction, 'modify code');
+    assert.doesNotMatch(JSON.stringify(row), /fixture_hidden/);
+  }
+  assert.deepEqual(outputs, { single_direct_exec: [true, true], final_audit_astra: [true, true] });
+});

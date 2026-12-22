@@ -218,6 +218,11 @@ export interface SopPlaybook {
   sourceRunId?: string;
 }
 
+export type SopLibraryEdit =
+  | { kind: 'create'; sop: SopPlaybook }
+  | { kind: 'authorization'; sop: SopPlaybook; enabled: boolean }
+  | { kind: 'schedule'; sop: SopPlaybook; schedule: Omit<SopScheduleConfig, 'lastTriggeredAt' | 'nextTriggerAt'> };
+
 export interface GlobalCredentials {
   /** OpenAI / 兼容中转 API 配置 (用于 GPT-6.3 Astra 或其他兼容模型 API 通道) */
   openaiApiKey: string;

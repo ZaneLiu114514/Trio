@@ -29,6 +29,7 @@ import type {
   DesktopToastPayload,
   ImageAttachment,
   ModelSpec,
+  SopLibraryEdit,
   SopPlaybook,
   TaskRun,
   TelemetryEvent,
@@ -533,10 +534,10 @@ export const App: React.FC = () => {
   );
 
   const handleUpsertSop = useCallback(
-    async (sop: SopPlaybook) => {
+    async (edit: SopLibraryEdit) => {
       if (!window.aiHub) return;
-      await window.aiHub.upsertSop(sop);
-      await refreshSops();
+      try { await window.aiHub.upsertSop(edit); }
+      finally { await refreshSops(); }
     },
     [refreshSops],
   );

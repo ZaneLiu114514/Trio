@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   SopEvolutionStage,
+  SopLibraryEdit,
   SopPhaseStep,
   SopPlaybook,
   SopScheduleConfig,
@@ -23,7 +24,7 @@ import type {
 
 interface SopLibraryModalProps {
   sops: SopPlaybook[];
-  onUpsertSop: (sop: SopPlaybook) => Promise<void>;
+  onUpsertSop: (edit: SopLibraryEdit) => Promise<void>;
   onDeleteSop: (sopId: string) => Promise<void>;
   onExportSkill: (sopId: string) => Promise<string>;
   onImportSkill: (markdown: string) => Promise<void>;
@@ -97,7 +98,8 @@ const SopSchedulePanel: React.FC<{
     setIntervalMinutes(Math.max(1, Number(sop.schedule?.intervalMinutes || 60)));
     setDefaultInstruction(sop.schedule?.defaultInstruction || `执行定时巡检 SOP：${sop.name}`);
     setTargetRepoPath(sop.schedule?.targetRepoPath || '');
-  }, [sop.id, sop.name, sop.schedule]);
+  }, [sop.id, sop.name, sop.schedule?.enabled, sop.schedule?.intervalMinutes,
+    sop.schedule?.defaultInstruction, sop.schedule?.targetRepoPath]);
 
   const handleSave = async () => {
     const mins = Math.max(1, Math.floor(Number(intervalMinutes) || 60));
@@ -107,16 +109,11 @@ const SopSchedulePanel: React.FC<{
     setSavedNotice(false);
     setSaveError('');
     try {
-      const nextTriggerAt = enabled
-        ? new Date(Date.now() + mins * 60_000).toISOString()
-        : undefined;
       await onSave({
         enabled,
         intervalMinutes: mins,
         defaultInstruction: instr,
         targetRepoPath: targetRepoPath.trim() || undefined,
-        lastTriggeredAt: sop.schedule?.lastTriggeredAt,
-        nextTriggerAt,
       });
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 1800);
@@ -293,15 +290,11 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
   const [destructiveStepTitle, setDestructiveStepTitle] = useState('');
   const [guardText, setGuardText] = useState('');
 
+  const [libraryError, setLibraryError] = useState('');
   const handleToggleAuthorized = async (sop: SopPlaybook) => {
-    const nextAuth = !sop.authorizedForDeepseek;
-    await onUpsertSop({
-      ...sop,
-      authorizedForDeepseek: nextAuth,
-      evolutionStage:
-        nextAuth && sop.evolutionStage === 'candidate' ? 'captured' : sop.evolutionStage,
-      ignoredByUser: false,
-    });
+    setLibraryError('');
+    try { await onUpsertSop({ kind: 'authorization', sop, enabled: !sop.authorizedForDeepseek }); }
+    catch (error) { setLibraryError(String(error)); }
   };
 
   const handleExport = async (sopId: string) => {
@@ -382,7 +375,9 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
       updatedAt: now,
     };
 
-    await onUpsertSop(newSop);
+    setLibraryError('');
+    try { await onUpsertSop({ kind: 'create', sop: newSop }); }
+    catch (error) { setLibraryError(String(error)); return; }
     setName('');
     setDescription('');
     setKeywordsText('');
@@ -427,6 +422,7 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
           </button>
         </div>
 
+        {libraryError && <div role="alert" className="px-5 py-2 text-xs text-red-300">{libraryError}</div>}
         {/* Universal Top Action Bar */}
         <div className="px-5 py-3 border-b border-white/[0.06] bg-[#101014] flex items-center gap-2 flex-wrap">
           <button
@@ -759,12 +755,7 @@ export const SopLibraryModal: React.FC<SopLibraryModalProps> = ({
                   {/* Collapsible Cron Schedule Panel */}
                   <SopSchedulePanel
                     sop={sop}
-                    onSave={(schedule) =>
-                      onUpsertSop({
-                        ...sop,
-                        schedule,
-                      })
-                    }
+                    onSave={(schedule) => onUpsertSop({ kind: 'schedule', sop, schedule })}
                   />
                 </div>
               );

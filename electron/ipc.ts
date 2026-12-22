@@ -6,7 +6,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { BrowserWindow, dialog, ipcMain, net, shell } from 'electron';
 import { installAgyCli, probeAntigravity, resolveAgyCli } from './core/antigravity.ts';
-import { scheduleRepoPath } from './core/sopScheduler.ts';
+import { saveLibrarySop } from './core/sopScheduler.ts';
 import { probeDshCli } from './core/dsh.ts';
 import { testChannel, testModelPriority } from './core/channelProbe.ts';
 import { CHANNEL_TEST_CONCURRENCY, type ModelProbe, type ChannelId, type ChannelTestResult } from './core/channelTests.ts';
@@ -33,7 +33,7 @@ import type {
   RoleSlotId,
   SandboxOpenMode,
   SessionStageConfig,
-  SopPlaybook,
+  SopLibraryEdit,
   TaskRun,
   TelemetryEvent,
   WorkflowTopology,
@@ -811,12 +811,7 @@ export function registerIpcHandlers(params: {
     return db.listSopPlaybooks();
   });
 
-  ipcMain.handle('hub:upsert-sop', (_event, sop: SopPlaybook) => {
-    if (sop.schedule?.enabled && sop.authorizedForDeepseek && !sop.ignoredByUser) {
-      scheduleRepoPath(db, sop);
-    }
-    return db.upsertSopPlaybook(sop);
-  });
+  ipcMain.handle('hub:upsert-sop', (_event, edit: SopLibraryEdit) => saveLibrarySop(db, edit));
 
   ipcMain.handle('hub:delete-sop', (_event, sopId: string) => {
     db.deleteSopPlaybook(sopId);

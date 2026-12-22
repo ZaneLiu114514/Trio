@@ -33,6 +33,7 @@ import type {
   SingleReviewerReport,
   SopEvolutionStage,
   SopPhaseStep,
+  SopLibraryEdit,
   SopPlaybook,
   SopScheduleConfig,
   SopSlotDef,
@@ -94,6 +95,7 @@ export type {
   SingleReviewerReport,
   SopEvolutionStage,
   SopPhaseStep,
+  SopLibraryEdit,
   SopPlaybook,
   SopScheduleConfig,
   SopSlotDef,
@@ -244,7 +246,7 @@ export interface AiHubApi {
   removeRepoMemory: (repoPath: string, ruleId: string) => Promise<RepoMemoryRule[]>;
 
   listSops: () => Promise<SopPlaybook[]>;
-  upsertSop: (sop: SopPlaybook) => Promise<SopPlaybook>;
+  upsertSop: (edit: SopLibraryEdit) => Promise<SopPlaybook>;
   deleteSop: (sopId: string) => Promise<{ ok: boolean }>;
   previewSopMatch: (instruction: string, repoPath: string, criteria?: string) => Promise<string | undefined>;
   previewWorkflowSop: (runId: string) => Promise<SopPlaybook>;

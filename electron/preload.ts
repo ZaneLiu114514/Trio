@@ -16,6 +16,7 @@ import type {
   RoleSlotId,
   SandboxOpenMode,
   SessionStageConfig,
+  SopLibraryEdit,
   SopPlaybook,
   TaskRun,
   TelemetryEvent,
@@ -159,7 +160,7 @@ const api = {
     ipcRenderer.invoke('hub:remove-repo-memory', repoPath, ruleId),
 
   listSops: (): Promise<SopPlaybook[]> => ipcRenderer.invoke('hub:list-sops'),
-  upsertSop: (sop: SopPlaybook): Promise<SopPlaybook> => ipcRenderer.invoke('hub:upsert-sop', sop),
+  upsertSop: (edit: SopLibraryEdit): Promise<SopPlaybook> => ipcRenderer.invoke('hub:upsert-sop', edit),
   deleteSop: (sopId: string): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('hub:delete-sop', sopId),
   previewSopMatch: (instruction: string, repoPath: string, criteria?: string): Promise<string | undefined> => ipcRenderer.invoke('hub:preview-sop-match', instruction, repoPath, criteria),

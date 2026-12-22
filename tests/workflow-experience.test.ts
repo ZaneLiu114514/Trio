@@ -4484,3 +4484,44 @@ test('批准方案时填写的意见送达默认及自定义执行和终审，�
   }
   assert.deepEqual(outputs, { single_direct_exec: [true, true], final_audit_astra: [true, true] });
 });
+
+test('旧版技能库弹窗只能修改所选字段，不能回退触发时间和统计或恢复已删除的 SOP', async context => {
+  const { app, root, db } = setup(context);
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const { SopScheduler, saveLibrarySop } = await import('../electron/core/sopScheduler.ts');
+  const scheduler = new SopScheduler({ db, orchestrator: app });
+  db.saveConfig({ defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  const now = new Date('2026-12-22T02:00:00Z');
+  const sop = saveLibrarySop(db, { kind: 'create', sop: {
+    ...parseSkillMarkdownToSop('# 定时核对工单\n1. 核对模拟标记'), authorizedForDeepseek: true,
+  } });
+  const schedule = { enabled: true, intervalMinutes: 15, defaultInstruction: '核对工单', targetRepoPath: path.join(root, 'sop') };
+  const opened = saveLibrarySop(db, { kind: 'schedule', sop, schedule }, new Date(+now - 900_000));
+  assert.equal(opened.schedule!.nextTriggerAt, now.toISOString());
+  const [id] = await scheduler.tickNow(now);
+  await app['pipelineStops'].get(id);
+  assert.equal(db.getRun(id)!.status, 'completed_merged');
+  const current = db.getSopPlaybook(sop.id)!;
+  assert.equal(current.stats.successCount, 1);
+  assert.equal(current.schedule!.lastTriggeredAt, now.toISOString());
+  assert.equal(current.schedule!.nextTriggerAt, new Date(+now + 900_000).toISOString());
+  const off = saveLibrarySop(db, { kind: 'authorization', sop: opened, enabled: false });
+  assert.equal(off.authorizedForDeepseek, false);
+  assert.deepEqual(off.schedule, current.schedule);
+  const saved = saveLibrarySop(db, { kind: 'schedule', sop: opened, schedule }, new Date(+now + 10_000));
+  assert.equal(saved.authorizedForDeepseek, false);
+  assert.deepEqual(saved.schedule, current.schedule);
+  const active = saveLibrarySop(db, { kind: 'authorization', sop: off, enabled: true });
+  assert.equal(active.occurrenceCount, current.occurrenceCount);
+  assert.deepEqual(active.stats, current.stats);
+  assert.deepEqual(await scheduler.tickNow(new Date(+now + 30_000)), []);
+  const changed = saveLibrarySop(db, { kind: 'schedule', sop: opened, schedule: { ...schedule, intervalMinutes: 5 } }, now);
+  assert.equal(changed.schedule!.lastTriggeredAt, now.toISOString());
+  assert.equal(changed.schedule!.nextTriggerAt, new Date(+now + 300_000).toISOString());
+  assert.throws(() => saveLibrarySop(db, { kind: 'schedule', sop: opened, schedule }), /定时配置已变更/);
+  db.upsertSopPlaybook({ ...changed, version: 2, authorizedForDeepseek: false });
+  assert.throws(() => saveLibrarySop(db, { kind: 'authorization', sop: opened, enabled: true }), /已变更/);
+  db.deleteSopPlaybook(sop.id);
+  assert.throws(() => saveLibrarySop(db, { kind: 'authorization', sop: opened, enabled: false }), /已删除/);
+  assert.equal(db.getSopPlaybook(sop.id), null);
+});

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import path from 'node:path';
+import { sopProjectKey } from './repoIdentity.ts';
 import { routeWorkflow, supportsWorkflowSop } from './workflowCatalog.ts';
 import type { HubDatabase } from './db.ts';
 import type {
@@ -587,10 +587,7 @@ export function diffTracesToSlots(traces: SopTraceRecord[]): SopSlotDef[] {
   return slots;
 }
 
-export function sopProjectKey(repoPath: string): string {
-  const resolved = path.resolve(repoPath);
-  return crypto.createHash('sha256').update(process.platform === 'win32' ? resolved.toLowerCase() : resolved).digest('hex');
-}
+export { sopProjectKey };
 
 function triggerText(text: string) {
   return text.trim().replace(/^(?:请|帮我|再跑一次|再跑一遍|执行一下|执行|运行一下|运行)\s*/u, '')

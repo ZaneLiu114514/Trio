@@ -4290,3 +4290,89 @@ test('从子目录上溯到最近的包清单，保护原验收入口并允许�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath) === base, mode !== 'business');
   }
 });
+
+test('同名异形项目的红线、交付策略和自动 SOP 独立保存', async context => {
+  const { root, db } = setup(context);
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const pairs = [['Kelvin', '\u212Aelvin'], ['\u0130stanbul', 'i\u0307stanbul'], ['Demo', 'demo']];
+  let checked = 0;
+  for (const [left, right] of pairs) {
+    const first = path.join(root, left), second = path.join(root, right);
+    fs.mkdirSync(first);
+    if (fs.existsSync(second)) continue;
+    fs.mkdirSync(second);
+    db.addRepoMemoryRule(first, '保留项目 A 的接口');
+    db.setFailurePolicy(first, 'retry');
+    const sop = db.upsertSopPlaybook({ ...parseSkillMarkdownToSop('# 修改按钮颜色\n1. 修改配色'),
+      authorizedForDeepseek: true, name:'修改按钮颜色', projectKey:sopProjectKey(first) });
+    assert.equal(matchWorkflowSop(db, sop.name, first)?.id, sop.id);
+    assert.equal(matchWorkflowSop(db, sop.name, second), null);
+    assert.deepEqual(db.getRepoMemory(second), []);
+    assert.equal(db.getFailurePolicy(second), 'ask');
+    assert.notEqual(sopProjectKey(first), sopProjectKey(second));
+    db.addRepoMemoryRule(second, '保持项目 B 的布局');
+    db.setFailurePolicy(second, 'pause');
+    assert.equal(db.getRepoMemory(first)[0].content, '保留项目 A 的接口');
+    assert.equal(db.getFailurePolicy(first), 'retry');
+    assert.equal(db.getRepoMemory(second)[0].content, '保持项目 B 的布局');
+    assert.equal(db.getFailurePolicy(second), 'pause');
+    const alias = path.join(root, 'alias-' + checked);
+    fs.symlinkSync(second, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.equal(db.getFailurePolicy(alias), 'pause');
+    assert.equal(db.getRepoMemory(alias)[0].content, '保持项目 B 的布局');
+    assert.equal(sopProjectKey(alias), sopProjectKey(second));
+    checked++;
+  }
+  if (!checked) context.skip('当前卷不能分别创建这些目录');
+});
+
+test('旧库项目设置只迁移明确归属的记录，冲突记录留存且重新打开不回填', async context => {
+  const { root } = setup(context);
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createHash } = await import('node:crypto');
+  const { parseSkillMarkdownToSop } = await import('../electron/core/sopEngine.ts');
+  const file = path.join(root, 'old.sqlite');
+  const first = path.join(root, 'Kelvin'), second = path.join(root, '\u212Aelvin');
+  const unique = path.join(root, 'Project');
+  fs.mkdirSync(first);
+  fs.mkdirSync(unique);
+  const separate = !fs.existsSync(second);
+  if (separate) fs.mkdirSync(second);
+  const initial = new HubDatabase(file);
+  initial.close();
+  const raw = new DatabaseSync(file);
+  try {
+    raw.exec("DELETE FROM kv_settings WHERE key = 'repository_keys_v2'");
+    for (const [i, repo] of [first, second, unique].entries()) {
+      raw.prepare("INSERT INTO task_runs VALUES (?, '', '', 'ready_to_merge', ?, '', '{}')").run('r' + i, repo);
+    }
+    for (const [i, repo] of [first, unique].entries()) {
+      const old = process.platform === 'win32' ? repo.toLowerCase() : repo;
+      raw.prepare("INSERT INTO repo_memories VALUES (?, '', ?)").run(repo.toLowerCase(), JSON.stringify([{content:'原项目规则'}]));
+      raw.prepare("INSERT INTO kv_settings VALUES (?, 'retry')").run('delivery_failure:' + old);
+      const sop = { ...parseSkillMarkdownToSop('# 修改按钮颜色\n1. 修改配色'), id:'sop-' + i,
+        projectKey:createHash('sha256').update(old).digest('hex'), authorizedForDeepseek:true };
+      raw.prepare("INSERT INTO sop_playbooks VALUES (?, '', '', ?)").run(sop.id, JSON.stringify(sop));
+    }
+  } finally { raw.close(); }
+  const db = new HubDatabase(file);
+  try {
+    assert.equal(db.getRepoMemory(unique)[0].content, '原项目规则');
+    assert.equal(db.getFailurePolicy(unique), 'retry');
+    assert.equal(db.getSopPlaybook('sop-1')?.projectKey, sopProjectKey(unique));
+    if (separate) for (const dir of [first, second]) {
+      assert.deepEqual(db.getRepoMemory(dir), []);
+      if (process.platform === 'win32') {
+        assert.equal(db.getFailurePolicy(dir), 'ask');
+        assert.notEqual(db.getSopPlaybook('sop-0')?.projectKey, sopProjectKey(dir));
+      }
+    }
+    db.setFailurePolicy(unique, 'ask');
+  } finally { db.close(); }
+  const reopened = new HubDatabase(file);
+  try { assert.equal(reopened.getFailurePolicy(unique), 'ask'); }
+  finally { reopened.close(); }
+  const check = new DatabaseSync(file);
+  try { assert.ok(check.prepare('SELECT 1 FROM repo_memories WHERE repo_path = ?').get(first.toLowerCase())); }
+  finally { check.close(); }
+});

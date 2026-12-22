@@ -1139,8 +1139,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     if (!initial.worktreePath || initial.status === 'completed_merged') {
       throw new Error('此任务没有可合并的沙箱分支。');
     }
-    const realRepo = fs.realpathSync(initial.repoPath);
-    const repoKey = process.platform === 'win32' ? realRepo.toLowerCase() : realRepo;
+    const repoKey = fs.realpathSync.native(initial.repoPath);
     if (this.mergingRepos.has(repoKey) || this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) {
       throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
     }
@@ -1383,8 +1382,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
         !run.mergeParents || run.mergeParents.sourceBranch !== run.sourceBranch) {
       throw new Error('没有可核对的本次合并记录，或任务已撤销。请检查 Git 历史。');
     }
-    const realRepo = fs.realpathSync(run.repoPath);
-    const key = process.platform === 'win32' ? realRepo.toLowerCase() : realRepo;
+    const key = fs.realpathSync.native(run.repoPath);
     if (this.mergingRepos.has(key) || this.editingSandboxes.has(runId) ||
         this.startingFollowUps.has(runId) || this.getRunQueue(runId).length)
       throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');

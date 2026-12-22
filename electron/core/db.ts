@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { migrateRepositoryKeys, repositoryKey } from './repoIdentity.ts';
 import { normalizeStoredFinalAudit } from './finalAudit.ts';
 import { canonicalModelId, normalizeModelBinding } from './modelAliases.ts';
 import { isFailureAction, type FailurePolicy } from './deliveryFailure.ts';
@@ -127,6 +128,7 @@ export class HubDatabase {
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA synchronous = NORMAL;');
     this.initSchema();
+    migrateRepositoryKeys(this.db);
   }
 
   private initSchema(): void {
@@ -191,15 +193,14 @@ export class HubDatabase {
   private normalizeRepoKey(repoPath: string): string {
     const trimmed = (repoPath || '').trim();
     if (!trimmed) return '__global__';
-    return path.resolve(trimmed).replace(/[\\/]+$/, '').toLowerCase();
+    return repositoryKey(trimmed);
   }
 
   private failureKey(repoPath: string): string {
     if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath.trim()) || repoPath.includes('\0')) {
       throw new Error('请先选择项目目录。');
     }
-    const resolved = path.resolve(repoPath.trim());
-    return 'delivery_failure:' + (process.platform === 'win32' ? resolved.toLowerCase() : resolved);
+    return 'delivery_failure:' + repositoryKey(repoPath.trim());
   }
 
   getFailurePolicy(repoPath: string): FailurePolicy {

@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { repositoryKey } from './repoIdentity.ts';
 import { shellCommand, stopCliProcess } from './platform.ts';
 
 const execFileAsync = promisify(execFile);
@@ -17,8 +18,7 @@ const worktreeWrites = new Map<string, Promise<void>>();
 
 export async function runGit(args: string[], cwd: string, env?: NodeJS.ProcessEnv): Promise<string> {
   if (args[0] !== 'worktree' || !['add', 'prune', 'remove'].includes(args[1])) return executeGit(args, cwd, env);
-  const repo = path.resolve(cwd);
-  const key = process.platform === 'win32' ? repo.toLowerCase() : repo;
+  const key = repositoryKey(cwd);
   const previous = worktreeWrites.get(key);
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });

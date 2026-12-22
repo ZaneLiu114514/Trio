@@ -6,7 +6,7 @@ import { extractJsonObject } from '../jsonExtract.ts';
 import { parseFinalAudit } from '../finalAudit.ts';
 import type { DriverUsageMetrics, ImageAttachment, ModelSpec, RoleBinding, RoleSlotId } from '../types.ts';
 import { resolveRoutes, type ResolvedRoute } from '../routingModels.ts';
-import { mcpDigest, nodeSkillPrompt, selectedMcpServers, NodeAccessError } from '../nodeAccess.ts';
+import { checkModelTools, mcpDigest, nodeSkillPrompt, selectedMcpServers, NodeAccessError } from '../nodeAccess.ts';
 import type { NodeMcpBinding, NodeSkillRef } from '../workflowGraph.ts';
 import { normalizeModelBinding } from '../modelAliases.ts';
 import { runAntigravityBridgeDriver } from './agyBridgeDriver.ts';
@@ -252,9 +252,11 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (!candidates) {
       const config = opts.db.getConfig();
       candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
-      if (!simulation && spec.vendor === 'local' && spec.localTools === false &&
-          ((opts.allowMcpTools !== false && opts.mcpBindings) || opts.nodeSkills?.refs.some(ref => ref.scripts?.length)))
-        throw new NodeAccessError(name + ' 的节点选择了 MCP 或 Skill 脚本，请启用本机模型工具。');
+      if (!simulation && spec.vendor === 'local' && spec.localTools === false) {
+        const selected = (opts.allowMcpTools ?? !!opts.mcpBindings)
+          ? selectedMcpServers(config.mcpServers, opts.mcpBindings) : [];
+        checkModelTools(spec, selected, opts.nodeSkills?.refs);
+      }
     }
     const route = candidates[priority];
     if (simulation) beforeRequest();

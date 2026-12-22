@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseSkillText, sensitive, skillPackages } from './skillPackage.ts';
 import type { HubDatabase } from './db.ts';
 import { sopProjectKey, unsafeWorkflowSopText } from './sopEngine.ts';
-import type { McpServerConfig, SopPlaybook } from './types.ts';
+import type { McpServerConfig, ModelSpec, SopPlaybook } from './types.ts';
 import type { NodeMcpBinding, NodeSkill, NodeSkillRef, WorkflowNode } from './workflowGraph.ts';
 
 export class NodeAccessError extends Error {}
@@ -85,6 +85,11 @@ export function selectedMcpServers(servers: McpServerConfig[], rules?: NodeMcpBi
 
 export const mcpDigest = (servers: McpServerConfig[]) => hash(JSON.stringify(servers));
 
+export function checkModelTools(model: ModelSpec, servers: McpServerConfig[], refs?: NodeSkillRef[]) {
+  if (model.vendor === 'local' && model.localTools === false && (servers.length || refs?.some(ref => ref.scripts?.length)))
+    throw new NodeAccessError(model.displayName + ' 的节点选择了 MCP 或 Skill 脚本，请启用本机模型工具。');
+}
+
 export function checkNodeAccess(db: HubDatabase, nodes: WorkflowNode[], repoPath: string,
   previous?: Record<string, string>): Record<string, string> | undefined {
   const digests: Record<string, string> = {};
@@ -94,8 +99,12 @@ export function checkNodeAccess(db: HubDatabase, nodes: WorkflowNode[], repoPath
     try {
       const channel = node.kind === 'delivery_output' ? node.config.finalAuditorChannel : node.config.channel;
       nodeSkillPrompt(db, repoPath, skillRefs, channel !== 'dry_run_sim');
-      if (node.config.allowMcpTools ?? !!mcpBindings) {
-        const digest = mcpDigest(selectedMcpServers(servers, mcpBindings));
+      const selected = (node.config.allowMcpTools ?? !!mcpBindings) ? selectedMcpServers(servers, mcpBindings) : undefined;
+      const modelId = node.kind === 'delivery_output' ? node.config.finalAuditorModelSpecId : node.config.modelSpecId;
+      if (modelId && channel !== 'dry_run_sim' && (selected?.length || skillRefs?.length))
+        checkModelTools(db.resolveModelSpec(modelId), selected ?? [], skillRefs);
+      if (selected) {
+        const digest = mcpDigest(selected);
         if (previous && previous[node.id] !== digest) throw new Error('MCP 服务配置已变更，请启动新任务。');
         digests[node.id] = digest;
       }

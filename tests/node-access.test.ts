@@ -974,3 +974,32 @@ test('合法连续点文件名可试跑、绑定并通过两种分享格式复�
   for (const name of ['scripts/../test.cjs','scripts/./test.cjs','scripts//test.cjs','scripts/readme.md'])
     assert.throws(() => normalizeWorkflowNode({...node,config:{skillRefs:[{...binding,scripts:[name]}]}}),/脚本/);
 });
+
+test('本机纯文本终审对全局和指定 MCP 使用同一检查，空范围不误拦',async t=>{
+  const {db,dir} = local(t);
+  const {makeLocalModel} = await import('../electron/core/localModels.ts');
+  const model = makeLocalModel('http://127.0.0.1:1','text-only','',false);
+  const server: McpServerConfig = {id:'catalog',name:'Catalog',transport:'http',url:'http://127.0.0.1:2',enabled:true};
+  db.saveConfig({customModels:[model],mcpServers:[server]});
+  const node = makeWorkflowNode('delivery_output','end',0,0,'终审',{enableFinalAudit:true,
+    finalAuditorChannel:'model',finalAuditorModelSpecId:model.id,allowMcpTools:true});
+  const opts: RoleTurnOptions = {db,cwd:dir,slotId:'auditor_algo_core',agyBridgeScriptPath:'',
+    purposeTag:'final_audit_astra',systemPrompt:'test',userPrompt:'fixture',writable:false,allowShellCommands:false,allowMcpTools:true,
+    binding:{...createDefaultRoleBindings().auditor_algo_core,modelSpecId:model.id,channel:'model'}};
+  const fetch = t.mock.method(globalThis,'fetch',async()=>Response.json({choices:[{message:{content:'{"passed":true}'}}]}));
+  for (const mcpBindings of [undefined,rules]) {
+    node.config.mcpBindings = mcpBindings;
+    assert.throws(()=>checkNodeAccess(db,[node],dir),/终审.*启用本机模型工具/);
+    await assert.rejects(invokeRoleAgent({...opts,mcpBindings}),/启用本机模型工具/);
+  }
+  assert.equal(fetch.mock.callCount(),0);
+  node.config.mcpBindings = undefined;
+  db.saveConfig({mcpServers:[{...server,nodeOnly:true}]});
+  assert.doesNotThrow(()=>checkNodeAccess(db,[node],dir));
+  assert.equal((await invokeRoleAgent(opts)).finalText,'{"passed":true}');
+  db.saveConfig({mcpServers:[server]});
+  node.config.allowMcpTools = false;
+  assert.doesNotThrow(()=>checkNodeAccess(db,[node],dir));
+  assert.equal((await invokeRoleAgent({...opts,allowMcpTools:false})).finalText,'{"passed":true}');
+  assert.equal(fetch.mock.callCount(),2);
+});

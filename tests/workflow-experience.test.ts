@@ -4894,3 +4894,43 @@ test('剔除后恢复检查点时本轮预览、全量差异和导出使用相�
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), after.baselineSha);
   }
 });
+
+test('节点重跑只复用当前项目规则和引用文件内容一致的审查', async context => {
+  const { app, db, gitMgr, root } = setup(context);
+  const repoPath = path.join(root, 'rules');
+  const graph = structuredClone(WORKFLOW_TIER_CATALOG.tier2.fable[0]);
+  const gate = graph.nodes.find(node => node.id === 'plan-gate');
+  if (gate) gate.config.requireHumanApproval = false;
+  const { id } = await app.createAndStartRun({ instruction: '更新列表界面', workflowGraph: graph, repoPath,
+    pinnedFiles: ['notes.md'], topology: 'scheme_a', roleBindings: createDefaultRoleBindings('dry_run_sim'),
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false, autoMergeOnPass: false, enableAutoSopRouting: false } });
+  await app['pipelineStops'].get(id);
+  const first = db.getRun(id)!;
+  assert.equal(first.status, 'ready_to_merge', first.statusMessage);
+  assert.ok(first.workflowRuntime?.cache?.targets.arch);
+  const restored = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
+  const unchanged = async () => {
+    await restored.rerunWorkflowNode(id, 'arch');
+    await restored['pipelineStops'].get(id);
+    const after = db.getRun(id)!;
+    assert.equal(after.status, 'ready_to_merge');
+    assert.equal(after.nodeStates?.eng?.calls, first.nodeStates?.eng?.calls);
+    assert.ok(after.nodeStates!.arch.calls! > first.nodeStates!.arch.calls!);
+  };
+  db.addRepoMemoryRule(path.join(root, 'another'), '不相关的规则');
+  await unchanged();
+  const ready = db.getRun(id)!;
+  const invalid = async () => {
+    await assert.rejects(restored.rerunWorkflowNode(id, 'arch'), /缓存已失效/);
+    assert.deepEqual(db.getRun(id), ready);
+  };
+  const [rule] = db.addRepoMemoryRule(repoPath, '新审查必须核对标记文件');
+  await invalid();
+  db.removeRepoMemoryRule(repoPath, rule.id);
+  for (const file of ['AGENTS.md', 'notes.md']) {
+    fs.writeFileSync(path.join(repoPath, file), '请核对标记文件');
+    await invalid();
+    fs.unlinkSync(path.join(repoPath, file));
+  }
+  await unchanged();
+});

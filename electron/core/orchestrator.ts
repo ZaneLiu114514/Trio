@@ -974,6 +974,19 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
+  private workflowContextKey(run: TaskRun) {
+    // Hash the prompt text, including fallback files outside the task checkout.
+    // Keep follow-up pins separate to respect each round's context limit.
+    const context = (pins: string[]) => buildProjectMemoryPromptBlock(this.db, run.worktreePath,
+      run.repoPath, [...new Set([...(run.pinnedFiles ?? []), ...pins])]);
+    const extra = new Map<number, string[]>();
+    for (const entry of run.followUps ?? []) {
+      if (entry.pinnedFiles?.length && entry.roundIndex != null)
+        extra.set(entry.roundIndex, [...(extra.get(entry.roundIndex) ?? []), ...entry.pinnedFiles]);
+    }
+    return workflowModelKey(run, this.db.getConfig(), run.practice ? [] : [context([]), ...[...extra.values()].map(context)]);
+  }
+
   async rerunWorkflowNode(runId: string, nodeId: string): Promise<TaskRun> {
     if (this.activeAborts.has(runId) || this.editingSandboxes.has(runId) || this.startingFollowUps.has(runId)) {
       throw new Error('任务正在执行或合并，请稍后重试。');
@@ -1000,7 +1013,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
           throw new Error('原 SOP 已变更或撤销，请启动新任务。');
       }
       checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests ?? {});
-      prepareNodeReplay(run, nodeId, head, workflowModelKey(run, this.db.getConfig()));
+      prepareNodeReplay(run, nodeId, head, this.workflowContextKey(run));
       this.broadcastRun(run);
       this.emitTelemetry(run, undefined, 'phase', run.statusMessage,
         '沿用交付提交 ' + head.slice(0, 8) + '，从「' + run.workflowGraph!.nodes.find(node => node.id === nodeId)!.title + '」增量执行。');
@@ -2095,7 +2108,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       if (run.executionMode === 'workflow_graph') {
         checkNodeAccess(this.db, activeModelNodes(run.workflowGraph!, run.roleBindings, run.practice), run.repoPath, run.nodeMcpDigests ?? {});
         await executeWorkflowGraphRun(run, {
-          modelConfigKey: () => workflowModelKey(run, this.db.getConfig()),
+          modelConfigKey: () => this.workflowContextKey(run),
           git: this.gitMgr, signal,
           onDelivery: snapshot => {
             if (snapshot.practice || snapshot.workflowRuntime?.replay) return;

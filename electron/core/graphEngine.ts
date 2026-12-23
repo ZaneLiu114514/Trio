@@ -290,7 +290,7 @@ function digest(value: unknown) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-export function workflowModelKey(run: TaskRun, config: import('./db.ts').AppPersistedConfig) {
+export function workflowModelKey(run: TaskRun, config: import('./db.ts').AppPersistedConfig, projectContext: string[]) {
   const ids = new Set(Object.values(run.roleBindings).flatMap(binding =>
     [binding.modelSpecId, binding.fallbackModelSpecId]));
   for (const node of run.workflowGraph?.nodes ?? []) {
@@ -298,7 +298,7 @@ export function workflowModelKey(run: TaskRun, config: import('./db.ts').AppPers
     ids.add(node.config.finalAuditorModelSpecId);
   }
   const routes = Object.entries(config.modelRoutes ?? {}).filter(([id]) => ids.has(id));
-  return digest([run.id, config.credentials, config.customModels.filter(model => ids.has(model.id)), routes]);
+  return digest([run.id, config.credentials, config.customModels.filter(model => ids.has(model.id)), routes, projectContext]);
 }
 
 function nodeCache(run: TaskRun, sha: string, modelKey?: string): WorkflowRuntime['cache'] {
@@ -346,7 +346,7 @@ export function prepareNodeReplay(run: TaskRun, nodeId: string, sha: string, mod
   const current = nodeCache(run, sha, modelKey);
   if (!runtime || !cache || !current || cache.key !== current.key || cache.sha !== sha ||
     run.deliveryEvidence?.sha !== sha || digest(cache.outputs) !== digest(current.outputs)) {
-    throw new Error('节点缓存已失效，任务、模型、工作流或交付版本已变化。请启动新任务。');
+    throw new Error('节点缓存已失效，任务、项目上下文、模型、工作流或交付版本已变化。请启动新任务。');
   }
   const invalidated = current.targets[nodeId];
   if (!invalidated) throw new Error('请选择本轮已通过且可独立重跑的编码、校验或代码复核节点。');

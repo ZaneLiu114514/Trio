@@ -4934,3 +4934,38 @@ test('节点重跑只复用当前项目规则和引用文件内容一致的审�
   }
   await unchanged();
 });
+
+test('手动启动期间保存的新设置不被旧任务覆盖，任务仍使用启动时的选择', async context => {
+  const { app, db, gitMgr, root } = setup(context);
+  const repoPath = path.join(root, 'launch');
+  const old = db.saveConfig({ lastRepoPath: path.join(root, 'initial'),
+    defaultRoleBindings: createDefaultRoleBindings('dry_run_sim') });
+  const newDefaults = { ...old.defaultSwitches, maxAgentCallsPerRun: 8, enableAutoSopRouting: false, enableAutoFailover: false };
+  const next = path.join(root, 'other');
+  const start = gitMgr.createRunSandbox.bind(gitMgr);
+  const hook = context.mock.method(gitMgr, 'createRunSandbox', async (...args: Parameters<typeof start>) => {
+    const result = await start(...args);
+    db.saveConfig({ lastRepoPath: next, defaultSwitches: newDefaults, defaultTopology: 'scheme_b',
+      defaultRoleBindings: createDefaultRoleBindings('model') });
+    return result;
+  });
+  const { id } = await app.createAndStartRun({ repoPath, instruction: '修改按钮文案', topology: 'scheme_a',
+    roleBindings: old.defaultRoleBindings, switches: old.defaultSwitches, autoRoute: { fileCount: 1 } });
+  await app['pipelineStops'].get(id);
+  const after = db.getConfig();
+  assert.equal(after.lastRepoPath, next);
+  assert.deepEqual(after.defaultSwitches, newDefaults);
+  assert.equal(after.defaultRoleBindings.executor_lead.channel, 'model');
+  assert.equal(after.defaultTopology, 'scheme_b');
+  const run = db.getRun(id)!;
+  assert.equal(run.repoPath, repoPath);
+  assert.equal(run.roleBindings.executor_lead.channel, 'dry_run_sim');
+  assert.equal(run.switches.maxAgentCallsPerRun, old.defaultSwitches.maxAgentCallsPerRun);
+  hook.mock.restore();
+  const second = await app.createAndStartRun({ repoPath, instruction: '核对清单', topology: 'scheme_a',
+    roleBindings: old.defaultRoleBindings, switches: old.defaultSwitches,
+    workflowGraph: structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!) });
+  await app['pipelineStops'].get(second.id);
+  assert.equal(db.getConfig().lastRepoPath, repoPath);
+  assert.equal(db.getConfig().defaultRoleBindings.executor_lead.channel, 'dry_run_sim');
+});

@@ -104,7 +104,7 @@ function loadWorkflowLibrary(value: unknown): WorkflowGraph[] {
   return [...entries.values()];
 }
 
-function normalizeRoleBindings(
+export function normalizeRoleBindings(
   bindings?: Partial<Record<RoleSlotId, RoleBinding>>,
 ): Record<RoleSlotId, RoleBinding> {
   const channel = bindings?.reviewer_arch?.channel ?? bindings?.auditor_algo_core?.channel ?? 'model';

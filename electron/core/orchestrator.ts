@@ -12,9 +12,9 @@ import { EventEmitter } from 'node:events';
 import { isFailureAction, SopDiagnosisRequested, type DeliveryFailure, type FailureAction, type FailureHandler } from './deliveryFailure.ts';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { runCleanRoomDualCrossReview } from './crossReview.ts';
-import type { HubDatabase } from './db.ts';
+import { type HubDatabase, normalizeRoleBindings } from './db.ts';
 import { normalizeModelBinding } from './modelAliases.ts';
 import {
   applyStageConfigPatch,
@@ -380,15 +380,21 @@ export class ControlPlaneOrchestrator extends EventEmitter {
       throw error;
     });
 
-    // Remember user's preferred defaults (preserve existing lastRepoPath if ops run had blank repo)
-    const { defaultRoleBindings } = practice || params.rememberDefaults === false
-      ? { defaultRoleBindings: params.roleBindings } : this.db.saveConfig({
-      ...(hasExplicitRepo ? { lastRepoPath: effectiveRepoPath } : {}),
-      defaultTopology: params.topology,
-      defaultRoleBindings: params.roleBindings,
-      defaultSwitches: effectiveSwitches,
-      ...(params.stageConfig ? { defaultStageConfig: effectiveStageConfig } : {}),
-    });
+    // Keep the submitted bindings for this run. A slow launch may finish
+    // after the user saves a different project, channel or automation policy.
+    const defaultRoleBindings = normalizeRoleBindings(params.roleBindings);
+    if (!practice && params.rememberDefaults !== false) {
+      const current = this.db.getConfig();
+      const samePolicy = isDeepStrictEqual(current.defaultSwitches, config.defaultSwitches)
+        && isDeepStrictEqual(current.defaultStageConfig, config.defaultStageConfig);
+      this.db.saveConfig({
+        ...(hasExplicitRepo && current.lastRepoPath === config.lastRepoPath ? { lastRepoPath: effectiveRepoPath } : {}),
+        ...(current.defaultTopology === config.defaultTopology ? { defaultTopology: params.topology } : {}),
+        ...(isDeepStrictEqual(current.defaultRoleBindings, config.defaultRoleBindings) ? { defaultRoleBindings } : {}),
+        ...(samePolicy ? { defaultSwitches: effectiveSwitches } : {}),
+        ...(samePolicy && params.stageConfig ? { defaultStageConfig: effectiveStageConfig } : {}),
+      });
+    }
 
     const stageLabel =
       effectiveStageConfig.presetId !== 'custom'

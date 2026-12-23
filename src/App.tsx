@@ -369,7 +369,7 @@ export const App: React.FC = () => {
   };
 
   const handleLaunch = useCallback(async (explicitGraph?: WorkflowGraph) => {
-    if (!window.aiHub || !config) return;
+    if (!window.aiHub || !config || launching) return;
     if (!draftInstruction.trim()) {
       setBanner({ kind: 'error', text: '请输入研发任务或自动化运维指令。' });
       return;
@@ -390,11 +390,12 @@ export const App: React.FC = () => {
       });
       setRuns((prev) => prev.some((run) => run.id === created.id) ? prev : [created, ...prev]);
       setSelectedRunId(created.id);
-      setDraftInstruction('');
-      setSkipSop(false);
-      setAcceptance({ criteria: '', command: '' });
-      setDraftAttachments([]);
-      setDraftPinnedFiles([]);
+      // Routing and repository setup can finish after the next draft is started.
+      setDraftInstruction(current => current === draftInstruction ? '' : current);
+      setSkipSop(current => current === skipSop ? false : current);
+      setAcceptance(current => current === acceptance ? { criteria: '', command: '' } : current);
+      setDraftAttachments(current => current === draftAttachments ? [] : current);
+      setDraftPinnedFiles(current => current === draftPinnedFiles ? [] : current);
     } catch (err) {
       setBanner({
         kind: 'error',
@@ -403,7 +404,7 @@ export const App: React.FC = () => {
     } finally {
       setLaunching(false);
     }
-  }, [config, draftAttachments, selectedGraph, draftInstruction, draftPinnedFiles, draftRepoPath, routing, fileCount, skipSop, acceptance]);
+  }, [config, draftAttachments, selectedGraph, draftInstruction, draftPinnedFiles, draftRepoPath, routing, fileCount, skipSop, acceptance, launching]);
 
   const saveGraph = useCallback(async (draft: WorkflowGraph) => {
     const graph = CATALOG.some((template) => template.id === draft.id)

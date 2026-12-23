@@ -1004,6 +1004,81 @@ test('本机纯文本终审对全局和指定 MCP 使用同一检查，空范围
   assert.equal(fetch.mock.callCount(),2);
 });
 
+async function rendererFixture(entry: 'App' | 'SettingsModal', api: Record<string, unknown>, props = {}) {
+  const { createRequire } = await import('node:module');
+  const { build } = await import('esbuild');
+  const React = await import('react');
+  const bundle = await build({ entryPoints: [entry === 'App' ? 'src/App.tsx' : 'src/components/SettingsModal.tsx'],
+    platform: 'node', format: 'cjs', bundle: true, write: false, external: ['react', 'react-dom'],
+    loader: { '.css': 'empty' }, logLevel: 'silent', jsx: 'transform',
+    jsxFactory: 'capture', jsxFragment: 'Fragment', tsconfigRaw: { compilerOptions: { jsx: 'react' } } });
+  const widgets = new Map<string, any>(), state: any[] = [], effects: Function[] = [];
+  let cursor = 0, mounted = false;
+  const hooks = { ...React, useMemo: (f: Function) => f(), useCallback: (f: Function) => f,
+    useEffect: (f: Function) => { if (!mounted) effects.push(f); },
+    useState: (initial: any) => {
+      const i = cursor++;
+      if (!mounted) state[i] = typeof initial === 'function' ? initial() : initial;
+      return [state[i], (v: any) => { state[i] = typeof v === 'function' ? v(state[i]) : v; }];
+    } };
+  const capture = (type: any, attrs: any, ...children: any[]) => {
+    if (typeof type === 'function') widgets.set(type.name, attrs);
+    if (type === 'button') widgets.set(attrs?.role ?? children.filter(c => typeof c === 'string').join('').trim(), attrs);
+  };
+  const mod = { exports: {} as any };
+  const require = createRequire(import.meta.url);
+  new Function('module', 'exports', 'require', 'capture', 'Fragment', 'window', bundle.outputFiles[0].text)(
+    mod, mod.exports, (key: string) => key === 'react' ? hooks : require(key), capture, React.Fragment, { aiHub: api });
+  function show(name: string) {
+    cursor = 0;
+    widgets.clear();
+    mod.exports[entry](props);
+    assert.ok(widgets.has(name), name + ' in ' + [...widgets.keys()].join(', '));
+    return widgets.get(name);
+  }
+  mod.exports[entry](props);
+  mounted = true;
+  effects.forEach(f => f());
+  await new Promise(resolve => setImmediate(resolve));
+  return show;
+}
+
+test('启动回执只清理已发送的内容，保留等待期间的新任务输入', async t => {
+  const { db, dir } = local(t);
+  const config = db.saveConfig({ lastRepoPath: dir, activeWorkflowGraph: graphWith([]), workflowRouting: 'manual' });
+  let finish!: (run: any) => void;
+  const requests: any[] = [];
+  const show = await rendererFixture('App', {
+    getBootstrap: async () => ({ config, runs: [], allModels: [], builtinModels: [], cliStatuses: [] }),
+    onRunUpdated: () => {}, onTelemetry: () => {}, onAttentionNeeded: () => {}, onToastClicked: () => {},
+    createRun: (payload: any) => new Promise(resolve => { requests.push(payload); finish = resolve; }),
+  });
+  const composer = () => show('HeroComposer');
+  composer().onChangeInstruction('第一项');
+  composer().onLaunch();
+  const next = composer();
+  assert.ok(next.launching);
+  next.onChangeInstruction('第二项');
+  next.onChangeAttachments([{ name: 'sample.png' }]);
+  next.onChangePinnedFiles(['notes.md']);
+  next.onAcceptance({ criteria: '保留清单', command: '' });
+  assert.equal(requests[0].instruction, '第一项');
+  for (const id of ['first', 'next']) {
+    finish({ id, repoPath: dir, instruction: requests.at(-1).instruction, workflowGraph: config.activeWorkflowGraph });
+    await new Promise(resolve => setImmediate(resolve));
+    show('Sidebar').onNewTask();
+    const draft = composer();
+    const keep = id === 'first';
+    assert.equal(draft.instruction, keep ? '第二项' : '');
+    assert.deepEqual(draft.attachments, keep ? [{ name: 'sample.png' }] : []);
+    assert.deepEqual(draft.pinnedFiles, keep ? ['notes.md'] : []);
+    assert.equal(draft.acceptance.criteria, keep ? '保留清单' : '');
+    if (keep) draft.onLaunch();
+  }
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].instruction, '第二项');
+});
+
 test('历史任务画布和分享用原项目，切回新任务和库分享仍用草稿', async t => {
   const { db, dir } = local(t);
   const a = path.join(dir, 'A'), b = path.join(dir, 'B');
@@ -1016,39 +1091,10 @@ test('历史任务画布和分享用原项目，切回新任务和库分享仍�
   const draft = { ...graphWith([]), id:'draft' };
   const run = { id:'history', repoPath:a, workflowGraph:graph, instruction:'演练' };
   const config = db.saveConfig({ lastRepoPath:b, activeWorkflowGraph:draft, workflowRouting:'manual' });
-  const { createRequire } = await import('node:module');
-  const { build } = await import('esbuild');
-  const React = await import('react');
-  const bundle = await build({ entryPoints:['src/App.tsx'], platform:'node', format:'cjs', bundle:true, write:false,
-    external:['react', 'react-dom'], loader:{'.css':'empty'}, logLevel:'silent', jsx:'transform',
-    jsxFactory:'capture', jsxFragment:'Fragment', tsconfigRaw:{compilerOptions:{jsx:'react'}} });
-  // Record actual JSX props without mounting the Electron renderer. Only the
-  // initial effects run, later renders are driven by the captured callbacks.
-  const widgets = new Map<string, any>(), state:any[] = [], effects:any[] = [];
-  let cursor = 0, mounted = false;
-  const hooks = { ...React, useMemo:(f:Function)=>f(), useCallback:(f:Function)=>f,
-    useEffect:(f:Function)=>{ if (!mounted) effects.push(f); },
-    useState:(initial:any)=>{
-      const i = cursor++;
-      if (!mounted) state[i] = typeof initial==='function' ? initial() : initial;
-      return [state[i], (v:any)=>{ state[i] = typeof v==='function' ? v(state[i]) : v; }];
-    } };
-  const capture = (type:any, props:any) => { if (typeof type === 'function') widgets.set(type.name, props); };
-  const win = { aiHub:{ getBootstrap:async()=>({config, runs:[run], allModels:[], builtinModels:[], cliStatuses:[]}),
-    onRunUpdated:()=>{}, onTelemetry:()=>{}, onAttentionNeeded:()=>{}, onToastClicked:()=>{} } };
-  const mod = {exports:{} as any};
-  const require = createRequire(import.meta.url);
-  new Function('module', 'exports', 'require', 'capture', 'Fragment', 'window', bundle.outputFiles[0].text)(
-    mod, mod.exports,(key:string)=>key==='react'?hooks:require(key), capture, React.Fragment, win);
-  function show(name: string) {
-    cursor=0; widgets.clear(); mod.exports.App();
-    assert.ok(widgets.has(name), [...widgets.keys()].join(', '));
-    return widgets.get(name);
-  }
-  mod.exports.App();
-  mounted = true;
-  effects.forEach(f=>f());
-  await new Promise(resolve=>setImmediate(resolve));
+  const show = await rendererFixture('App', {
+    getBootstrap: async () => ({ config, runs: [run], allModels: [], builtinModels: [], cliStatuses: [] }),
+    onRunUpdated: () => {}, onTelemetry: () => {}, onAttentionNeeded: () => {}, onToastClicked: () => {},
+  });
   show('Sidebar').onSelectRun(run.id);
   show('ThreadTimeline').onOpenWorkflowSplit();
   const canvas = show('WorkflowCanvas');

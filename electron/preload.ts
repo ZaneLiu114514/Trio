@@ -195,6 +195,7 @@ const api = {
   tryNodeScript: (...args: Parameters<AiHubApi['tryNodeScript']>) => ipcRenderer.invoke('hub:try-node-script', ...args),
   importNodeSkill: (markdown: string) => ipcRenderer.invoke('hub:import-node-skill', markdown),
   deleteNodeSkill: (id: string) => ipcRenderer.invoke('hub:delete-node-skill', id),
+  probeMcpTools: (draft: Parameters<AiHubApi['probeMcpTools']>[0]) => ipcRenderer.invoke('hub:probe-mcp-tools', draft),
   listMcpTools: (serverId?: string): Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }> =>
     ipcRenderer.invoke('hub:list-mcp-tools', serverId),
   exportPrBundle: (runId: string): Promise<PrBundleResult> =>

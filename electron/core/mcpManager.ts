@@ -570,4 +570,15 @@ export class McpClientManager {
   }
 }
 
+// Drafts can reuse an active server's id with a different transport or URL.
+// A settings probe must not interrupt that session or keep a new one alive.
+export async function probeMcpTools(draft: McpServerConfig[]) {
+  const probe = new McpClientManager();
+  try {
+    return await probe.listAllTools(draft);
+  } finally {
+    probe.closeAll();
+  }
+}
+
 export const mcpManager = new McpClientManager();

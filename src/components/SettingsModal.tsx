@@ -351,14 +351,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleProbeMcpTools = async () => {
-    if (!window.aiHub?.listMcpTools || probingMcp) return;
+    if (!window.aiHub?.probeMcpTools || probingMcp) return;
     setProbingMcp(true);
     setMcpProbeError(null);
     try {
-      if (window.aiHub.saveConfig) {
-        await window.aiHub.saveConfig({ mcpServers });
-      }
-      const res = await window.aiHub.listMcpTools();
+      const res = await window.aiHub.probeMcpTools(mcpServers);
       setMcpStatuses(res.statuses || []);
       setMcpTools(res.tools || []);
     } catch (err) {
@@ -1305,6 +1302,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
               </div>
 
+              <p className="text-xs text-zinc-400">探测会连接当前勾选的服务。点击「保存并刷新环境」后，设置才会应用到任务。</p>
               {/* Configured MCP Server List */}
               {mcpServers.length === 0 ? (
                 <div className="px-4 py-6 rounded-xl bg-[#0e0e11] border border-white/[0.06] text-center text-[11.5px] text-zinc-500">

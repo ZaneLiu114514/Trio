@@ -271,6 +271,7 @@ export interface AiHubApi {
   tryNodeScript: (id: string, digest: string, script: string, args: string[], input: string) => Promise<string | undefined>;
   importNodeSkill: (markdown: string) => Promise<NodeSkill>;
   deleteNodeSkill: (id: string) => Promise<void>;
+  probeMcpTools: (draft: McpServerConfig[]) => Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }>;
   listMcpTools: (serverId?: string) => Promise<{ tools: McpToolInfo[]; statuses: McpServerStatus[] }>;
   exportPrBundle: (runId: string) => Promise<PrBundleResult>;
   publishPr: (runId: string) => Promise<PrBundleResult | null>;

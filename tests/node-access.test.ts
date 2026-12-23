@@ -14,7 +14,7 @@ import { activeModelNodes } from '../electron/core/graphEngine.ts';
 import { installSkill, nodeScriptTools, runSkill, removeSkillPackage } from '../electron/core/skillRuntime.ts';
 import { applySharedResources, collectShareResources } from '../electron/core/shareResources.ts';
 import { importSkillPackage, readSkillDirectory, validateFiles } from '../electron/core/skillPackage.ts';
-import { mcpManager } from '../electron/core/mcpManager.ts';
+import { mcpManager, probeMcpTools } from '../electron/core/mcpManager.ts';
 import { checkNodeAccess, importNodeSkill, nodeSkillCatalog, nodeSkillPrompt } from '../electron/core/nodeAccess.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import { matchWorkflowSop, parseSkillMarkdownToSop, sopProjectKey } from '../electron/core/sopEngine.ts';
@@ -631,6 +631,7 @@ async function httpMcpFixture(t: TestContext, respond: (
   const server: McpServerConfig = { id:'local', name:'local', enabled:true, transport:'http',
     url:'http://127.0.0.1:' + address.port + '/mcp' };
   return {
+    server,
     call: () => mcpManager.callTool([server], 'mcp__local__lookup', {}),
     list: () => mcpManager.listServerTools(server),
   };
@@ -1042,6 +1043,57 @@ async function rendererFixture(entry: 'App' | 'SettingsModal', api: Record<strin
   await new Promise(resolve => setImmediate(resolve));
   return show;
 }
+
+test('MCP 设置探测只访问草稿，探测失败或取消不保存，明确保存后生效', async t => {
+  const { db } = local(t);
+  let initialized = 0;
+  const { server } = await httpMcpFixture(t, ({ id, method }, res) => {
+    if (method === 'notifications/initialized') return void res.writeHead(202).end();
+    if (method === 'initialize') initialized++;
+    const result = method === 'tools/list' ? { tools: [{ name: 'list_draft' }] } : {};
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+  const config = db.saveConfig({ mcpServers: [{ ...server, enabled: false }] });
+  let saved = 0, closed = 0, failed = false;
+  let result: Awaited<ReturnType<typeof mcpManager.listAllTools>> | undefined;
+  let pending!: Promise<void>;
+  const onSave = async (data: Parameters<typeof db.saveConfig>[0]) => {
+    db.saveConfig(data);
+    saved++;
+  };
+  const probe = (draft: McpServerConfig[]) => {
+    const request = (async () => {
+      if (failed) throw new Error('模拟探测失败');
+      return probeMcpTools(draft);
+    })();
+    pending = request.then(value => { result = value; }, () => {});
+    return request;
+  };
+  const open = () => rendererFixture('SettingsModal', {
+    saveConfig: onSave, listMcpTools: () => probe(db.getConfig().mcpServers), probeMcpTools: probe,
+  }, { config, initialTab: 'mcp', builtinModels: [], cliStatuses: [], onSave, onClose: () => { closed++; } });
+  for (const failure of [true, false]) {
+    failed = failure;
+    const show = await open();
+    assert.equal(show('switch')['aria-checked'], false);
+    show('switch').onClick();
+    show('探测已挂载 MCP 工具').onClick();
+    await pending;
+    assert.equal(show('switch')['aria-checked'], true);
+    show('取消').onClick();
+    assert.equal(saved, 0);
+    assert.equal(db.getConfig().mcpServers[0].enabled, false);
+  }
+  assert.equal(closed, 2);
+  assert.equal(result?.tools[0]?.toolName, 'list_draft');
+  const show = await open();
+  show('switch').onClick();
+  await show('保存并刷新环境').onClick();
+  assert.equal(saved, 1);
+  assert.equal(db.getConfig().mcpServers[0].enabled, true);
+  await mcpManager.listServerTools(server);
+  assert.equal(initialized, 2, '探测不能占用或替换任务的 MCP 会话');
+});
 
 test('启动回执只清理已发送的内容，保留等待期间的新任务输入', async t => {
   const { db, dir } = local(t);

@@ -14,7 +14,7 @@ import { cliLaunch } from './core/platform.ts';
 import type { AppPersistedConfig, HubDatabase } from './core/db.ts';
 import type { FailureAction, FailurePolicy } from './core/deliveryFailure.ts';
 import { BUILTIN_MODELS, ROLE_SLOT_META, TOPOLOGY_PRESETS } from './core/defaults.ts';
-import { mcpManager } from './core/mcpManager.ts';
+import { mcpManager, probeMcpTools } from './core/mcpManager.ts';
 import { importNodeSkill } from './core/nodeAccess.ts';
 import { installSkill, removeSkillPackage, runSkill } from './core/skillRuntime.ts';
 import { importSkillPackage, readSkillDirectory, skillPackages } from './core/skillPackage.ts';
@@ -919,6 +919,8 @@ export function registerIpcHandlers(params: {
     await removeSkillPackage(db,id);
     db.deleteNodeSkill(id);
   });
+
+  ipcMain.handle('hub:probe-mcp-tools', (_event, draft: AppPersistedConfig['mcpServers']) => probeMcpTools(draft));
 
   ipcMain.handle('hub:list-mcp-tools', async (_event, serverId?: string) => {
     const servers = db.getConfig().mcpServers || [];

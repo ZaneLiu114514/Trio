@@ -73,6 +73,10 @@ export function ModelHub({ initial, settings, builtin, credentials, statuses, on
   const [busy,setBusy] = useState<''|'discover'|'probe'|'save'>('');
   const check = useRef<AbortController | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
+  const discovery = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (items.length > 0 && !busy) discovery.current?.scrollIntoView({block:'start'});
+  },[items,busy]);
   const editing = library.services.find(s => s.id === service.id);
   const sources = library.services.filter(s => !!s.local === local);
   const connection: Connection = cli ? { driver } : { service };
@@ -251,7 +255,7 @@ export function ModelHub({ initial, settings, builtin, credentials, statuses, on
                 <span className="text-zinc-500">{editing ? '修改会影响所有引用此服务的模型' : '仅向你信任的地址发送密钥'}</span></div>
               {local && <label className="flex items-center gap-2"><input type="checkbox" checked={tools} onChange={e => setTools(e.target.checked)}/>允许新增本机模型调用工具（写入项目需要）</label>}
             </>}
-            {status && <p role="status" className="break-all text-emerald-300">{status}</p>}
+            {status && <p ref={discovery} role="status" className="scroll-mt-3 break-all text-emerald-300">{status}</p>}
             {!!items.length && <div className="space-y-2">
               <div className="flex items-center gap-2"><input className={field} placeholder="搜索可用模型" value={query} onChange={e => setQuery(e.target.value)}/>
                 <select className={field + ' max-w-36'} aria-label="厂商筛选" value={family} onChange={e => setFamily(e.target.value)}>

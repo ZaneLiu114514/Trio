@@ -16,6 +16,13 @@ import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG, makeWorkflowNode, MA
 import { assertRunnableWorkflow, executeWorkflowGraphRun, workflowConflictTurns } from '../electron/core/graphEngine.ts';
 import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 
+async function initTestRepository(directory: string) {
+  await runGit(['init', '-b', 'main'], directory);
+  await runGit(['config', '--local', 'user.name', 'Trio Test'], directory);
+  await runGit(['config', '--local', 'user.email', 'trio@example.invalid'], directory);
+  await runGit(['config', '--local', 'commit.gpgSign', 'false'], directory);
+}
+
 function setup(context: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-experience-'));
   const db = new HubDatabase(':memory:');
@@ -1376,7 +1383,7 @@ test('项目误选 Git 子目录时不初始化父仓，旧记录也不能覆盖
   const repo = path.join(root, 'parent');
   const nested = path.join(repo, 'nested');
   fs.mkdirSync(nested, { recursive: true });
-  await runGit(['init', '-b', 'main'], repo);
+  await initTestRepository(repo);
   fs.writeFileSync(path.join(repo, '.gitignore'), 'sample-cache.txt\n');
   fs.writeFileSync(path.join(repo, 'sample-cache.txt'), 'local stash');
   await assert.rejects(gitMgr.createRunSandbox(nested, 'nested-start'), /仓库根目录/);
@@ -2605,7 +2612,7 @@ test('单文件差异区分同名路径及重命名，不受 Git 颜色和路径
   new Function('module', 'exports', 'require', bundle.outputFiles[0].text)(mod, mod.exports, createRequire(import.meta.url));
   const repo = path.join(root, 'diff');
   fs.mkdirSync(path.join(repo, 'version b'), { recursive: true });
-  await runGit(['init', '-b', 'main'], repo);
+  await initTestRepository(repo);
   const write = (file: string, value: string) => fs.writeFileSync(path.join(repo, file), value + '\n');
   write('readme.txt', 'root-before');
   write('version b/readme.txt', 'nested-before');
@@ -2649,7 +2656,7 @@ test('已有 Node 测试的断言更改不能证明回归修复，业务名称�
   for (const changeTest of [true, false]) {
     const repoPath = path.join(root, changeTest ? 'change-test' : 'fix-cart');
     fs.mkdirSync(path.join(repoPath, 'src'), { recursive: true });
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     fs.writeFileSync(path.join(repoPath, 'cart.js'), 'exports.total = 1;\n');
     fs.writeFileSync(path.join(repoPath, 'test-cart.js'), check(2));
     for (const name of ['latest.ts', 'contest.ts']) fs.writeFileSync(path.join(repoPath, 'src', name), 'before');
@@ -3247,7 +3254,7 @@ test('修改已有 Cypress 或直接指定的验收脚本不能以原版失败�
     }
   };
   put(repoPath, 2);
-  await runGit(['init', '-b', 'main'], repoPath);
+  await initTestRepository(repoPath);
   fs.writeFileSync(path.join(repoPath, 'cart.js'), 'module.exports = 1;\n');
   const base = await gitMgr.commitAll(repoPath, 'test(git): 建立回归断言');
   context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -3289,7 +3296,7 @@ test('验收命令带解释器选项或 npm 脚本时保护原验收入口', asy
     put(repoPath, 2);
     fs.writeFileSync(path.join(repoPath, 'package.json'), JSON.stringify({name:'cart',private:true,
       scripts: { test: 'npm run regression', regression: 'node --no-warnings "./scripts/cart check.cjs"' } }));
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     fs.writeFileSync(path.join(repoPath, 'cart.js'), 'module.exports = 1;\n');
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立回归断言');
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -3414,7 +3421,7 @@ test('npm 子目录与工作区验收保护按实际启动目录解析脚本', a
     fs.writeFileSync(path.join(repoPath, 'package.json'), JSON.stringify({name:'cart',private:true,workspaces:['ui']}));
     fs.writeFileSync(path.join(repoPath, 'ui/package.json'), JSON.stringify({name:'web-check',private:true,
       scripts: { test: shared ? 'node "../scripts/cart check.cjs"' : 'node "./scripts/cart check.cjs"' } }));
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     fs.writeFileSync(path.join(repoPath, 'cart.js'), 'module.exports = 1;\n');
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立回归断言');
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -3499,7 +3506,7 @@ test('通配符选择的现有验收脚本不可变更断言后自动合入', as
     put(repoPath, 2);
     if (mode === 'package') fs.writeFileSync(path.join(repoPath, 'package.json'),
       JSON.stringify({ name:'cart', private:true, scripts:{ test:'node --test "checks/**/*.cjs"' } }));
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     fs.writeFileSync(path.join(repoPath, 'cart.js'), 'module.exports = 1;\n');
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立回归断言');
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -3547,7 +3554,7 @@ test('省略后缀及间接加载的断言文件不能作为被修改后的验�
     put(repoPath, 2);
     fs.writeFileSync(path.join(repoPath, 'check.js'), "module.exports = require('node:assert');");
     fs.writeFileSync(path.join(repoPath, 'run.cjs'), "require('./tools/' + 'verify');");
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     fs.writeFileSync(path.join(repoPath, 'cart.js'), 'module.exports = 1;\n');
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立回归断言');
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -3699,7 +3706,7 @@ test('模块入口和独立选项取值不能掩盖验收脚本的变化', async
     fs.writeFileSync(path.join(repoPath, 'run.py'), 'from tools import check\n');
     fs.writeFileSync(path.join(repoPath, 'total.txt'), '1');
     put(repoPath, 2);
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立验收样本');
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
       if (mode === 'normal') fs.writeFileSync(path.join(opts.cwd, 'total.txt'), '2');
@@ -3728,7 +3735,7 @@ test('主线更新已剔除文件后自动变基只重放保留的交付内容',
   const { app, root, gitMgr, wait, db } = setup(context);
   const repoPath = path.join(root, 'discard-rebase');
   fs.mkdirSync(repoPath);
-  await runGit(['init', '-b', 'main'], repoPath);
+  await initTestRepository(repoPath);
   const write = (cwd: string, name: string, value: string) => fs.writeFileSync(path.join(cwd, name), value + '\n');
   const draft = (cwd: string) => fs.readFileSync(path.join(cwd, 'draft.txt'), 'utf8').trim();
   write(repoPath, 'draft.txt', 'original');
@@ -3851,7 +3858,7 @@ test('包管理器允许选项独立取值时仍核对原验收入口', async co
       cycle: 'npm --loglevel warn run validate' } }));
     fs.writeFileSync(path.join(repoPath, 'cart.cjs'), 'module.exports = 1;\n');
     fs.writeFileSync(path.join(repoPath, file), "if (require('../cart.cjs') !== 2) process.exit(1);\n");
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立已有验收入口');
     const fix = mode === 'normal';
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -3986,7 +3993,7 @@ test('运行检查模块的方法不能绕过已有验收脚本核对', async co
     fs.writeFileSync(path.join(repoPath, file), mode === 'wrapper'
       ? "exports.run = () => { process.exitCode = (require('../cart.cjs') === 2 ? 0 : 1); };\n"
       : "exports.run = () => { throw Error('wrong count'); };\n");
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立已有验收入口');
     const fix = mode === 'normal';
     const agent = context.mock.method(app as any, 'invokeRunAgent', async (_id: string, opts: { cwd: string }) => {
@@ -4068,7 +4075,7 @@ test('嵌套命令解释器中的验收脚本变更不能自动合入', async co
   fs.mkdirSync(path.join(repoPath,'qa'),{recursive:true});
   fs.writeFileSync(path.join(repoPath,'total.txt'),'1\n');
   fs.writeFileSync(path.join(repoPath,file),check(2),{mode:0o755});
-  await runGit(['init','-b','main'],repoPath);
+  await initTestRepository(repoPath);
   const base = await gitMgr.commitAll(repoPath,'test(git): 建立命令解释器验收样本');
   context.mock.method(app as any,'invokeRunAgent',async (_id:string,opts:{cwd:string}) => {
     fs.writeFileSync(path.join(opts.cwd,file),check(1));
@@ -4131,7 +4138,7 @@ test('验收入口以原提交和实际校验为准，覆盖间接脚本及其�
   const { root, gitMgr, app, db } = setup(context);
   const repoPath = path.join(root,'inputs');
   fs.mkdirSync(path.join(repoPath,'jobs'), { recursive:true });
-  await runGit(['init','-b','main'],repoPath);
+  await initTestRepository(repoPath);
   const write = (cwd:string,file:string,value:string) => fs.writeFileSync(path.join(cwd,file),value+'\n');
   const seed = (file:string,value:string) => write(repoPath,file,value);
   seed('cart.cjs','module.exports = 1;');
@@ -4392,7 +4399,7 @@ test('复验生成的新文件仍受原节点只读、允许和禁止写入范�
   for (const mode of ['allow','deny','readonly','valid']) {
     const repoPath = path.join(root,mode);
     fs.mkdirSync(repoPath);
-    await runGit(['init','-b','main'],repoPath);
+    await initTestRepository(repoPath);
     const report = mode === 'valid' ? 'src/summary.txt' : 'summary.txt';
     fs.writeFileSync(path.join(repoPath,'summarize.cjs'),"const fs=require('node:fs'); if (fs.existsSync('build-index.txt')) fs.writeFileSync('" + report + "', 'summary');");
     fs.writeFileSync(path.join(repoPath,'index.cjs'),"require('node:fs').writeFileSync('build-index.txt','index');");
@@ -4445,7 +4452,7 @@ test('从子目录上溯到最近的包清单，保护原验收入口并允许�
       put(repoPath, dir + 'cart.cjs', 'module.exports = 1;\n');
     }
     put(repoPath, subdir + '/page.js', 'export {};\n');
-    await runGit(['init', '-b', 'main'], repoPath);
+    await initTestRepository(repoPath);
     const base = await gitMgr.commitAll(repoPath, 'test(git): 建立多层项目');
     const command = 'cd "' + subdir + '"' + (process.platform === 'win32' ? '; ' : ' && ') + 'npm test';
     const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);

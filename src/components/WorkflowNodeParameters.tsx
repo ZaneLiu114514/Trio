@@ -1,4 +1,5 @@
 import { THINKING_LEVEL_PRESETS } from '../../electron/core/types.ts';
+import { addModelValue, useModelAccess } from './ModelAccess';
 import { CUSTOM_INPUTS, CUSTOM_INPUT_SOCKETS, EXECUTION_ROLES, MAX_HUMAN_PROMPT, MAX_VERIFICATION_COMMANDS, MAX_VERIFICATION_LENGTH,
   WORKFLOW_NODES, WORKFLOW_PORTS, executionKind, getNodeSockets,
   type WorkflowNode, type WorkflowNodeConfig, type WorkflowPortType, type ExecutionRole, type CustomInput } from '../../electron/core/workflowGraph.ts';
@@ -14,6 +15,7 @@ const focusOptions = [
 export function NodeParameters({ node, models, repoPath, change, rename }: { node: WorkflowNode; models: ModelSpec[]; repoPath: string;
   change: (patch: Partial<WorkflowNodeConfig>) => void; rename: (title: string) => void }) {
   const c = node.config;
+  const connect = useModelAccess();
   const kind = executionKind(node);
   const ports = getNodeSockets(node).inputs.map((p) => p.id as CustomInput);
   const defaults = WORKFLOW_NODES[kind === 'advisor' ? 'custom_agent' : kind].config;
@@ -63,10 +65,12 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
       {modelConfig && (!final || c.enableFinalAudit) && <>
         <label className="wf-field">模型<select value={modelId ?? ''} onChange={(e) => {
           const id = e.target.value;
-          change({ [final ? 'finalAuditorModelSpecId' : 'modelSpecId']: id, customModelOverride: undefined });
+          const pick = (value: string) => change({ [final ? 'finalAuditorModelSpecId' : 'modelSpecId']: value, customModelOverride: undefined });
+          if (id === addModelValue) connect(pick); else pick(id);
         }}>
           {!models.some((m) => m.id === modelId) && <option value={modelId ?? ''}>{local ? '待绑定本地模型' : modelId || '继承会话'}</option>}
           {models.map((m) => <option key={m.id} value={m.id}>{m.displayName}</option>)}
+          <option value={addModelValue}>＋ 接入其他模型</option>
         </select></label>
         <label className="wf-field">执行方式<select value={channel === 'dry_run_sim' ? channel : channel ? 'model' : ''} onChange={(e) => {
           const channel = (e.target.value || undefined) as WorkflowNodeConfig['channel'];

@@ -5,6 +5,9 @@ import { canonicalModelId } from '../../electron/core/modelAliases.ts';
 import { availableRouters, resolveRoutes, validModelRoutes } from '../../electron/core/routingModels.ts';
 import type { ModelRoutes } from '../../electron/core/types.ts';
 import { ModelRouteSettings } from './ModelRouteSettings';
+import { ModelHub } from './ModelHub';
+import { addModelValue, type AccessPage } from './ModelAccess';
+import { emptyLibrary } from '../../electron/core/modelServices.ts';
 import { UpdatePanel } from './UpdatePanel';
 import type { UpdateState } from '../../electron/core/updater.ts';
 import {
@@ -147,9 +150,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [customModels, setCustomModels] = useState<ModelSpec[]>([...config.customModels]);
   const [routingModelId, setRoutingModelId] = useState(config.routingModelId ?? 'neon');
   const [modelRoutes, setModelRoutes] = useState<ModelRoutes>(config.modelRoutes ?? {});
+  const [library, setLibrary] = useState(config.modelLibrary ?? emptyLibrary());
+  const [hub,setHub] = useState<{page:AccessPage; pick?:(id:string) => void}>();
   const [saveError, setSaveError] = useState('');
   const models = [...builtinModels, ...customModels];
-  const routers = availableRouters(models, creds, modelRoutes);
+  const routers = availableRouters(models, creds, modelRoutes, library);
   const router = routers.find(model => model.id === routingModelId);
   const cloud = routers.filter(model => model.vendor !== 'local');
   const [wakeShortcut, setWakeShortcut] = useState(config.globalWakeShortcut ?? 'Alt+Shift+Space');
@@ -547,7 +552,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSave = async () => {
     setSaveError('');
-    try { validModelRoutes(models, modelRoutes); }
+    try { validModelRoutes(models, modelRoutes, library); }
     catch (error) {
       setActiveTab('channels');
       setSaveError(error instanceof Error ? error.message : '请检查模型的通道配置。');
@@ -557,7 +562,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await onSave({
         credentials: creds,
-        customModels, modelRoutes,
+        customModels, modelRoutes, modelLibrary:library,
         routingModelId: routingModelId === 'neon' ? 'neon' : router?.id ?? '',
         minimizeToTray,
         globalWakeShortcut: wakeShortcut.trim(),
@@ -625,7 +630,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="flex-1 overflow-y-auto p-5 space-y-6">
           {activeTab === 'channels' && (
             <>
-              <ModelRouteSettings models={models} credentials={creds} routes={modelRoutes}
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <button type="button" className="rounded-lg bg-emerald-300 px-3 py-2 font-semibold text-zinc-950"
+                  onClick={() => setHub({page:'api'})}>＋ 添加模型服务</button>
+                <button type="button" className="text-emerald-300 hover:underline" onClick={() => setHub({page:'manage'})}>管理全部模型与能力档案</button>
+              </div>
+              <ModelRouteSettings models={models} credentials={creds} routes={modelRoutes} library={library}
+                onConnect={pick => setHub({page:'api',pick})}
+                onFailover={(id,failover) => setLibrary({ ...library,profiles:{ ...library.profiles,[id]:{ ...library.profiles[id],failover } } })}
                 onChange={next => { setModelRoutes(next); setSaveError(''); }} />
               <ChannelTestPanel credentials={creds} models={builtinModels} />
               <div className="space-y-3">
@@ -1647,7 +1659,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <label className="block space-y-2 rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-zinc-300">
                   智能路由
                   <select aria-label="智能路由模型" className="block w-full rounded-lg bg-zinc-900 p-2" value={routingModelId}
-                    onChange={event => setRoutingModelId(event.target.value)}>
+                    onChange={event => event.target.value === addModelValue ? setHub({page:'api',pick:setRoutingModelId}) : setRoutingModelId(event.target.value)}>
                     <option value="neon">Gemini Neon（默认）</option>
                     <option value="">关闭模型分类，仅用离线规则</option>
                     <optgroup label="云端模型">
@@ -1658,9 +1670,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {routers.filter(model => model.vendor === 'local').map(model =>
                         <option key={model.id} value={model.id}>{model.displayName}</option>)}
                     </optgroup>
+                    <option value={addModelValue}>＋ 接入其他模型</option>
                   </select>
                   {router && router.vendor !== 'local' && <span role="status" className="block text-amber-200">
-                    {resolveRoutes(router, creds, modelRoutes).filter(item => item.kind !== 'cli' || router.preferredCliDriver !== 'custom_cli')
+                    {resolveRoutes(router, creds, modelRoutes,library).filter(item => item.kind !== 'cli' || item.model.preferredCliDriver !== 'custom_cli')
                       .map(item => item.kind === 'api' ? new URL(item.base).host : item.label).join(' → ')}
                     <br/>脱敏需求及公开验收条件将按此顺序发送，可能产生 API 费用。请勿输入敏感内容。
                   </span>}
@@ -1676,10 +1689,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       >
                         <div className="flex items-center gap-2 flex-wrap min-w-0">
                           <span className="font-medium text-zinc-100">{m.displayName}</span>
-                          <span className="font-mono-code text-[11px] text-zinc-500">({m.vendor === 'local' ? m.customBaseUrl : m.id})</span>
+                          <span className="font-mono-code text-[11px] text-zinc-500">({m.managed ? m.apiModelId : m.vendor === 'local' ? m.customBaseUrl : m.id})</span>
                           <span className="text-[10.5px] text-zinc-500">
                             {m.vendor === 'local' ? m.localTools ? '本机 · 可调用工具' : '本机 · 只读文本'
-                              : `${m.vendor} · ${m.preferredCliDriver} · think:${m.defaultThinking}${m.customBaseUrl ? ' · 独立URL' : ''}`}
+                              : m.managed ? '按服务管理' : `${m.vendor} · ${m.preferredCliDriver} · think:${m.defaultThinking}${m.customBaseUrl ? ' · 独立URL' : ''}`}
                           </span>
                         </div>
                         <button
@@ -1784,9 +1797,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           )}
         </div>
 
+        {hub && <ModelHub initial={hub.page} settings={{ customModels,modelRoutes,modelLibrary:library }}
+          builtin={builtinModels} credentials={creds} statuses={cliStatuses} inSettings onClose={() => setHub(undefined)}
+          onApply={async (next,ids) => {
+            setCustomModels(next.customModels);
+            setModelRoutes(next.modelRoutes ?? {});
+            setLibrary(next.modelLibrary ?? emptyLibrary());
+            if (ids[0]) hub.pick?.(ids[0]);
+          }}/>}
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-white/[0.07] flex items-center justify-end gap-2 shrink-0">
-          {saveError && <span role="alert" className="mr-auto text-xs text-red-300">{saveError}</span>}
+          {saveError && <span role="alert" data-save-error className="mr-auto text-xs text-red-300">{saveError}</span>}
           <button
             type="button"
             onClick={onClose}

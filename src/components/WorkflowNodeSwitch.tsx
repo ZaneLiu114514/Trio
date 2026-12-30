@@ -1,4 +1,5 @@
 import { Check, SlidersHorizontal, X, Zap } from 'lucide-react';
+import { useModelAccess } from './ModelAccess';
 import type { CSSProperties } from 'react';
 import { WORKFLOW_NODES, type WorkflowNode, type WorkflowNodeConfig } from '../../electron/core/workflowGraph.ts';
 import type { ModelSpec } from '../types/ipc';
@@ -78,6 +79,7 @@ export function WorkflowNodeSwitch({ node, models, style, onChange, onToggleBypa
 }) {
   const fields = modelFields(node);
   const local = fields && node.config[fields.model]?.startsWith('local:');
+  const connect = useModelAccess();
   return (
     <aside className="wf-node-switch" data-node-switch-menu style={style} aria-label={`${node.title}快捷切换`}>
       <header><strong className="truncate">{node.title}</strong><button type="button" title="关闭节点菜单" onClick={onClose}><X size={15} /></button></header>
@@ -91,6 +93,8 @@ export function WorkflowNodeSwitch({ node, models, style, onChange, onToggleBypa
               {node.config[fields.model] === model.id && <Check size={14} />}
             </button>
           ))}
+          <button type="button" className="wf-menu-row" onClick={() => connect(id =>
+            onChange({ [fields.model]: id, customModelOverride: undefined }))}>＋ 接入其他模型</button>
         </div>
         <div className="wf-switch-label">执行方式</div>
         <div className="wf-switch-grid">

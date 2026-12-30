@@ -381,7 +381,7 @@ export function registerIpcHandlers(params: {
 
   ipcMain.handle('hub:list-local-models', (_event, url: string, key?: string) => listLocalModels(url, key));
   ipcMain.handle('hub:probe-clis', async () => {
-    return probeAllClis(db);
+    return isSmokeTest ? [] : probeAllClis(db);
   });
 
   const checks = new Map<string, AbortController>();
@@ -472,7 +472,7 @@ export function registerIpcHandlers(params: {
 
   ipcMain.handle('hub:get-bootstrap', async () => {
     const config = db.getConfig();
-    const cliStatuses = await probeAllClis(db);
+    const cliStatuses = isSmokeTest ? [] : await probeAllClis(db);
     return {
       config,
       builtinModels: BUILTIN_MODELS,

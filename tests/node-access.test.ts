@@ -1016,6 +1016,11 @@ async function rendererFixture(entry: 'App' | 'SettingsModal', api: Record<strin
   const widgets = new Map<string, any>(), state: any[] = [], effects: Function[] = [];
   let cursor = 0, mounted = false;
   const hooks = { ...React, useMemo: (f: Function) => f(), useCallback: (f: Function) => f,
+    useRef: (initial: unknown) => {
+      const i = cursor++;
+      if (!mounted) state[i] = {current:initial};
+      return state[i];
+    },
     useEffect: (f: Function) => { if (!mounted) effects.push(f); },
     useState: (initial: any) => {
       const i = cursor++;

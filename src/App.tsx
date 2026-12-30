@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Bell, X } from 'lucide-react';
 import { HeroComposer } from './components/HeroComposer';
+import { ModelHub } from './components/ModelHub';
+import { modelBudget } from '../electron/core/modelBudget.ts';
+import { ModelAccess, ModelShelf, singleModelGraph, type AccessPage } from './components/ModelAccess';
 import { WelcomePanel } from './components/WelcomePanel';
 import { DeliveryFailureCard } from './components/DeliveryFailureCard';
 import { InspectorDrawer } from './components/InspectorDrawer';
@@ -38,6 +41,7 @@ import type {
 export const App: React.FC = () => {
   const [ready, setReady] = useState(false);
   const [welcome, setWelcome] = useState(false);
+  const [modelHub,setModelHub] = useState<{ page:AccessPage; pick?:(id:string) => void }>();
   const [skipSop, setSkipSop] = useState(false);
   const dismissWelcome = () => {
     localStorage.setItem('trio.welcome.seen', '1');
@@ -138,6 +142,9 @@ export const App: React.FC = () => {
         if (!mounted) return;
         setConfig(boot.config);
         setWelcome(!boot.runs.length && !boot.config.lastRepoPath && !boot.config.activeWorkflowGraph
+          && !boot.config.customModels.length && !boot.config.modelLibrary?.services.length
+          && !Object.keys(boot.config.modelRoutes ?? {}).length
+          && !Object.entries(boot.config.credentials).some(([key,value]) => key.endsWith('ApiKey') && value)
           && !localStorage.getItem('trio.welcome.seen'));
         if (boot.config.activeWorkflowGraph) setDraftGraph(boot.config.activeWorkflowGraph);
         setRouting(boot.config.workflowRouting ?? (boot.config.activeWorkflowGraph ? 'manual' : 'auto'));
@@ -248,7 +255,7 @@ export const App: React.FC = () => {
     attachments: draftAttachments.length, fileCount, budget: config?.defaultSwitches.maxAgentCallsPerRun }),
     [draftInstruction, acceptance.criteria, acceptance.privateCriteria, draftPinnedFiles, draftAttachments.length, fileCount, config?.defaultSwitches.maxAgentCallsPerRun]);
   const router = config?.routingModelId && !Object.values(config.defaultRoleBindings).some(binding => binding.channel === 'dry_run_sim')
-    && (config.defaultSwitches.maxAgentCallsPerRun ?? 36) > 3 ? availableRouters(allModels, config.credentials, config.modelRoutes).find(model => model.id === config.routingModelId) : undefined;
+    && (config.defaultSwitches.maxAgentCallsPerRun ?? 36) > 3 ? availableRouters(allModels, config.credentials, config.modelRoutes, config.modelLibrary).find(model => model.id === config.routingModelId) : undefined;
   const selectedGraph = routing === 'auto' ? route.graph : draftGraph;
   const displayRepoPath = activeRun?.repoPath ?? draftRepoPath;
   const displayGraph = useMemo(() => activeRun
@@ -498,16 +505,21 @@ export const App: React.FC = () => {
     [selectedRunId],
   );
 
+  const probeGeneration = useRef(0);
   const handleSaveSettings = useCallback(async (partial: Partial<AppPersistedConfig>) => {
     if (!window.aiHub) return;
     const res = await window.aiHub.saveConfig(partial);
     setConfig(res.config);
     setAllModels(res.allModels);
-    const clis = await window.aiHub.probeClis();
-    setCliStatuses(clis);
+    const request = ++probeGeneration.current;
+    void window.aiHub.probeClis().then(clis => {
+      if (request === probeGeneration.current) setCliStatuses(clis);
+    }).catch(() => {
+      if (request === probeGeneration.current) setBanner({kind:'error', text:'设置已保存，未能刷新本地 CLI 状态。'});
+    });
     setBanner(res.warning
       ? { kind: 'error', text: res.warning }
-      : { kind: 'info', text: '设置已保存，本地 CLI 环境已刷新。' });
+      : { kind: 'info', text: '设置已保存，正在刷新本地 CLI 状态。' });
   }, []);
 
   const refreshSops = useCallback(async () => {
@@ -672,6 +684,7 @@ export const App: React.FC = () => {
   }
 
   return (
+    <ModelAccess.Provider value={pick => setModelHub({ page:'api',pick })}>
     <div className="h-screen w-screen flex flex-col bg-[#0d0d0f] text-zinc-200 overflow-hidden">
       {/* Top Custom Draggable Frameless Titlebar */}
       <TopTitlebar
@@ -804,9 +817,16 @@ export const App: React.FC = () => {
             )}
             {view !== 'canvas' && <div className="flex-1 min-h-0 min-w-0 overflow-hidden">
             {activeRun === null && welcome ? <WelcomePanel busy={launching} onSkip={dismissWelcome}
-              onStart={() => void startPractice()} onConnect={() => { dismissWelcome(); setSettingsOpen('channels'); }}
+              onStart={() => void startPractice()} onConnect={page => setModelHub({page})}
               onOpen={() => { dismissWelcome(); void handlePickRepo(); }} /> : activeRun === null ? (
               <HeroComposer
+                shelf={<ModelShelf config={config} models={allModels} statuses={cliStatuses} onOpen={page => setModelHub({page})}
+                  selected={routing === 'manual' && draftGraph.name.startsWith('单模型 · ') ? draftGraph.nodes.find(n => n.kind === 'coder')?.config.modelSpecId : undefined}
+                  onUse={model => activateGraph(singleModelGraph(model))}/>}
+                budget={config.defaultSwitches.maxAgentCallsPerRun ?? 36}
+                estimate={draftInstruction.trim() && currentBatchChannel !== 'dry_run_sim'
+                  ? modelBudget(selectedGraph,draftInstruction,allModels,config,routing === 'auto' ? router : undefined) : undefined}
+                onBudget={limit => handleToggleSwitch('maxAgentCallsPerRun',limit)}
                 onWelcome={() => setWelcome(true)}
                 skipSop={skipSop} onSkipSop={setSkipSop} sopEnabled={config.defaultSwitches.enableAutoSopRouting !== false}
                 workflow={workflowSwitch}
@@ -942,6 +962,18 @@ export const App: React.FC = () => {
       )}
 
       {/* Credentials & Custom Models Settings Modal */}
+      {modelHub && <ModelHub initial={modelHub.page} settings={config} credentials={config.credentials}
+        builtin={builtinModels} statuses={cliStatuses} onClose={() => setModelHub(undefined)}
+        onApply={async (next,ids) => {
+          const first = [...builtinModels,...next.customModels].find(m => m.id === ids[0]);
+          const graph = first && !modelHub.pick && welcome && routing === 'auto' ? singleModelGraph(first) : undefined;
+          const result = await window.aiHub.saveConfig({ ...next, ...(graph ? {activeWorkflowGraph:graph,workflowRouting:'manual'} : {}) });
+          setConfig(result.config);
+          setAllModels(result.allModels);
+          if (graph) { setDraftGraph(graph); setRouting('manual'); }
+          if (first) { dismissWelcome(); modelHub.pick?.(first.id); }
+          setBanner({kind:'info', text:ids.length ? '已接入 ' + ids.length + ' 个模型' + (modelHub.pick ? '，已选择 ' + first?.displayName : '') : '模型设置已保存'});
+        }}/>}
       {settingsOpen && config && (
         <SettingsModal
           builtinModels={builtinModels}
@@ -958,6 +990,7 @@ export const App: React.FC = () => {
         />
       )}
     </div>
+    </ModelAccess.Provider>
   );
 };
 

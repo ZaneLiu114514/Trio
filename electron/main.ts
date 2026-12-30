@@ -130,6 +130,7 @@ function createMainWindow(): BrowserWindow {
     autoHideMenuBar: true,
     webPreferences: {
       preload: preloadPath,
+      backgroundThrottling: !isSmokeTest,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -297,6 +298,7 @@ function startApplication(): void {
 
     const consoleErrors: string[] = [];
     mainWindow.webContents.on('console-message', ({ level, message }) => {
+      if (message.startsWith('[SMOKE_STAGE]')) console.log(message);
       if (level === 'error') {
         consoleErrors.push(message);
       }

@@ -5,9 +5,24 @@ import type { WebContents } from 'electron';
 
 export async function runWorkflowSmoke(contents: WebContents) {
   const requests: string[] = [];
+  const checked: string[] = [];
   const fixture = createServer(async (req, res) => {
     let data = '';
     for await (const chunk of req) data += chunk;
+    if (req.url?.startsWith('/service/')) {
+      const body = data && JSON.parse(data);
+      if (req.headers.authorization !== 'Bearer model-service-fixture') return void res.writeHead(401).end();
+      if (req.url === '/service/models') {
+        res.writeHead(200, { 'Content-Type':'application/json' }).end(JSON.stringify({ data:[
+          {id:'openai/sample', context_length:4096}, {id:'qwen/sample'}, {id:'qwen/other'},
+        ] }));
+        return;
+      }
+      if (body.tools || req.url !== '/service/chat/completions') return void res.writeHead(400).end();
+      checked.push(body.model);
+      res.writeHead(200, { 'Content-Type':'application/json' }).end(JSON.stringify({choices:[{message:{content:'TRIO_OK'}}]}));
+      return;
+    }
     const { method, id } = JSON.parse(data);
     requests.push(req.url + ':' + method);
     const result = method === 'tools/list'
@@ -19,6 +34,7 @@ export async function runWorkflowSmoke(contents: WebContents) {
     const address = fixture.address();
     if (!address || typeof address === 'string') throw new Error('Missing local fixture address');
     const result = await contents.executeJavaScript(workflowSmokeScript(address.port));
+    if (checked.join(',') !== 'openai/sample,qwen/sample') throw new Error('Unexpected service probes');
     if (requests.join(',') !== '/docs:initialize,/docs:notifications/initialized,/docs:tools/list')
       throw new Error('Unexpected MCP discovery: ' + requests.join(','));
     return result;
@@ -34,6 +50,8 @@ function workflowSmokeScript(port: number): string {
     { path: 'scripts/verify.js', text: 'console.log("fixture-only")' },
     { path: 'package.json', text: '{"name":"fixture-only","version":"1.0.0"}' }]);
   return `(async () => {
+    const start = performance.now();
+    const stage = name => console.log('[SMOKE_STAGE] ' + name + ' ' + Math.round(performance.now() - start) + 'ms');
     const check = (condition, description) => {
       if (!condition) throw new Error('Workflow UI: ' + description);
     };
@@ -81,7 +99,37 @@ function workflowSmokeScript(port: number): string {
       click('[data-skip-practice]');
     }
     await wait(() => document.querySelector('[aria-label="查看 Token 用量与阶段耗时"]'), 'composer usage control missing after onboarding');
+    const hub = () => document.querySelector('[data-model-hub]');
+    click('[data-add-model]');
+    await wait(hub, 'connection panel missing');
+    writeText(hub().querySelector('input[type=url]'), 'http://127.0.0.1:${port}/service');
+    await wait(() => hub().querySelector('input[type=url]').value.endsWith('/service'), 'service URL missing');
+    writeText(hub().querySelector('input[type=password]'), 'model-service-fixture');
+    await new Promise(resolve => setTimeout(resolve,40));
+    clickText('测试连接并获取可用模型',hub());
+    await wait(() => hub().innerText.includes('发现 3 个模型'), 'model discovery failed');
+    writeText(hub().querySelector('input[placeholder="搜索可用模型"]'),'sample');
+    await wait(() => hub().querySelectorAll('input[type=checkbox]').length === 2, 'model search failed');
+    clickText('全选结果',hub());
+    await wait(() => hub().innerText.includes('已选择 2 个模型'), 'model selection failed');
+    clickText('测试所选模型',hub());
+    await wait(() => hub().innerText.includes('连通测试完成'), 'selected model checks failed');
+    check(hub().innerText.split('收到 TRIO_OK').length === 3, 'missing probe result');
+    clickText('添加到 Trio',hub());
+    await wait(() => !hub() && document.querySelector('[data-use-model]'), 'model shelf missing');
+    const savedModels = await config();
+    check(savedModels.modelLibrary.services.length === 1 && savedModels.customModels.filter(m => m.managed).length === 2,
+      'multiple models should share one service');
+    clickText('管理全部', document.querySelector('[aria-label="我的模型"]'));
+    await wait(() => hub()?.querySelector('[data-model-profile]'), 'model profile missing');
+    check(hub().innerText.includes('4096') && hub().innerText.includes('还没有任务记录'), 'capability provenance missing');
+    writeText(hub().querySelector('[placeholder="前端, 审阅"]'),'审阅');
+    await new Promise(resolve => setTimeout(resolve,40));
+    clickText('保存管理设置',hub());
+    await wait(async () => !hub() && (await config()).modelLibrary.profiles[savedModels.customModels[0].id]?.manual?.specialties[0] === '审阅',
+      'manual profile not saved');
     click('button[title="Trio 设置"]');
+    stage('model services');
     await wait(settings, 'settings did not open');
     const tabIds = [...settings().querySelectorAll('[data-settings-tab]')].map((tab) => tab.dataset.settingsTab);
     check(tabIds.join(',') === 'channels,qq_push,mcp,models_system', 'unexpected settings tabs');
@@ -194,13 +242,18 @@ function workflowSmokeScript(port: number): string {
     clickText('添加模型', local);
     await wait(() => settings().innerText.includes('本地 · smoke-local:7b'), 'local spec missing');
     clickText('保存并刷新环境', settings());
-    await wait(() => !settings(), 'settings did not close', 500);
+    await wait(() => {
+      const error = settings()?.querySelector('[data-save-error]');
+      if (error) throw new Error('Settings validation: ' + error.textContent.slice(0,150));
+      return !settings();
+    }, 'settings did not close', 500);
     const localId = (await config()).customModels.find(model => model.vendor === 'local')?.id;
     check(localId?.startsWith('local:'), 'local model was not saved');
     check((await config()).routingModelId === 'astra', 'cloud router was not saved');
     check((await config()).modelRoutes.neon.map(item => item.kind).join(',') === 'cli,api', 'Neon order was not saved');
 
     const taskField = () => document.querySelector('textarea[aria-label="任务指令"]');
+    stage('settings');
     writeText(taskField(), '修改按钮颜色');
     await wait(() => document.querySelector('[data-route-preview]')?.textContent.includes('单模型'), 'simple task not routed');
     check(document.querySelector('[data-route-preview]').textContent.includes('云端'), 'cloud preview missing');
@@ -304,9 +357,24 @@ function workflowSmokeScript(port: number): string {
     await wait(() => planner().querySelector('.wf-node-summary').textContent.includes('max'), 'quick thinking switch did not update the node');
     click('[data-open-node-editor]', switchMenu());
     await wait(() => editor()?.querySelector('.wf-parameters'), 'explicit node editor did not open');
+    const picker = [...editor().querySelectorAll('select')].find(el => el.lastElementChild?.textContent.includes('接入其他模型'));
+    check(picker, 'inline model action missing');
+    picker.value = picker.lastElementChild.value;
+    picker.dispatchEvent(new Event('change', { bubbles:true }));
+    await wait(hub,'inline service panel did not open');
+    clickText('我的 AI 服务',hub());
+    await wait(() => hub().querySelector('input[type=url]').value.endsWith('/service'), 'service reuse failed');
+    writeText(hub().querySelector('textarea'),'inline-model');
+    await wait(() => hub().innerText.includes('已选择 1 个模型'), 'manual ID missing');
+    clickText('添加到 Trio',hub());
+    await wait(() => !hub() && editor() && planner().querySelector('.wf-node-summary').textContent.includes('inline-model'),
+      'inline model was not applied to current node');
+    picker.value = otherModel.dataset.nodeModel;
+    picker.dispatchEvent(new Event('change', {bubbles:true}));
     click('[data-close-node-editor]', editor());
     await wait(() => !editor(), 'the node editor did not close');
     const beforeDrag = planner().style.left;
+    stage('inline model');
     pointer(planner(), 'pointerdown');
     pointer(canvas(), 'pointermove', 30, 18);
     pointer(canvas(), 'pointerup', 30, 18);
@@ -583,6 +651,7 @@ function workflowSmokeScript(port: number): string {
     attention.click();
     const card = await wait(() => document.querySelector('main section [role="alert"]')?.closest('section'), 'missing failure card');
     const remember = card.querySelector('input[type="checkbox"]');
+    stage('dialogue');
     check(remember && !remember.checked && card.innerText.includes('自动判断') && card.innerText.includes('重试原模型'),
       'unsafe default or missing action');
     remember.click();
@@ -597,6 +666,6 @@ function workflowSmokeScript(port: number): string {
     policy.dispatchEvent(new Event('change', { bubbles: true }));
     await wait(async () => await window.aiHub.getFailurePolicy(fixture.repoPath) === 'ask', 'reset did not persist');
 
-    return { tierCatalog: true, customNodeShare: true, canvasNavigation: true, settingsTabs: tabIds.length, nodes, edges, share, split: true, qqFile, drag: true, nodeEditor: true, dialogueRun: true };
+    return { modelServices:true, tierCatalog: true, customNodeShare: true, canvasNavigation: true, settingsTabs: tabIds.length, nodes, edges, share, split: true, qqFile, drag: true, nodeEditor: true, dialogueRun: true };
   })()`;
 }

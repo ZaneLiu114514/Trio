@@ -1,4 +1,5 @@
 import { TokenTelemetryBar } from './TokenTelemetryBar';
+import { RunBudgetControl } from './RunBudgetControl';
 import type { AcceptanceSpec, ModelSpec } from '../../electron/core/types.ts';
 import { WorkflowSwitchMenu, type WorkflowSwitchProps } from './WorkflowSwitchMenu';
 import React, { useEffect, useRef, useState } from 'react';
@@ -24,6 +25,10 @@ import {
 } from './ComposerContextBar';
 
 interface HeroComposerProps {
+  shelf: React.ReactNode;
+  budget: number;
+  estimate?: ReturnType<typeof import('../../electron/core/modelBudget.ts').modelBudget>;
+  onBudget: (limit:number) => void;
   router?: ModelSpec;
   onWelcome: () => void;
   skipSop: boolean;
@@ -53,7 +58,7 @@ interface HeroComposerProps {
 type ComposerPopover = 'assets' | 'repo' | null;
 
 export const HeroComposer: React.FC<HeroComposerProps> = ({
-  router, sopPreview, acceptance, onAcceptance,
+  router, sopPreview, acceptance, onAcceptance, shelf, budget, onBudget, estimate,
   onWelcome, skipSop, onSkipSop, sopEnabled,
   workflow,
   usageMetrics,
@@ -114,17 +119,27 @@ export const HeroComposer: React.FC<HeroComposerProps> = ({
   const canSend = !launching && Boolean(instruction.trim());
 
   return (
-    <div className="h-full w-full flex flex-col items-center justify-center px-6 py-10 overflow-y-auto">
-      <div className="max-w-2xl w-full mx-auto">
+    <div className="h-full w-full flex flex-col items-center px-6 py-6 overflow-y-auto">
+      <div className="max-w-2xl w-full m-auto">
+        {shelf}
         {/* Minimal Hero Title */}
-        <div className="text-center mb-7">
+        <div className="mb-4">
           <h1 className="text-[24px] font-semibold tracking-tight text-zinc-100">
-            交给 Trio，今天想一起做点什么？
+            你今天想完成什么？
           </h1>
           <p className="text-[13px] text-zinc-500 mt-2">
             {workflow.automatic ? '选好项目，说说想改什么。Trio 会自动安排开发和检查。' : `本次按「${workflow.graph.name}」执行`}
           </p>
-          <button type="button" data-open-practice onClick={onWelcome} className="mt-2 text-xs text-emerald-300 hover:underline">新手体验 · 免密练习</button>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <button type="button" data-open-practice onClick={onWelcome} className="text-xs text-emerald-300 hover:underline">新手体验 · 免密练习</button>
+            <RunBudgetControl value={budget} onChange={onBudget}/>
+          </div>
+          {!!estimate?.priced && <details className="mt-2 text-xs leading-relaxed text-zinc-400" data-model-budget>
+            <summary className="cursor-pointer">预览流程费用示例 · 已知价格的 {estimate.priced}/{estimate.total} 次调用约
+              {' $' + estimate.amount.toLocaleString('en-US',{maximumSignificantDigits:4})}</summary>
+            按当前首选来源，每个模型节点一次，输入仅计任务正文约 {estimate.input} token，假设各输出 {estimate.output} token。
+            未计入项目材料、系统提示、工具、重试和未知价格。自动安排可能更换流程，实际以服务商账单为准。
+          </details>}
         </div>
 
         {/* Single Floating Composer Card */}

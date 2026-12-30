@@ -220,6 +220,12 @@ function startApplication(): void {
   const worktreesDir = path.join(dataRoot, 'worktrees');
 
   db = new HubDatabase(dbPath);
+  // Exercise onboarding even on development machines with provider credentials in the environment.
+  if (isSmokeTest) db.saveConfig({ credentials: { ...db.getConfig().credentials,
+    openaiApiKey:'', geminiApiKey:'', anthropicApiKey:'', deepseekApiKey:'',
+    openaiBaseUrl:'https://api.openai.com/v1', geminiBaseUrl:'https://generativelanguage.googleapis.com/v1beta',
+    anthropicBaseUrl:'https://api.anthropic.com/v1', deepseekBaseUrl:'https://api.deepseek.com/v1',
+  } });
   const gitMgr = new GitWorktreeManager(worktreesDir, async directory => {
     const { response } = await dialog.showMessageBox({
       type: 'warning', buttons: ['取消', '初始化并导入'], defaultId: 0, cancelId: 0,

@@ -90,17 +90,15 @@ function workflowSmokeScript(port: number): string {
     const editor = () => canvas()?.querySelector('.wf-editor-drawer');
     const switchMenu = () => canvas()?.querySelector('[data-node-switch-menu]');
 
-    if (document.querySelector('[data-welcome]')) {
-      check(document.querySelector('[data-start-practice]'), 'missing practice action');
-      click('[data-skip-practice]');
-      await wait(() => document.querySelector('[data-open-practice]'), 'welcome cannot be skipped');
-      click('[data-open-practice]');
-      await wait(() => document.querySelector('[data-welcome]'), 'welcome cannot be reopened');
-      click('[data-skip-practice]');
-    }
+    const welcome = () => document.querySelector('[data-welcome]');
+    check(welcome() && document.querySelector('[data-start-practice]'), 'missing first launch or practice action');
+    click('[data-skip-practice]');
     await wait(() => document.querySelector('[aria-label="查看 Token 用量与阶段耗时"]'), 'composer usage control missing after onboarding');
     const hub = () => document.querySelector('[data-model-hub]');
-    click('[data-add-model]');
+    check(document.querySelector('[data-add-model]'), 'missing daily connection action');
+    click('[data-open-practice]');
+    await wait(welcome, 'welcome cannot be reopened');
+    click('button',welcome());
     await wait(hub, 'connection panel missing');
     writeText(hub().querySelector('input[type=url]'), 'http://127.0.0.1:${port}/service');
     await wait(() => hub().querySelector('input[type=url]').value.endsWith('/service'), 'service URL missing');
@@ -120,6 +118,13 @@ function workflowSmokeScript(port: number): string {
     const savedModels = await config();
     check(savedModels.modelLibrary.services.length === 1 && savedModels.customModels.filter(m => m.managed).length === 2,
       'multiple models should share one service');
+    check(savedModels.workflowRouting === 'manual' && savedModels.activeWorkflowGraph.nodes.some(node =>
+      node.kind === 'coder' && node.config.modelSpecId === savedModels.customModels[0].id),
+      'onboarding did not select the newly connected model');
+    click('[data-composer-workflow-trigger]');
+    await wait(composerMenu,'missing workflow menu');
+    click('[data-workflow-auto]',composerMenu());
+    await wait(async () => (await config()).workflowRouting === 'auto','failed to return to automatic mode');
     clickText('管理全部', document.querySelector('[aria-label="我的模型"]'));
     await wait(() => hub()?.querySelector('[data-model-profile]'), 'model profile missing');
     check(hub().innerText.includes('4096') && hub().innerText.includes('还没有任务记录'), 'capability provenance missing');
@@ -282,9 +287,10 @@ function workflowSmokeScript(port: number): string {
     clickText('零配额演练', composerMenu());
     await wait(async () => {
       const saved = await config();
-      return saved.workflowRouting === 'auto' && !saved.activeWorkflowGraph &&
+      return saved.workflowRouting === 'auto' &&
+        JSON.stringify(saved.activeWorkflowGraph) === JSON.stringify(savedModels.activeWorkflowGraph) &&
         Object.values(saved.defaultRoleBindings).every((binding) => binding.channel === 'dry_run_sim');
-    }, 'automatic channel switch persisted a draft');
+    }, 'automatic channel switch overwrote the previous manual workflow');
     await wait(() => !document.querySelector('[data-route-preview]')?.textContent.includes('云端'), 'simulation still advertises cloud classification');
     click('[data-composer-workflow-trigger]');
     await wait(() => !composerMenu(), 'menu did not close before pinning');

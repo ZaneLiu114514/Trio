@@ -401,11 +401,18 @@ export function registerIpcHandlers(params: {
       checks.delete(id);
     }
   };
-  ipcMain.handle('hub:discover-models', (event, draft: ModelService) =>
-    withModelCheck(event, signal => discoverModels(draft, signal)));
-  ipcMain.handle('hub:probe-connection', (event, connection: Connection, modelId: string) =>
-    withModelCheck(event, signal => probeConnection(connection, modelId, params.agyBridgeScriptPath, signal,
-      db.getConfig().credentials)));
+  const checkTestService = (service?: ModelService) => {
+    if (isSmokeTest && !/^http:\/\/127\.0\.0\.1:\d+\/service$/.test(service?.baseUrl ?? ''))
+      throw new Error('离线验收仅可访问本机示例服务。');
+  };
+  ipcMain.handle('hub:discover-models', (event, draft: ModelService) => withModelCheck(event, signal => {
+    checkTestService(draft);
+    return discoverModels(draft, signal);
+  }));
+  ipcMain.handle('hub:probe-connection', (event, connection: Connection, modelId: string) => withModelCheck(event, signal => {
+    checkTestService('service' in connection ? connection.service : undefined);
+    return probeConnection(connection, modelId, params.agyBridgeScriptPath, signal, db.getConfig().credentials);
+  }));
   ipcMain.handle('hub:model-measurements', () => db.modelMeasurements());
   const cancelChecks = () => {
     for (const controller of checks.values()) controller.abort();

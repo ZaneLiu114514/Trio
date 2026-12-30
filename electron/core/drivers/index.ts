@@ -299,7 +299,8 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       opts.signal?.throwIfAborted();
       verifyDelivery(opts, result);
       measure(!result.truncated);
-      return { ...result, requestCount, ...(attempts.length ? { attempts } : {}) };
+      return { ...result, requestCount, ...(attempts.length ? { attempts } : {}),
+        ...(!simulation && !binding.customModelOverride ? { observedModelId: spec.id } : {}) };
     } catch (error) {
       if (budgetBlocked || opts.signal?.aborted || error instanceof SopDiagnosisRequested || error instanceof NodeAccessError ||
           /Scope Guard|路径越界|sandbox escape|超出.*预算|用户已取消/i.test(String(error))) throw error;

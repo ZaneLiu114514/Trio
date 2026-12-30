@@ -53,6 +53,7 @@ export interface DriverInvokeContext {
 
 export interface DriverInvokeResult {
   finalText: string;
+  observedModelId?: string;
   attempts?: string[];
   requestCount?: number;
   toolTurns?: number;

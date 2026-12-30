@@ -2180,6 +2180,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
             onFailover: (from, to, error) => failoverHook(turn.slotId, from, to, error),
           }),
           modelName: (id) => this.db.resolveModelSpec(id).displayName,
+          recordCheck: (modelId,purpose,passed) => this.db.recordModelUse(modelId,purpose,passed,0,0),
           memory: (snapshot, extraPinned) => snapshot.practice ? '' : buildProjectMemoryPromptBlock(this.db, snapshot.worktreePath,
             snapshot.repoPath, [...new Set([...(snapshot.pinnedFiles ?? []), ...(extraPinned ?? [])])]),
           log: (slot, kind, title, content, model) => this.emitTelemetry(this.mustGetRun(runId), slot, kind, title, content, model),

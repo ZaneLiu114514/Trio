@@ -85,20 +85,28 @@ export interface ModelSettings {
 export type Connection = { service: ModelService } | { driver: CliDriverKind };
 export type Selection = ServiceModel & { bindTo?: string; tools?: boolean };
 
-export function connectModels(settings: ModelSettings, builtin: ModelSpec[], connection: Connection, selection: Selection[]) {
-  if (!selection.length) throw new Error('请先选择或填写模型。');
+export function saveService(settings: ModelSettings, input: ModelService): ModelSettings & { modelLibrary: ModelLibrary } {
   const library = settings.modelLibrary ?? emptyLibrary();
-  const service = 'service' in connection ? serviceConfig(connection.service) : undefined;
-  const local = !!service?.local;
-  const services = [...library.services];
-  const previous = services.findIndex(s => s.id === service?.id);
-  if (service) {
-    if (previous < 0) services.push(service);
-    else {
-      if (local !== !!services[previous].local) throw new Error('不能改变本地服务的类型。');
-      services[previous] = service;
+  const service = serviceConfig(input);
+  const previous = library.services.find(s => s.id === service.id);
+  if (previous && !!previous.local !== !!service.local) throw new Error('不能改变本地服务的类型。');
+  const services = previous ? library.services.map(s => s === previous ? service : s) : [...library.services, service];
+  const modelRoutes = { ...settings.modelRoutes };
+  if (previous && (previous.baseUrl !== service.baseUrl || previous.protocol !== service.protocol)) {
+    for (const [id,entries] of Object.entries(modelRoutes)) {
+      modelRoutes[id] = entries?.map(route => route.kind === 'service' && route.serviceId === service.id
+        ? { ...route, declared:undefined } : route);
     }
   }
+  return { customModels:settings.customModels, modelRoutes, modelLibrary:{ ...library, services } };
+}
+
+export function connectModels(settings: ModelSettings, builtin: ModelSpec[], connection: Connection, selection: Selection[]) {
+  if (!selection.length) throw new Error('请先选择或填写模型。');
+  const service = 'service' in connection ? serviceConfig(connection.service) : undefined;
+  const local = !!service?.local;
+  if (service) settings = saveService(settings,service);
+  const library = settings.modelLibrary ?? emptyLibrary();
   const customModels = [...settings.customModels];
   const routes: ModelRoutes = { ...settings.modelRoutes };
   const ids = new Map<string, string>();
@@ -110,7 +118,9 @@ export function connectModels(settings: ModelSettings, builtin: ModelSpec[], con
       || ('driver' in connection && route.kind === 'cli' && (route.driver ?? item.preferredCliDriver) === connection.driver
         && (route.modelId ?? item.cliModelId) === upstream)));
     let model = choice.bindTo ? candidates.find(item => item.id === choice.bindTo)
-      : existing ?? candidates.find(item => item.apiModelId === upstream && (!local || item.managed));
+      : existing ?? candidates.find(item => (item.apiModelId === upstream ||
+        'driver' in connection && item.preferredCliDriver === connection.driver && item.cliModelId === upstream)
+        && (!local || item.managed));
     if (choice.bindTo && !model) throw new Error('选中的模型已被移除，请重新选择。');
     if (existing && existing !== model) throw new Error('这个来源已绑定其他模型，请先移除原绑定。');
     if (!model) {
@@ -137,7 +147,7 @@ export function connectModels(settings: ModelSettings, builtin: ModelSpec[], con
     routes[model.id] = list;
     ids.set(upstream, model.id);
   }
-  return { ids, settings: { modelLibrary: { ...library, services }, customModels, modelRoutes: routes } };
+  return { ids, settings: { modelLibrary: { ...library, profiles:{ ...library.profiles } }, customModels, modelRoutes: routes } };
 }
 
 export function removeService(settings: ModelSettings, serviceId: string): ModelSettings {

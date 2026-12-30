@@ -184,8 +184,28 @@ test('人类节点保留规划和指挥派单，每次重新派单都单独等�
   assert.doesNotMatch(JSON.stringify([calls, done, db.listEvents(id, 100)]), /fixture_hidden/);
 });
 
+test('能力档案分开记录编码后置编译与下游测试的命令结果', async context => {
+  const { app, root, db, wait } = setup(context);
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.find(node => node.kind === 'coder')!.config.postVerifyCommands = ['echo build'];
+  graph.nodes.push(makeWorkflowNode('shell_verify','verify',0,0,'校验',{commands:['echo test && exit 1'],usePlanVerificationCommands:false}));
+  graph.edges.find(edge => edge.source === 'coder')!.target = 'verify';
+  graph.edges.push({id:'verify-output',source:'verify',sourcePort:'workspace',target:'delivery',targetPort:'workspace'});
+  context.mock.method(app as any, 'invokeRunAgent', async (_id:string,opts:{cwd:string}) => {
+    fs.writeFileSync(path.join(opts.cwd,'example.txt'),'sample');
+    return {finalText:'已修改', observedModelId:'neon'};
+  });
+  const {id} = await app.createAndStartRun({repoPath:path.join(root,'measured'),instruction:'修改文件',topology:'scheme_a',
+    roleBindings:createDefaultRoleBindings(), workflowGraph:graph, switches:{...DEFAULT_AUTOMATION_SWITCHES,autoMergeOnPass:false}});
+  await wait(id,'waiting_human_arbitration');
+  const rows = db.modelMeasurements().filter(row => row.modelId === 'neon');
+  assert.equal(rows.find(row => row.purpose === '编译验证')?.successes,1);
+  assert.equal(rows.find(row => row.purpose === '测试验证')?.successes,0);
+  assert.ok(rows.every(row => row.requests === 0));
+});
+
 test('人类节点旁路保持原任务，确认不会豁免失败的终端校验', async context => {
-  const { app, root, wait } = setup(context);
+  const { app, root, wait, db } = setup(context);
   const graph = humanWorkflow();
   graph.nodes.find(n => n.id === 'question')!.bypassed = true;
   graph.nodes.push(makeWorkflowNode('shell_verify', 'check', 0, 0, '校验', { commands: ['exit 1'], usePlanVerificationCommands: false }));
@@ -198,6 +218,7 @@ test('人类节点旁路保持原任务，确认不会豁免失败的终端校�
   const request = pending.workflowRuntime!.waiting!;
   assert.ok(request.kind === 'human' && request.nodeId === 'review');
   assert.equal(pending.nodeStates?.question.status, 'bypassed');
+  assert.deepEqual(db.modelMeasurements(),[]);
   assert.equal(pending.workflowRuntime!.outputs.question.task, '修改按钮');
   await app.submitHumanInput(id, request.requestId, '');
   const failed = await wait(id, 'waiting_human_arbitration');

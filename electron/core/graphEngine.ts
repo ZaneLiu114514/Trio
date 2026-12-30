@@ -78,7 +78,8 @@ interface EngineServices {
   publish: (run: TaskRun) => void;
   recordInterruptedUsage?: (nodeId: string, calls: number, tokens: number) => void;
   read: () => TaskRun;
-  invoke: (turn: DriverTurn) => Promise<{ finalText: string; attempts?: string[]; requestCount?: number; toolTurns?: number; usage?: { totalTokens: number } }>;
+  invoke: (turn: DriverTurn) => Promise<{ finalText: string; observedModelId?: string; attempts?: string[]; requestCount?: number; toolTurns?: number; usage?: { totalTokens: number } }>;
+  recordCheck?: (modelId:string, purpose:string, passed:boolean) => void;
   modelName: (id: string) => string;
   memory: (run: TaskRun, extraPinned?: string[]) => string;
   log: (slot: RoleSlotId | undefined, kind: TelemetryEvent['kind'], title: string, text: string, model?: string) => void;
@@ -605,6 +606,17 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       ? scheduled : { ...selected, roundIndex: scheduled?.roundIndex ?? index + 1 };
   };
   const bindingFor = (node: WorkflowNode) => workflowBinding(run, node, slotFor(node));
+  const observed = new Map<string,string>();
+  function recordCheck(node: WorkflowNode, commands: string[], result: { passed:boolean; skipped?:boolean }) {
+    if (run.practice || result.skipped || !commands.length || !svc.recordCheck) return;
+    const id = observed.get(node.id);
+    if (!id || executionKind(node) !== 'coder') return;
+    const kinds = new Set(commands.map(command => /\b(?:test|pytest|jest|vitest|ctest|unittest)\b/i.test(command)
+      ? '测试验证' : /\b(?:build|tsc|compile|make|gcc|javac|cmake|msbuild)\b/i.test(command) ? '编译验证' : '命令验证'));
+    // Mixed command batches produce only an aggregate verdict.
+    try { svc.recordCheck(id, kinds.size === 1 ? [...kinds][0] : '组合验证', result.passed); }
+    catch { /* A telemetry failure cannot change the delivery verdict. */ }
+  }
   const memory = () => svc.memory(run, (run.followUps ?? [])
     .filter((entry) => entry.roundIndex === activeRound()?.roundIndex).flatMap((entry) => entry.pinnedFiles ?? []));
   const attachments = () => [...(run.attachments ?? []), ...(run.followUps ?? [])
@@ -702,6 +714,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     });
     if (!accounted) account(result.requestCount ?? (result.attempts?.length || 1) + (result.toolTurns || 0),
       result.usage?.totalTokens ?? 0);
+    if (result.observedModelId) observed.set(node.id,result.observedModelId);
+    else observed.delete(node.id);
     state(node, { routeAttempts: result.attempts });
     return svc.scrub(result.finalText);
   }
@@ -1101,6 +1115,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const result = blocked ? { passed: false, skipped: true, combinedOutput: blocked.text }
       : cwd === run.worktreePath ? await isolatedCheck(node, commands, true)
       : await runShellVerification(commands, cwd, 90_000, svc.signal);
+    if (!svc.signal.aborted) recordCheck(node,commands,result);
     const text = svc.scrub(result.combinedOutput).slice(0, 12000);
     const report: Verification = { nodeId: 'post:' + node.id, passed: result.passed, skipped: result.skipped, text,
       sources: result.skipped ? [] : ['workflow'] };
@@ -1407,6 +1422,11 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         if (result.attempted && fixed.length) sources.push('workflow');
         if (result.attempted > fixed.length) sources.push('plan');
         const report: Verification = { nodeId: node.id, passed: result.passed, skipped: result.skipped, text, sources };
+        const authors = into(node.id).filter(edge => edge.targetPort === 'workspace');
+        if (result.attempted && authors.length === 1) {
+          const source = nodes.get(authors[0].source);
+          if (source) recordCheck(source,commands,result);
+        }
         const current = await workspace(node);
         current.verifications.push(report);
         output = { workspace: current, verify_log: [report], plan: planFor(node) };

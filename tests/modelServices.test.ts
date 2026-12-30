@@ -1,12 +1,14 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { HubDatabase } from '../electron/core/db.ts';
 import { BUILTIN_MODELS } from '../electron/core/defaults.ts';
-import { connectModels, removeService, serviceConfig } from '../electron/core/modelServices.ts';
+import { connectModels, removeService, saveService, serviceConfig } from '../electron/core/modelServices.ts';
+import { modelBudget } from '../electron/core/modelBudget.ts';
+import { SCENARIOS } from '../electron/core/workflowCatalog.ts';
 import { discoverModels, probeConnection } from '../electron/core/modelDiscovery.ts';
 import { availableRouters, resolveRoutes } from '../electron/core/routingModels.ts';
 import { invokeRoleAgent } from '../electron/core/drivers/index.ts';
@@ -145,4 +147,46 @@ test('本机禁止跨域回退，同名云端模型独立绑定，预设与 CLI 
   assert.equal((await probeConnection({service:draft}, name, '', signal)).status,'passed');
   assert.equal(calls[0].key,'');
   assert.throws(() => db.saveConfig({ modelRoutes:{...cfg.modelRoutes, [id]:[{kind:'cli'}]} }));
+});
+
+test('预算按首选来源估计，手动价格覆盖声明，换地址后不沿用原声明', async t => {
+  const {db,service} = await fixture(t);
+  const declared = { inputPrice:1, outputPrice:2 };
+  const draft = service('gateway');
+  const {settings} = connectModels(db.getConfig(), BUILTIN_MODELS, { service:draft }, [
+    {id:'fast',bindTo:'neon',declared}, {id:'slow',bindTo:'astra',declared},
+  ]);
+  const cost = () => modelBudget(SCENARIOS[0],'abcd',db.getAllModels(),db.getConfig());
+  db.saveConfig(settings);
+  assert.equal(cost().amount,2001/1e6);
+  settings.modelLibrary.profiles.neon = {manual:{outputPrice:4}};
+  db.saveConfig(settings);
+  assert.equal(cost().amount,4001/1e6);
+  db.saveConfig(saveService(settings,{...draft,baseUrl:service('other').baseUrl}));
+  assert.equal(cost().priced,0);
+  const other = db.getConfig().modelRoutes?.astra?.[0];
+  assert.ok(other?.kind === 'service' && !other.declared);
+});
+
+test('Gemini CLI 使用独立目录和工具策略，通过标准输入发送任务', async t => {
+  const {cwd,signal} = await fixture(t);
+  const script = join(cwd,'client.cjs');
+  writeFileSync(script, [
+    'const fs = require("node:fs");',
+    'const input = fs.readFileSync(0,"utf8");',
+    'const policy = fs.readFileSync("policy.toml","utf8");',
+    'if (!policy.includes("deny") || !input.includes("TRIO_OK") || !process.argv.includes("sample-v1")) process.exit(1);',
+    'console.log(JSON.stringify({response:"TRIO_OK"}));',
+  ].join('\n'));
+  const win = process.platform === 'win32';
+  writeFileSync(join(cwd,win ? 'gemini.cmd' : 'gemini'), win
+    ? '@echo off\r\n"' + process.execPath + '" "' + script + '" %*\r\n'
+    : '#!/bin/sh\nexec "' + process.execPath + '" "' + script + '" "$@"\n', {mode:0o755});
+  const previous = process.env.PATH;
+  process.env.PATH = cwd + delimiter + previous;
+  t.after(() => {process.env.PATH = previous;});
+  const probe = await probeConnection({driver:'gemini_cli'},'sample-v1','',signal);
+  assert.equal(probe.status,'passed',probe.message);
+  const invalid = await probeConnection({driver:'gemini_cli'},'invalid argument','',signal);
+  assert.equal(invalid.status,'failed');
 });

@@ -378,6 +378,7 @@ export type RunStatus =
   | 'queued'
   | 'planning'
   | 'waiting_plan_approval'
+  | 'waiting_human_input'
   | 'executing_round'
   | 'cross_reviewing'
   | 'waiting_human_arbitration'

@@ -4,7 +4,7 @@ import { selectWorkflow } from './workflowRouter.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop, publishableCommit, finalAuditRows, supportsWorkflowSop, hasPlanOverride, hasSkippedChecks } from './workflowCatalog.ts';
 import { activeModelNodes, assertRunnableWorkflow, executeWorkflowGraphRun, invalidateWorkspaceChecks, prepareNodeReplay, restartWorkflowExecution, workflowConflictTurns, workflowHasPlanner, workflowModelKey } from './graphEngine.ts';
 import { checkNodeAccess, nodeSkillCatalog } from './nodeAccess.ts';
-import { buildGraphFromLegacyConfig, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
+import { buildGraphFromLegacyConfig, MAX_HUMAN_REPLY, normalizeWorkflowGraph, type WorkflowGraph } from './workflowGraph.ts';
 import { activeCodeReviewSlots, codeReviewLabel } from './stageConfig.ts';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -804,7 +804,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
 
   pauseRun(runId: string, message?: string): TaskRun {
     const run = this.mustGetRun(runId);
-    if (FOLLOW_UP_STATUSES.has(run.status) || run.status === 'waiting_plan_approval' ||
+    if (FOLLOW_UP_STATUSES.has(run.status) || run.status === 'waiting_plan_approval' || run.status === 'waiting_human_input' ||
       run.status === 'waiting_human_arbitration') return run;
     this.activeAborts.get(runId)?.abort();
     this.steeringRunIds.delete(runId);
@@ -864,9 +864,32 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     return run;
   }
 
+  async submitHumanInput(runId: string, requestId: string, response: string): Promise<TaskRun> {
+    if (this.editingSandboxes.has(runId)) throw new Error('沙箱正在处理其他变更，请稍后重试。');
+    const run = this.mustGetRun(runId);
+    const waiting = run.workflowRuntime?.waiting;
+    if (run.executionMode !== 'workflow_graph' || run.status !== 'waiting_human_input' ||
+        waiting?.kind !== 'human' || !requestId || waiting.requestId !== requestId || waiting.response !== undefined) {
+      throw new Error('此问题已处理或已过期，请查看当前人类节点。');
+    }
+    const node = run.workflowGraph?.nodes.find(item => item.id === waiting.nodeId);
+    if (node?.kind !== 'human_input' || node.bypassed) throw new Error('找不到等待回复的人类节点。');
+    if (typeof response !== 'string' || response.includes('\0') || response.length > MAX_HUMAN_REPLY)
+      throw new Error(`回复须为有效文本，最多 ${MAX_HUMAN_REPLY} 个字符。`);
+    if (node.config.requireHumanReply !== false && !response.trim()) throw new Error('请填写回复后继续。');
+    // Consume this request synchronously. A second click cannot answer the next node or a rerun.
+    waiting.response = response.trim() ? this.maskMessagePrompt(run, response) : '';
+    run.status = run.rounds.length ? 'executing_round' : 'queued';
+    run.statusMessage = '已收到人工回复，正在继续工作流。';
+    this.broadcastRun(run);
+    await this.pipelineStops.get(runId);
+    void this.drivePipeline(runId);
+    return run;
+  }
+
   private async resumeWorkflowArbitration(run: TaskRun, decision: 'approve' | 'retry', item?: QueuedUserMessage) {
     const runtime = run.workflowRuntime;
-    if (run.status !== 'waiting_human_arbitration' || !runtime?.waiting) return run;
+    if (run.status !== 'waiting_human_arbitration' || !runtime?.waiting || runtime.waiting.kind === 'human') return run;
     if (item) {
       const round = run.rounds[run.currentRoundIndex] ?? run.rounds.at(-1);
       if (round) this.recordFollowUp(run, item, round.roundIndex);
@@ -1489,6 +1512,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     payload: { prompt: string; attachments?: ImageAttachment[]; pinnedFiles?: string[]; mode?: MidRunSendMode },
   ): Promise<TaskRun> {
     const run = this.mustGetRun(runId);
+    if (run.status === 'waiting_human_input') throw new Error('请先在人类节点提交回复或确认。');
     if (FOLLOW_UP_STATUSES.has(run.status) && this.editingSandboxes.has(runId))
       throw new Error('仓库或沙箱正在处理其他变更，请稍后重试。');
     if (run.executionMode === 'deepseek_sop' && (run.status === 'paused' || run.status === 'failed')) this.checkSopResume(run);

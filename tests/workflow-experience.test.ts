@@ -11,8 +11,9 @@ import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import type { RunStatus, TaskRun } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
 import { SCENARIOS, allCodeGatesPassed, canLearnWorkflowSop } from '../electron/core/workflowCatalog.ts';
-import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG, makeWorkflowNode } from '../electron/core/workflowGraph.ts';
-import { executeWorkflowGraphRun, workflowConflictTurns } from '../electron/core/graphEngine.ts';
+import { BUILTIN_WORKFLOW_TEMPLATES, WORKFLOW_TIER_CATALOG, makeWorkflowNode, MAX_HUMAN_REPLY,
+  exportShareableNode, importShareableNode, exportShareableWorkflow, importShareableWorkflow } from '../electron/core/workflowGraph.ts';
+import { assertRunnableWorkflow, executeWorkflowGraphRun, workflowConflictTurns } from '../electron/core/graphEngine.ts';
 import { matchWorkflowSop, sopProjectKey } from '../electron/core/sopEngine.ts';
 
 function setup(context: TestContext) {
@@ -29,13 +30,181 @@ function setup(context: TestContext) {
       await delay(100);
       const run = db.getRun(id)!;
       if (run.status === status && !app.isBusyForUpdate()) return run;
-      if (['failed', 'paused', 'waiting_human_arbitration', 'waiting_plan_approval'].includes(run.status) && run.status !== status)
+      if (['failed', 'paused', 'waiting_human_input', 'waiting_human_arbitration', 'waiting_plan_approval'].includes(run.status) && run.status !== status)
         throw new Error(JSON.stringify([run.status, run.statusMessage, run.errorMessage, run.nodeStates]));
     }
     throw new Error(JSON.stringify([db.getRun(id)?.status, db.getRun(id)?.statusMessage]));
   }
   return { db, gitMgr, app, wait, root };
 }
+
+function humanWorkflow() {
+  const graph = structuredClone(SCENARIOS.find(g => g.id === 'quick_edit')!);
+  graph.nodes.push(makeWorkflowNode('human_input', 'question', 0, 0, '设计确认', { humanPrompt: '按钮用什么颜色？' }),
+    makeWorkflowNode('human_input', 'review', 0, 0, '检查改动', { requireHumanReply: false }));
+  graph.edges = [
+    { id: 'a', source: 'task', sourcePort: 'task', target: 'question', targetPort: 'task' },
+    { id: 'b', source: 'question', sourcePort: 'task', target: 'coder', targetPort: 'task' },
+    { id: 'c', source: 'coder', sourcePort: 'workspace', target: 'review', targetPort: 'workspace' },
+    { id: 'd', source: 'review', sourcePort: 'workspace', target: 'delivery', targetPort: 'workspace' },
+  ];
+  return graph;
+}
+
+test('人类节点在分享码和分享包中只保存问题与配置，不能凭空转发工作区', () => {
+  const graph = humanWorkflow();
+  const node = graph.nodes.find(n => n.id === 'question')!;
+  Object.assign(node.config, { humanReply: 'only-in-run', modelSpecId: 'astra', postVerifyCommands: ['echo ignored'] });
+  const single = exportShareableNode(node);
+  const bundle = exportShareableWorkflow(graph);
+  for (const raw of [single.json, single.shareCode]) {
+    const copy = importShareableNode(raw).node;
+    assert.deepEqual(copy.config, { humanPrompt: '按钮用什么颜色？', requireHumanReply: true });
+  }
+  for (const raw of [bundle.json, bundle.shareCode]) {
+    const copy = importShareableWorkflow(raw).graph;
+    assert.equal(copy.nodes.find(n => n.id === 'review')!.config.requireHumanReply, false);
+    assertRunnableWorkflow(copy);
+    assert.doesNotMatch(JSON.stringify(copy), /only-in-run|echo ignored/);
+  }
+  graph.edges[3].source = 'question';
+  assert.throws(() => assertRunnableWorkflow(graph), /同类型输入/);
+});
+
+test('人类节点等待、重启、输入校验、重复点击、工作区确认及重跑互相隔离', async context => {
+  const { app, root, db, gitMgr, wait } = setup(context);
+  const graph = humanWorkflow();
+  graph.nodes.find(n => n.id === 'coder')!.config.userPromptTemplate = '任务 {{task}}';
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'human'), instruction: '修改按钮', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false } });
+  const first = await wait(id, 'waiting_human_input');
+  const question = first.workflowRuntime!.waiting!;
+  assert.ok(question.kind === 'human' && question.nodeId === 'question');
+  assert.equal(first.nodeStates?.question.status, 'waiting');
+  assert.equal(first.agentCallCount ?? 0, 0);
+  const resumed = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
+  assert.equal(resumed.recoverInterruptedRunsOnStartup().recoveredCount, 0);
+  const prompts: string[] = [];
+  context.mock.method(resumed as any, 'invokeRunAgent', async (_: string, opts: { cwd: string; userPrompt: string }) => {
+    prompts.push(opts.userPrompt);
+    fs.writeFileSync(path.join(opts.cwd, 'color.txt'), 'color' + prompts.length);
+    return { finalText: 'updated color' };
+  });
+  await resumed.resolveHumanArbitration(id, 'force_pass_round');
+  await resumed.approvePlanAndContinue(id);
+  await resumed.resumeRun(id);
+  await assert.rejects(resumed.sendRunMessage(id, { prompt: 'unrelated', mode: 'steer' }), /人类节点/);
+  await assert.rejects(resumed.submitHumanInput(id, question.requestId, '  '), /填写回复/);
+  await assert.rejects(resumed.submitHumanInput(id, question.requestId, 'x'.repeat(MAX_HUMAN_REPLY + 1)), /最多/);
+  assert.equal(db.getRun(id)!.status, 'waiting_human_input');
+  const submit = resumed.submitHumanInput(id, question.requestId, '海蓝色');
+  await assert.rejects(resumed.submitHumanInput(id, question.requestId, '红色'), /过期/);
+  await submit;
+  const second = await wait(id, 'waiting_human_input');
+  const review = second.workflowRuntime!.waiting!;
+  assert.ok(review.kind === 'human' && review.nodeId === 'review');
+  assert.notEqual(review.requestId, question.requestId);
+  await assert.rejects(resumed.submitHumanInput(id, question.requestId, '红色'), /过期/);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /修改按钮.*海蓝色/s);
+  assert.deepEqual(second.rounds[0].changedFiles, ['color.txt']);
+  assert.equal(second.nodeStates?.question.summary, '海蓝色');
+  assert.doesNotMatch(exportShareableWorkflow(second.workflowGraph!).json, /海蓝色/);
+  await resumed.submitHumanInput(id, review.requestId, '');
+  const done = await wait(id, 'ready_to_merge');
+  assert.equal(done.nodeStates?.review.status, 'passed');
+  assert.equal(done.nodeStates?.review.calls, undefined);
+  assert.equal(done.followUps?.length ?? 0, 0);
+  assert.equal(canLearnWorkflowSop(done), false);
+  await resumed.rerunWorkflowNode(id, 'coder');
+  const again = (await wait(id, 'waiting_human_input')).workflowRuntime!.waiting!;
+  assert.ok(again.kind === 'human' && again.nodeId === 'review');
+  assert.notEqual(again.requestId, review.requestId);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /海蓝色/);
+});
+
+test('人类节点保留规划和指挥派单，每次重新派单都单独等待，回复按分支传递并脱敏', async context => {
+  const { app, root, wait, db } = setup(context);
+  const graph = humanWorkflow();
+  graph.nodes = graph.nodes.filter(n => n.id !== 'review');
+  graph.nodes.push(makeWorkflowNode('planner', 'planner'),
+    makeWorkflowNode('human_input', 'plan-check', 0, 0, '核对方案'),
+    makeWorkflowNode('commander', 'lead'),
+    makeWorkflowNode('human_input', 'dispatch'),
+    makeWorkflowNode('coder', 'other'));
+  const wire = (source: string, target: string, port: string) =>
+    ({ id: source + '-' + target, source, sourcePort: port, target, targetPort: port });
+  graph.edges = [wire('task', 'question', 'task'), wire('question', 'planner', 'task'),
+    wire('planner', 'plan-check', 'plan'), wire('plan-check', 'lead', 'plan'),
+    wire('lead', 'dispatch', 'directive'), wire('dispatch', 'coder', 'directive'),
+    wire('task', 'other', 'task'), wire('other', 'delivery', 'workspace'), wire('coder', 'delivery', 'workspace')];
+  const calls: string[] = [];
+  let step = 0;
+  context.mock.method(app as any, 'invokeRunAgent', async (_: string, opts: { purposeTag: string; userPrompt: string; cwd: string }) => {
+    calls.push(opts.userPrompt);
+    if (opts.purposeTag === 'stage1_plan') {
+      assert.match(opts.userPrompt, /cyan/);
+      return { finalText: '{"summary":"layout","rounds":[{"objective":"style"}]}' };
+    }
+    if (opts.purposeTag === 'scheme_b_neon_commander') {
+      assert.match(opts.userPrompt, /use-css/);
+      if (++step === 3) return { finalText: '{"action":"approve_round"}' };
+      return { finalText: JSON.stringify({ directive: 'generic', directives: { coder: 'specific-' + step } }) };
+    }
+    if (opts.purposeTag === 'single_direct_exec') {
+      assert.doesNotMatch(opts.userPrompt, /cyan|use-css|step-/);
+      fs.writeFileSync(path.join(opts.cwd, 'other.txt'), 'other');
+      return { finalText: 'other done' };
+    }
+    assert.equal(opts.purposeTag, 'scheme_b_worker');
+    assert.ok(opts.userPrompt.includes('specific-' + step));
+    assert.equal(opts.userPrompt.split('step-' + step).length, 2);
+    if (step === 2) assert.doesNotMatch(opts.userPrompt, /step-1/);
+    fs.writeFileSync(path.join(opts.cwd, 'style.txt'), 'update ' + step);
+    return { finalText: 'worker done ' + step };
+  });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'dispatch'), instruction: 'update button', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, requirePlanApproval: false } });
+  for (const [nodeId, response] of [['question', 'cyan token=fixture_hidden'], ['plan-check', 'use-css'],
+    ['dispatch', 'step-1'], ['dispatch', 'step-2']]) {
+    const row = await wait(id, 'waiting_human_input');
+    const request = row.workflowRuntime!.waiting!;
+    assert.ok(request.kind === 'human' && request.nodeId === nodeId);
+    if (nodeId === 'plan-check') assert.equal(row.plan?.summary, 'layout');
+    await app.submitHumanInput(id, request.requestId, response);
+  }
+  const done = await wait(id, 'ready_to_merge');
+  assert.equal(done.nodeStates?.dispatch.attempt, 2);
+  assert.equal(done.nodeStates?.planner.calls, 1);
+  assert.equal(done.rounds[0].commanderDispatches?.[1].approvedByCommander, true);
+  assert.match(done.rounds[0].commanderDispatches![1].solSummary, /worker done 2/);
+  assert.doesNotMatch(JSON.stringify([calls, done, db.listEvents(id, 100)]), /fixture_hidden/);
+});
+
+test('人类节点旁路保持原任务，确认不会豁免失败的终端校验', async context => {
+  const { app, root, wait } = setup(context);
+  const graph = humanWorkflow();
+  graph.nodes.find(n => n.id === 'question')!.bypassed = true;
+  graph.nodes.push(makeWorkflowNode('shell_verify', 'check', 0, 0, '校验', { commands: ['exit 1'], usePlanVerificationCommands: false }));
+  graph.edges[2].target = 'check';
+  graph.edges.push({ id: 'check-review', source: 'check', sourcePort: 'workspace', target: 'review', targetPort: 'workspace' });
+  const { id } = await app.createAndStartRun({ repoPath: path.join(root, 'verify'), instruction: '修改按钮', topology: 'scheme_a',
+    roleBindings: createDefaultRoleBindings('dry_run_sim'), workflowGraph: graph,
+    switches: { ...DEFAULT_AUTOMATION_SWITCHES, autoMergeOnPass: true } });
+  const pending = await wait(id, 'waiting_human_input');
+  const request = pending.workflowRuntime!.waiting!;
+  assert.ok(request.kind === 'human' && request.nodeId === 'review');
+  assert.equal(pending.nodeStates?.question.status, 'bypassed');
+  assert.equal(pending.workflowRuntime!.outputs.question.task, '修改按钮');
+  await app.submitHumanInput(id, request.requestId, '');
+  const failed = await wait(id, 'waiting_human_arbitration');
+  assert.equal(failed.workflowRuntime!.waiting?.kind, 'verify');
+  assert.equal(failed.rounds[0].verificationStatus, 'failed');
+  assert.equal(failed.mergedCommitSha, undefined);
+});
 
 async function quickTask(context: TestContext, seed?: (repo: string) => void) {
   const tools = setup(context);

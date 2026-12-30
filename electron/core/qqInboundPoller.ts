@@ -20,6 +20,7 @@ const COMMANDS = new Map([
 ]);
 const STATUS_LABELS: Partial<Record<RunStatus, string>> = {
   queued: '排队', planning: '规划', waiting_plan_approval: '待放行方案',
+  waiting_human_input: '待桌面人工输入',
   executing_round: '执行中', cross_reviewing: '交叉审核', waiting_human_arbitration: '待人工仲裁',
   final_auditing: '终审', ready_to_merge: '待合并', completed_merged: '已合并',
   reverted: '已撤销', paused: '已暂停', failed: '失败', cancelled: '已取消',
@@ -389,7 +390,7 @@ export class QqInboundRemoteController {
     let response: RemoteCommandResult;
     try {
       if (command === 'status') {
-        const active = orchestrator.listRemoteRuns([...ACTIVE, ...WAITING, 'ready_to_merge'], 5);
+        const active = orchestrator.listRemoteRuns([...ACTIVE, ...WAITING, 'waiting_human_input', 'ready_to_merge'], 5);
         const runs = active.length ? active : orchestrator.listRemoteRuns(undefined, 3);
         response = result(true, runs.length ? runs.map((run) =>
           [runTitle(run), run.status === 'completed_merged' && !run.mergedCommitSha ? '已完成' : STATUS_LABELS[run.status] || run.status, run.activeStageSlot,

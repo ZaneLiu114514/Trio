@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   ArrowLeft, PanelsTopLeft, Check, ChevronDown, Copy, FileUp, Focus, FolderOpen, GitFork, LayoutGrid, LoaderCircle,
-  Minus, Plus, RotateCcw, Save, Search, Share2, SlidersHorizontal, Trash2, X, Zap,
+  Minus, Plus, RotateCcw, Save, Search, Share2, SlidersHorizontal, Trash2, UserRound, X, Zap,
 } from 'lucide-react';
 import { NodeParameters } from './WorkflowNodeParameters';
 import { nodeAccessLabel } from './NodeAccessPanel';
@@ -100,6 +100,8 @@ const wirePath = (a: Point, b: Point) => {
 };
 
 function statusText(node: WorkflowNode, state?: WorkflowNodeRunState) {
+  if (node.kind === 'human_input' && state?.status === 'waiting') return node.config.requireHumanReply ? '待回复' : '待确认';
+  if (node.kind === 'human_input' && state?.status === 'passed') return '✓ 已确认';
   if (state?.status === 'running') return '运行中…';
   if (state?.status === 'skipped') return '未执行验证';
   if (state?.status === 'waived') return '人工豁免';
@@ -375,6 +377,29 @@ export function WorkflowCanvas(props: Props) {
     finally { setSaving(false); }
   };
   const selectedNode = selection?.type === 'node' ? nodes.get(selection.id) : undefined;
+  const selectedEdge = selection?.type === 'edge' ? graph.edges.find(edge => edge.id === selection.id) : undefined;
+  const canInsertHuman = selectedEdge && WORKFLOW_NODES.human_input.inputs.some(port =>
+    port.id === selectedEdge.sourcePort && port.id === selectedEdge.targetPort);
+  const insertHuman = (edge: WorkflowEdge) => {
+    const source = nodes.get(edge.source)!;
+    const target = nodes.get(edge.target)!;
+    const x = source.x + WIDTH + 70;
+    const shift = Math.max(0, x + WIDTH + 70 - target.x);
+    const human = makeWorkflowNode('human_input', newId(), x, (source.y + target.y) / 2);
+    const next = {
+      ...graph,
+      nodes: [...graph.nodes.map(node => node.id !== source.id && node.x >= target.x
+        ? { ...node, x: node.x + shift } : node), human],
+      edges: graph.edges.flatMap(item => item === edge ? [
+        { ...item, target: human.id }, { ...item, id: newId(), source: human.id },
+      ] : [item]),
+    };
+    try { validateWorkflowGraph(next); }
+    catch (error) { setNotice({ text: String(error), error: true }); return; }
+    onChange(next);
+    setSelection({ type: 'node', id: human.id });
+    editNode(human.id);
+  };
   const nodeState = selectedNode && run?.nodeStates?.[selectedNode.id];
   const cache = run?.status === 'ready_to_merge' ? run.workflowRuntime?.cache : undefined;
   const replayTargets = selectedNode && cache?.targets[selectedNode.id];
@@ -488,7 +513,7 @@ export function WorkflowCanvas(props: Props) {
           const summary = sop ? `${sop.modelName} · SOP v${sop.version}` : nodeConfigurationSummary(node, models);
           const reused = run?.workflowRuntime?.replay?.reused.includes(node.id);
           return (
-            <article className={`wf-node ${selected ? 'is-selected' : ''} ${active ? 'is-running' : ''} ${node.bypassed ? 'is-bypassed' : ''}`}
+            <article className={`wf-node ${selected ? 'is-selected' : ''} ${active ? 'is-running' : ''} ${node.bypassed ? 'is-bypassed' : ''} ${current?.status === 'waiting' ? 'is-waiting' : ''}`}
               key={node.id} data-workflow-node={node.kind} style={{ left: node.x, top: node.y, width: WIDTH, '--tone': tone(node) } as CSSProperties}
               tabIndex={0} aria-label={node.title}
               onClick={(e) => { if ((readonly || e.detail === 0) && !blockedBrowserInput(e.target)) showNode(node.id); }}
@@ -501,7 +526,8 @@ export function WorkflowCanvas(props: Props) {
                 capture(e, 'node', node, node.id);
               }}>
               <header className="wf-node-header">
-                {active ? <LoaderCircle className="wf-spin" size={15} /> : <span className="wf-node-mark"><GitFork size={13} /></span>}
+                {active ? <LoaderCircle className="wf-spin" size={15} /> : <span className="wf-node-mark">
+                  {node.kind === 'human_input' ? <UserRound size={15} /> : <GitFork size={13} />}</span>}
                 <span className="wf-node-title" title={node.title}>{reused && '已复用 · '}{sop ? 'SOP 执行' : node.title}</span>
                 {node.bypassed && <Zap size={13} className="text-amber-300" aria-label="已旁路" />}
               </header>
@@ -550,6 +576,8 @@ export function WorkflowCanvas(props: Props) {
                 setDesignOpen(!designOpen);
               }}><SlidersHorizontal size={15} />设计 <ChevronDown size={13} /></button>
               {designOpen && <div className="wf-design-menu" data-canvas-design-menu aria-label="设计操作">
+                {canInsertHuman && <button type="button" className="wf-menu-row" data-insert-human
+                  onClick={() => insertHuman(selectedEdge)}><UserRound size={15} />在连线上插入人类节点</button>}
                 <button type="button" className="wf-menu-row" data-design-add-node
                   onClick={() => openMenu({ x: Math.min(size.width - 20, size.width * 0.6), y: 80 })}><Plus size={15} />添加节点...</button>
                 <button type="button" className="wf-menu-row" data-design-add-custom-node onClick={() => editNode(addNode('custom_agent').id)}>新建自定义智能体节点</button>
@@ -615,6 +643,8 @@ export function WorkflowCanvas(props: Props) {
         </button>
       </form>}
       {run && props.full && <div className="wf-launch wf-monitor">
+        {run.status === 'waiting_human_input' && <button className="wf-primary" onClick={() => props.onView('split')}>
+          <UserRound size={15} />处理人类节点</button>}
         {run.status === 'waiting_plan_approval' && <>
           <button className="wf-primary" onClick={() => props.onApprove()}>确认方案并继续</button>
           <button onClick={() => props.onApprove(true)}>重新规划</button>

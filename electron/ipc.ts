@@ -684,9 +684,13 @@ export function registerIpcHandlers(params: {
 
   const requireMainFrame = (event: Electron.IpcMainInvokeEvent) => {
     if (event.sender !== getWindow()?.webContents || event.senderFrame !== event.sender.mainFrame) {
-      throw new Error('当前窗口无权处理交付失败。');
+      throw new Error('请在 Trio 主窗口执行此操作。');
     }
   };
+  ipcMain.handle('hub:submit-human-input', (event, runId: string, requestId: string, response: string) => {
+    requireMainFrame(event);
+    return orchestrator.submitHumanInput(runId, requestId, response);
+  });
   ipcMain.handle('hub:get-failure-policy', (event, repoPath: string) => {
     requireMainFrame(event);
     return db.getFailurePolicy(repoPath);

@@ -1,5 +1,6 @@
 import { useDelivery } from './useDelivery';
 import { PlanConsensusDetails } from './PlanConsensusDetails';
+import { HumanInputCard } from './HumanInputCard';
 import { canLearnWorkflowSop, finalAuditRows, finalAuditWaived } from '../../electron/core/workflowCatalog.ts';
 import { TokenTelemetryBar } from './TokenTelemetryBar';
 import React, { useEffect, useRef, useState } from 'react';
@@ -100,6 +101,9 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
   const [replanMode, setReplanMode] = useState(false);
   const [arbGuidance, setArbGuidance] = useState('');
   const accepting = run.workflowRuntime?.waiting?.kind === 'acceptance';
+  const waiting = run.workflowRuntime?.waiting;
+  const humanNode = run.status === 'waiting_human_input' && waiting?.kind === 'human'
+    ? run.workflowGraph?.nodes.find(node => node.id === waiting.nodeId) : undefined;
   const signedOff = run.finalAudit?.passed && !finalAuditWaived(run);
   const evidence = run.deliveryEvidence;
   const failedAcceptance = evidence?.commandStatus === 'failed' || evidence?.commandStatus === 'blocked';
@@ -1052,7 +1056,13 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
       </div>
 
       {/* Sticky Bottom Follow-Up Composer (outside scroll container) */}
-      <div className="shrink-0 border-t border-white/[0.07] bg-[#121215]/95 backdrop-blur-sm px-6 py-3">
+      {humanNode && waiting?.kind === 'human' ? (
+        <div className="min-h-0 shrink overflow-y-auto px-4 py-3">
+          <div className="max-w-3xl mx-auto">
+            <HumanInputCard key={waiting.requestId} node={humanNode} requestId={waiting.requestId} run={run} />
+          </div>
+        </div>
+      ) : <div className="shrink-0 border-t border-white/[0.07] bg-[#121215]/95 backdrop-blur-sm px-6 py-3">
           <div className="max-w-3xl mx-auto">
             {queue.length > 0 && (
               <section className="rounded-xl bg-[#16161a] border border-white/[0.09] mb-2.5 p-2.5 space-y-1.5">
@@ -1198,7 +1208,7 @@ export const ThreadTimeline: React.FC<ThreadTimelineProps> = ({
               <TokenTelemetryBar metrics={run.usageMetrics} />
             </div>
           </div>
-        </div>
+        </div>}
     </div>
   );
 };

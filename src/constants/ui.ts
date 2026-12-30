@@ -80,6 +80,7 @@ export const RUN_STATUS_META: Record<
   queued: { label: '排队中', dot: 'bg-zinc-500' },
   planning: { label: '方案规划中', dot: 'bg-sky-400', pulse: true },
   waiting_plan_approval: { label: '待方案确认', dot: 'bg-amber-400' },
+  waiting_human_input: { label: '待人工输入', dot: 'bg-amber-400' },
   executing_round: { label: '编码执行中', dot: 'bg-sky-400', pulse: true },
   cross_reviewing: { label: '交叉盲审中', dot: 'bg-sky-400', pulse: true },
   waiting_human_arbitration: { label: '待人工裁决', dot: 'bg-amber-400' },

@@ -61,6 +61,7 @@ const ACTIVE_RUN_STATUSES = new Set<RunStatus>([
   'cross_reviewing',
   'final_auditing',
   'waiting_plan_approval',
+  'waiting_human_input',
   'waiting_human_arbitration',
 ]);
 

@@ -58,6 +58,7 @@ export const TopTitlebar: React.FC<TopTitlebarProps> = ({
   const hasAttention =
     activeRun !== null &&
     (activeRun.status === 'waiting_plan_approval' ||
+      activeRun.status === 'waiting_human_input' ||
       activeRun.status === 'waiting_human_arbitration' ||
       activeRun.status === 'ready_to_merge');
 

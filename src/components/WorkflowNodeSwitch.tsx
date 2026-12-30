@@ -30,6 +30,9 @@ export function nodeConfigurationSummary(node: WorkflowNode, models: ModelSpec[]
     const channel = c[fields.channel] ? CHANNEL_LABELS[c[fields.channel]!] : '继承会话';
     return [c.customModelOverride || model, channel, c[fields.thinking] || '默认思考档位'].join(' · ');
   }
+  if (node.kind === 'human_input') {
+    return [c.requireHumanReply ? '回复后继续' : '确认后继续', c.humanPrompt?.trim()].filter(Boolean).join(' · ');
+  }
   if (node.kind === 'plan_consensus_gate') {
     return `最多 ${c.maxLoops ?? 3} 轮 · ${c.strictMajorBlock ? '严审阻断' : '仅阻断严重问题'} · ${c.requireHumanApproval ? '人工确认' : '通过即放行'}`;
   }
@@ -47,6 +50,7 @@ export function nodeConfigurationSummary(node: WorkflowNode, models: ModelSpec[]
 
 type Mode = [key: keyof WorkflowNodeConfig, on: string, off: string];
 const modes: Partial<Record<WorkflowNode['kind'], Mode[]>> = {
+  human_input: [['requireHumanReply', '必须填写回复', '可直接确认继续']],
   plan_consensus_gate: [
     ['requireHumanApproval', '人工确认方案', '通过后自动放行'],
     ['strictMajorBlock', '拦截重大问题', '重大问题仅提示'],

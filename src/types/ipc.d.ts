@@ -215,6 +215,7 @@ export interface AiHubApi {
   resumeRun: (runId: string) => Promise<TaskRun>;
   rerunNode: (runId: string, nodeId: string) => Promise<TaskRun>;
   rerunCheckpoint: (runId: string, stageKey: string) => Promise<TaskRun>;
+  submitHumanInput: (runId: string, requestId: string, response: string) => Promise<TaskRun>;
   resolveArbitration: (
     runId: string,
     decision: 'force_pass_round' | 'retry_more_loops',

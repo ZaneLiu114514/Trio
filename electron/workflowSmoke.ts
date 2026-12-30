@@ -324,7 +324,8 @@ function workflowSmokeScript(port: number): string {
     click('[data-design-add-node]', canvas());
     await wait(() => canvas()?.querySelector('.wf-palette button'), 'design menu palette did not open');
     const headings = [...canvas().querySelectorAll('.wf-palette h3')].map((h) => h.textContent);
-    check(headings.join(',') === '任务,规划,执行,校验与审计,交付', 'unexpected or repeated palette categories: ' + headings);
+    check(headings.join(',') === '任务,人工交互,规划,执行,校验与审计,交付', 'unexpected or repeated palette categories: ' + headings);
+    check(canvas().querySelector('.wf-palette').innerText.includes('人类节点'), 'human node missing from palette');
     click('.wf-palette button', canvas());
     await wait(() => countNodes() === nodes + 1, 'design menu did not add a node');
     click('[data-canvas-design-trigger]', canvas());
@@ -497,6 +498,26 @@ function workflowSmokeScript(port: number): string {
     }, 'imported graph was not activated');
     check(!canvas(), 'import switched away from the dialogue view');
 
+    click('[data-composer-workflow-trigger]');
+    click('[data-open-workflow-editor]', await wait(composerMenu, 'missing editor after import'));
+    await wait(() => countNodes() === alternate.nodes.length, 'imported canvas did not open');
+    const deliveryEdge = imported.edges.findIndex(edge => edge.target === 'delivery');
+    pointer(canvas().querySelectorAll('.wf-wire-hit')[deliveryEdge], 'pointerdown');
+    click('[data-insert-human]', await design());
+    const promptField = await wait(() => editor()?.querySelector('[data-human-prompt]'), 'human editor missing');
+    check(countNodes() === alternate.nodes.length + 1 &&
+      canvas().querySelectorAll('[data-workflow-edge]').length === alternate.edges.length + 1 &&
+      !editor().innerText.includes('后置校验命令'), 'human insertion changed the wrong edges or enabled commands');
+    writeText(promptField, '确认本轮文件变更');
+    await wait(() => canvas().querySelector('[data-workflow-node="human_input"]').textContent.includes('确认本轮文件变更'),
+      'human prompt not reflected in the graph');
+    click('[data-close-node-editor]', editor());
+    click('button[title="保存工作流"]', canvas());
+    await wait(async () => (await config()).activeWorkflowGraph?.nodes.some(n => n.config.humanPrompt === '确认本轮文件变更'),
+      'human prompt did not persist');
+    click('[data-canvas-back]', canvas());
+    await wait(() => !canvas(), 'could not return to dialogue');
+
     const instruction = '[SIM_SLOW_TURN] 烟雾验收：从对话启动已选节点工作流';
     writeText(document.querySelector('textarea[aria-label="任务指令"]'), instruction);
     await wait(() => document.querySelector('[data-launch-draft-workflow]:not(:disabled)'), 'dialogue launch disabled');
@@ -515,10 +536,21 @@ function workflowSmokeScript(port: number): string {
     writeText(draft, '');
     const launched = await new Promise((resolve, reject) => {
       let lastStatus = 'awaiting creation';
+      let answered = false;
       const stop = window.aiHub.onRunUpdated((run) => {
         if (run.instruction !== instruction) return;
         lastStatus = run.status + ' · ' + run.statusMessage;
-        if (run.status === 'ready_to_merge' || run.status === 'completed_merged') {
+        if (run.status === 'waiting_human_input' && !answered) {
+          answered = true;
+          (async () => {
+            const form = await wait(() => document.querySelector('[data-human-input]'), 'human input card missing');
+            check(form.innerText.includes('确认本轮文件变更') && form.querySelector('[data-human-submit]').disabled &&
+              form.querySelector('details').textContent.includes('本轮文件变更'), 'human confirmation missing context or required reply');
+            writeText(form.querySelector('textarea'), '确认交付');
+            await wait(() => !form.querySelector('[data-human-submit]').disabled, 'human submit disabled');
+            click('[data-human-submit]', form);
+          })().catch(error => { clearTimeout(timer); stop(); reject(error); });
+        } else if (run.status === 'ready_to_merge' || run.status === 'completed_merged') {
           clearTimeout(timer); stop(); resolve(run);
         } else if (['failed', 'waiting_plan_approval', 'waiting_human_arbitration', 'paused'].includes(run.status)) {
           clearTimeout(timer); stop(); reject(new Error('Dialogue graph stopped: ' + lastStatus));
@@ -533,7 +565,10 @@ function workflowSmokeScript(port: number): string {
       launched.nodeStates?.coder?.status === 'passed' && launched.status === 'ready_to_merge', 'dialogue did not run the selected graph');
     await wait(() => document.querySelector('[data-thread-workflow-trigger]'), 'timeline workflow badge missing');
     click('[data-thread-workflow-trigger]');
-    await wait(() => countNodes() === alternate.nodes.length, 'timeline badge did not open the monitor');
+    const human = launched.workflowGraph.nodes.find(n => n.kind === 'human_input');
+    check(launched.nodeStates[human.id]?.summary === '确认交付' && !launched.nodeStates[human.id].calls,
+      'human reply missing or used model calls');
+    await wait(() => countNodes() === alternate.nodes.length + 1, 'timeline badge did not open the monitor');
     click('[data-workflow-node="coder"]', canvas());
     await wait(() => canvas()?.querySelector('.wf-details'), 'readonly node did not show runtime details');
     check(!editor() && !switchMenu(), 'readonly node opened an editing control');

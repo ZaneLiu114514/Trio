@@ -121,6 +121,7 @@ const api = {
   rerunCheckpoint: (runId: string, stageKey: string): Promise<TaskRun> =>
     ipcRenderer.invoke('hub:rerun-checkpoint', runId, stageKey),
 
+  submitHumanInput: (...args: Parameters<AiHubApi['submitHumanInput']>) => ipcRenderer.invoke('hub:submit-human-input', ...args),
   resolveArbitration: (
     runId: string,
     decision: 'force_pass_round' | 'retry_more_loops',

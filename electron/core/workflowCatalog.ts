@@ -98,6 +98,9 @@ export function publishableCommit(run: TaskRun) {
 }
 
 export function canLearnWorkflowSop(run: TaskRun) {
+  // An automatically replayed SOP cannot collect an answer on the user's behalf.
+  if (run.workflowGraph?.nodes.some(node => node.kind === 'human_input' &&
+      run.workflowRuntime?.outputs[node.id]?.humanReply !== undefined)) return false;
   if (run.finalChangedFiles?.length === 0 && (!run.deliveryEvidence || run.deliveryEvidence.sha !== run.finalDiffSha)) return false;
   return !run.practice && !hasSkippedChecks(run) && !hasPlanOverride(run) && run.executionMode === 'workflow_graph' && ['ready_to_merge', 'completed_merged'].includes(run.status)
     && !run.matchedSopId && !run.capturedSopId && !run.followUps?.length && run.finalAudit?.passed !== false && !run.workflowRuntime?.finalForced?.length

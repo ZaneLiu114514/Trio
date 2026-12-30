@@ -60,6 +60,8 @@ export interface WorkflowNodeConfig {
   maxLoops?: number;
   strictMajorBlock?: boolean;
   requireHumanApproval?: boolean;
+  humanPrompt?: string;
+  requireHumanReply?: boolean;
   maxSteps?: number;
   allowedWritePrefixes?: string[];
   isolatedWorktree?: boolean;
@@ -104,6 +106,8 @@ export const WORKFLOW_NODES = {
   custom_agent: define('自定义智能体节点', '自定义', 'directive', [task, plan, tools], [directive, plan, task],
     { ...model('astra'), executionRole: 'advisor' }),
   task_input: define('任务起点', '任务', 'task', [], [task], {}),
+  human_input: define('人类节点', '人工交互', 'verdict', [task, plan, directive, workspace], [task, plan, directive, workspace],
+    { humanPrompt: '', requireHumanReply: true }),
   planner: define('架构规划节点', '规划', 'plan', [task, tools], [plan], model('carbon')),
   plan_consensus_gate: define('方案共审门禁', '规划', 'plan', [plan, verdicts], [plan],
     { maxLoops: 3, strictMajorBlock: true, requireHumanApproval: true }),
@@ -216,6 +220,8 @@ export interface WorkflowShareMeta {
 const MAX_NODES = 256;
 const MAX_EDGES = 2048;
 export const MAX_WORKFLOW_SHARE_SIZE = 4 * 1024 * 1024;
+export const MAX_HUMAN_PROMPT = 2000;
+export const MAX_HUMAN_REPLY = 12000;
 export const MAX_VERIFICATION_COMMANDS = 64;
 export const MAX_VERIFICATION_LENGTH = 4096;
 const ID = /^(?!__proto__$|constructor$|prototype$)[\w.-]{1,96}$/;
@@ -301,6 +307,18 @@ export function normalizeWorkflowNode(value: unknown): WorkflowNode {
   node.bypassed = entry.bypassed === true;
   node.collapsed = entry.collapsed === true;
   const source = object(entry.config);
+  if (kind === 'human_input') {
+    // A human step is passive. Model settings, tools, commands and previous replies never belong to it.
+    if (source.humanPrompt !== undefined && (typeof source.humanPrompt !== 'string' ||
+        source.humanPrompt.includes('\0') || source.humanPrompt.length > MAX_HUMAN_PROMPT))
+      throw new Error(`人类节点的问题须为有效文本，最多 ${MAX_HUMAN_PROMPT} 个字符。`);
+    node.config.humanPrompt = source.humanPrompt ?? '';
+    node.config.requireHumanReply = source.requireHumanReply !== false;
+    if (typeof source.subtitle === 'string') node.config.subtitle = safeString(source.subtitle, 160);
+    if (typeof source.accentColor === 'string' && Object.hasOwn(WORKFLOW_PORTS, source.accentColor))
+      node.config.accentColor = source.accentColor as WorkflowPortType;
+    return node;
+  }
   const config = node.config as Record<string, unknown>;
   const strings: Record<string, number> = { subtitle: 160, toolDescription: 2000, customPrompt: 16000, userPromptTemplate: 16000 };
   for (const [key, limit] of Object.entries(strings)) {
@@ -732,7 +750,7 @@ function readPortable(bundle: Record<string, unknown>, nodes: WorkflowNode[]) {
     const input = object(value);
     const nodeId = typeof input.nodeId === 'string' ? input.nodeId : '';
     const node = nodes.find(item => item.id === nodeId);
-    if (!node || ids.has(nodeId) || !Array.isArray(input.skillRefs) ||
+    if (!node || node.kind === 'human_input' || ids.has(nodeId) || !Array.isArray(input.skillRefs) ||
         input.skillRefs.length > 16 || !Array.isArray(input.mcpBindings))
       throw new Error('分享包的节点授权无效。');
     ids.add(nodeId);

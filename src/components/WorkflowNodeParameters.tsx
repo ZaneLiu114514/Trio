@@ -1,5 +1,5 @@
 import { THINKING_LEVEL_PRESETS } from '../../electron/core/types.ts';
-import { CUSTOM_INPUTS, CUSTOM_INPUT_SOCKETS, EXECUTION_ROLES, MAX_VERIFICATION_COMMANDS, MAX_VERIFICATION_LENGTH,
+import { CUSTOM_INPUTS, CUSTOM_INPUT_SOCKETS, EXECUTION_ROLES, MAX_HUMAN_PROMPT, MAX_VERIFICATION_COMMANDS, MAX_VERIFICATION_LENGTH,
   WORKFLOW_NODES, WORKFLOW_PORTS, executionKind, getNodeSockets,
   type WorkflowNode, type WorkflowNodeConfig, type WorkflowPortType, type ExecutionRole, type CustomInput } from '../../electron/core/workflowGraph.ts';
 import type { ModelSpec } from '../types/ipc';
@@ -50,6 +50,15 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
       </>}
       {kind === 'tool_agent' && <p>按需工具节点由上游通过工具端口触发，无需输入端口</p>}
       <h3>执行设置</h3>
+      {node.kind === 'human_input' && <>
+        <label className="wf-stacked">向人提问
+          <textarea rows={4} data-human-prompt maxLength={MAX_HUMAN_PROMPT} value={c.humanPrompt ?? ''}
+            placeholder="例如，按钮用哪种颜色？" onChange={e => change({ humanPrompt: e.target.value })} /></label>
+        {flag('requireHumanReply', '必须填写回复')}
+        <p className="leading-relaxed">运行到这里时，工作流会暂停。{c.requireHumanReply
+          ? '填写回复后，下游模型会收到问题和回复。' : '可以直接确认继续，也可以补充意见。'}</p>
+        <p className="leading-relaxed">连接同名输入和输出，保留上游内容。也可以把「指令」输出接到编码节点。人类节点本身不调用模型或工具。</p>
+      </>}
       {flag('enableFinalAudit', '启用终局签发')}
       {modelConfig && (!final || c.enableFinalAudit) && <>
         <label className="wf-field">模型<select value={modelId ?? ''} onChange={(e) => {
@@ -110,7 +119,7 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
         {kind === 'tool_agent' && <label className="wf-field">工具说明<input value={c.toolDescription ?? ''}
           onChange={(e) => change({ toolDescription: e.target.value })} /></label>}
       </>}
-      <h3>沙箱与后置校验</h3>
+      {node.kind !== 'human_input' && <h3>沙箱与后置校验</h3>}
       {['coder', 'advisor', 'tool_agent', 'commander'].includes(kind) && <>
         {([['writable', '允许写入', kind !== 'advisor'], ['allowShellCommands', '允许模型执行终端命令', ['coder', 'commander'].includes(kind)],
           ['isolatedWorktree', '隔离 Git 工作树', false]] as const).map(([key, name, fallback]) =>
@@ -122,9 +131,9 @@ export function NodeParameters({ node, models, repoPath, change, rename }: { nod
           {key === 'allowedWritePrefixes' ? '允许写入路径' : '禁止写入路径'}<textarea rows={2} placeholder="每行一个仓库相对路径"
             value={c[key]?.join('\n') ?? ''} onChange={(e) => change({ [key]: e.target.value.split('\n') })} /></label>)}
       </>}
-      <label className="wf-stacked">后置校验命令（最多 {MAX_VERIFICATION_COMMANDS} 行，每行 {MAX_VERIFICATION_LENGTH} 字符）
+      {node.kind !== 'human_input' && <label className="wf-stacked">后置校验命令（最多 {MAX_VERIFICATION_COMMANDS} 行，每行 {MAX_VERIFICATION_LENGTH} 字符）
         <textarea rows={2} value={c.postVerifyCommands?.join('\n') ?? ''}
-        onChange={(e) => change({ postVerifyCommands: e.target.value.split('\n') })} /></label>
+        onChange={(e) => change({ postVerifyCommands: e.target.value.split('\n') })} /></label>}
       {c.untrustedFromImport && <div className="wf-untrusted">外部终端命令已禁用。请审阅并确认。
         <button onClick={() => change({ untrustedFromImport: false })}>信任并启用此校验命令</button></div>}
     </fieldset>

@@ -43,6 +43,7 @@
 .wf-node.is-selected { border-color: var(--tone); box-shadow: 0 0 0 2px color-mix(in srgb, var(--tone) 22%, transparent), 0 9px 22px #0006; }
 .wf-node.is-running { border-color: var(--tone); animation: wf-glow 1.45s ease-in-out infinite alternate; }
 .wf-node.is-bypassed { opacity: .65; border-style: dashed; }
+.wf-node.is-waiting { border-color: #eeb762; box-shadow: 0 0 0 3px #f59e0b26, 0 8px 18px #0005; }
 .wf-node-header {
   display: flex;
   align-items: center;

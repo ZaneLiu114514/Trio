@@ -26,6 +26,8 @@ interface Verification {
 interface Workspace { sha: string; verifications: Verification[] }
 interface Output {
   done?: true;
+  /** Stored in this run only. Empty text is an explicit confirmation. */
+  humanReply?: string;
   task?: string;
   plan?: ArchitecturePlan;
   directive?: string;
@@ -46,7 +48,8 @@ export interface WorkflowRuntime {
   commanderSteps: Record<string, number>;
   roundIndex: number;
   failedScopes: Record<string, ReviewFinding[]>;
-  waiting?: { nodeId: string; kind: 'plan' | 'code' | 'verify' | 'final' | 'acceptance'; retryNodes?: string[] };
+  waiting?: { nodeId: string; kind: 'plan' | 'code' | 'verify' | 'final' | 'acceptance'; retryNodes?: string[] }
+    | { nodeId: string; kind: 'human'; requestId: string; response?: string };
   decision?: 'approve' | 'retry';
   guidance?: string;
   finalForced?: string[];
@@ -111,7 +114,19 @@ function links(graph: WorkflowGraph) {
     }
     return visited;
   };
-  return { nodes, from, into, walk };
+  // Inserting a human in a dispatch wire must preserve per-worker assignments and the commander's loop.
+  const dispatchPath = (worker: WorkflowNode) => {
+    const path: string[] = [];
+    let id = worker.id;
+    while (true) {
+      const edge = into(id).find(input => input.targetPort === 'directive');
+      if (!edge || path.includes(edge.source)) return path;
+      path.push(edge.source);
+      if (nodes.get(edge.source)?.kind !== 'human_input') return path;
+      id = edge.source;
+    }
+  };
+  return { nodes, from, into, walk, dispatchPath };
 }
 
 export function assertRunnableWorkflow(graph: WorkflowGraph, localModels?: Set<string>): void {
@@ -122,6 +137,14 @@ export function assertRunnableWorkflow(graph: WorkflowGraph, localModels?: Set<s
   if (!tasks.length || !deliveries.length) throw new Error('请将任务起点与交付节点通过工作区链路连接后启动。');
   const used = walk(deliveries.map((node) => node.id), false);
   for (const node of graph.nodes) {
+    if (used.has(node.id) && node.kind === 'human_input') {
+      const inputs = new Set(into(node.id).map(edge => edge.targetPort));
+      if (!inputs.size) throw new Error(`「${node.title}」请接入任务、方案、指令或工作区。`);
+      for (const edge of from(node.id)) {
+        if (used.has(edge.target) && edge.sourcePort !== 'directive' && !inputs.has(edge.sourcePort))
+          throw new Error(`「${node.title}」要转发的端口缺少同类型输入。请连接对应输入，或用指令端口发送回复。`);
+      }
+    }
     if (!used.has(node.id) || node.bypassed) continue;
     const modelId = node.kind === 'delivery_output'
       ? node.config.enableFinalAudit && node.config.finalAuditorModelSpecId : node.config.modelSpecId;
@@ -198,12 +221,12 @@ function writePolicy(node: WorkflowNode, defaultWritable: boolean) {
 
 /** A conflict belongs to the workflow's writers, never an unrelated global role. */
 export function workflowConflictTurns(run: TaskRun, files: string[]) {
-  const { roundNodes, from, nodes } = workflowPhases(run.workflowGraph!);
+  const { roundNodes, dispatchPath } = workflowPhases(run.workflowGraph!);
   const writers = roundNodes.filter(node => {
     if (node.bypassed || run.nodeStates?.[node.id]?.status === 'bypassed') return false;
     const kind = executionKind(node);
-    if (kind === 'commander' && from(node.id).some(edge => edge.targetPort === 'directive'
-      && executionKind(nodes.get(edge.target)!) === 'coder' && !nodes.get(edge.target)!.bypassed)) return false;
+    if (kind === 'commander' && roundNodes.some(worker => executionKind(worker) === 'coder' &&
+      !worker.bypassed && dispatchPath(worker).at(-1) === node.id)) return false;
     return isWorker(node) || (kind === 'advisor' && node.config.writable);
   }).map(node => {
     const slotId: RoleSlotId = run.sopExecution?.nodeId === node.id && !run.followUps?.length ? 'auto_chore' : defaultSlot(node);
@@ -406,8 +429,9 @@ export function invalidateWorkspaceChecks(run: TaskRun, sha: string): boolean {
   if (run.currentRoundIndex === run.rounds.length) runtime.roundIndex = run.rounds.length - 1;
   const record = run.rounds[runtime.roundIndex];
   if (!record) return false;
-  const { roundNodes, roundIds, deliveries, walk } = workflowPhases(run.workflowGraph);
-  const checks = roundNodes.filter(node => ['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(node)));
+  const { roundNodes, roundIds, deliveries, walk, into } = workflowPhases(run.workflowGraph);
+  const checks = roundNodes.filter(node => ['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(node))
+    || (node.kind === 'human_input' && !node.bypassed && into(node.id).some(edge => edge.targetPort === 'workspace')));
   const affected = walk(checks.map(node => node.id), true);
   const retained = roundNodes.filter(node => !affected.has(node.id) && runtime.outputs[node.id]);
   const post = retained.filter(node => node.config.postVerifyCommands?.length && !node.bypassed);
@@ -503,7 +527,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   let run = initialRun;
   const graph = run.workflowGraph!;
   assertRunnableWorkflow(graph);
-  const { nodes, from, into, walk, deliveries, used, planIds, roundNodes, roundIds, preNodes } = workflowPhases(graph);
+  const { nodes, from, into, walk, dispatchPath, deliveries, used, planIds, roundNodes, roundIds, preNodes } = workflowPhases(graph);
   const defaultPlan = normalizeArchitecturePlan('', run.instruction);
   const usesSop = (node: WorkflowNode) => run.sopExecution?.nodeId === node.id && !run.followUps?.length;
   const slotFor = (node: WorkflowNode): RoleSlotId => usesSop(node) ? 'auto_chore' : defaultSlot(node);
@@ -582,6 +606,22 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   const attachments = () => [...(run.attachments ?? []), ...(run.followUps ?? [])
     .filter((entry) => entry.roundIndex === activeRound()?.roundIndex).flatMap((entry) => entry.attachments ?? [])];
 
+  const humanMessage = (node: WorkflowNode, reply: string) =>
+    [`人类节点「${node.title}」`, node.config.humanPrompt?.trim(), `人工回复：${reply}`].filter(Boolean).join('\n');
+  const hasHumanNodes = graph.nodes.some(node => node.kind === 'human_input' && !node.bypassed && used.has(node.id));
+
+  // Replies travel only to descendants. Keep them outside shared plans, global feedback and reusable templates.
+  function withHumanReplies(node: WorkflowNode, prompt: string) {
+    if (!hasHumanNodes) return prompt;
+    for (const id of walk([node.id], false)) {
+      const reply = out[id]?.humanReply;
+      if (!reply) continue;
+      const message = humanMessage(nodes.get(id)!, reply);
+      if (!prompt.includes(message)) prompt += '\n\n' + message;
+    }
+    return prompt;
+  }
+
   async function userPromptFor(node: WorkflowNode, fallback: string) {
     const template = node.config.userPromptTemplate;
     if (!template) {
@@ -589,7 +629,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       // Default writer prompts normally include the current round objective.
       const extra = run.followUps?.filter(entry => entry.roundIndex === activeRound()?.roundIndex &&
         !fallback.includes(entry.prompt));
-      return fallback + followUpPrompt(extra);
+      return withHumanReplies(node, fallback + followUpPrompt(extra));
     }
     const values: Record<string, string> = {
       task: instructionFor(node), plan: JSON.stringify(incomingPlans(node)[0] ?? null),
@@ -607,7 +647,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     const findings = runtime.failedScopes[node.id] ?? [];
     const directives = findings.filter(item => item.file === '(human-directive)');
     const reviews = findings.filter(item => item.file !== '(human-directive)');
-    return prompt + followUpPrompt(updates)
+    return withHumanReplies(node, prompt) + followUpPrompt(updates)
       + (reviews.length ? '\n\n本轮复核要求整改的事项：\n' + JSON.stringify(reviews) : '')
       + (directives.length ? '\n\n人工补充整改要求：\n' + directives.map(item => item.suggestedFix).join('\n') : '');
   }
@@ -835,7 +875,42 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     return { verdict };
   }
 
+  function humanOutput(node: WorkflowNode, reply?: string): Output {
+    const source = into(node.id).find(edge => edge.targetPort === 'directive');
+    const upstream = source && out[source.source];
+    const append = (text?: string) => reply
+      ? [text, humanMessage(node, reply)].filter(Boolean).join('\n\n') : text;
+    const workspaces = inputs(node, 'workspace') as Workspace[];
+    return {
+      humanReply: reply,
+      task: inputs(node, 'task')[0] as string | undefined,
+      plan: (inputs(node, 'plan')[0] as ArchitecturePlan | undefined) ?? incomingPlans(node)[0],
+      directive: append(upstream?.directive),
+      workerDirectives: upstream?.workerDirectives && Object.fromEntries(
+        Object.entries(upstream.workerDirectives).map(([id, text]) => [id, append(text) ?? ''])),
+      workspace: workspaces.length ? { sha: workspaces[0].sha, verifications: verifications(node) } : undefined,
+    };
+  }
+
+  async function requestHumanInput(node: WorkflowNode) {
+    if (into(node.id).some(edge => edge.targetPort === 'workspace')) {
+      const record = activeRound();
+      const sha = runtime.intermediateSha ?? record.baseCommitSha;
+      await requireVersion(sha);
+      const diff = await svc.git.readDiff(run.worktreePath, record.baseCommitSha, sha);
+      svc.signal.throwIfAborted();
+      record.changedFiles = diff.changedFiles;
+      record.diffPreview = svc.scrub(diff.diffPatch);
+    }
+    runtime.waiting = { nodeId: node.id, kind: 'human', requestId: crypto.randomUUID() };
+    run.status = 'waiting_human_input';
+    run.statusMessage = `「${node.title}」等待你${node.config.requireHumanReply ? '填写回复' : '确认'}后继续。`;
+    finish(node, 'waiting', node.config.humanPrompt?.trim() || run.statusMessage);
+    svc.notify(node.title, run.statusMessage);
+  }
+
   function bypass(node: WorkflowNode): Output {
+    if (node.kind === 'human_input') return humanOutput(node);
     const upstream = into(node.id)
       .filter((edge) => edge.targetPort !== 'verdicts' && edge.targetPort !== 'tools')
       .map((edge) => out[edge.source]).filter(Boolean);
@@ -856,7 +931,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     }
   }
 
-  function wait(node: WorkflowNode, kind: NonNullable<WorkflowRuntime['waiting']>['kind'],
+  function wait(node: WorkflowNode, kind: Exclude<NonNullable<WorkflowRuntime['waiting']>['kind'], 'human'>,
     message: string, retryNodes?: string[]) {
     runtime.waiting = { nodeId: node.id, kind, retryNodes };
     run.status = kind === 'plan' ? 'waiting_plan_approval' : 'waiting_human_arbitration';
@@ -1065,9 +1140,8 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
       await svc.git.removeChildWorktree(run.repoPath, child.worktreePath, child.branchName);
     }
   }
-  const attachedWorkers = (node: WorkflowNode) => from(node.id)
-    .filter((edge) => edge.sourcePort === 'directive' && used.has(edge.target))
-    .map((edge) => nodes.get(edge.target)!).filter((target) => executionKind(target) === 'coder' && !target.bypassed);
+  const attachedWorkers = (node: WorkflowNode) => roundNodes.filter(worker =>
+    executionKind(worker) === 'coder' && !worker.bypassed && dispatchPath(worker).at(-1) === node.id);
   const writerFindings = (node: WorkflowNode) => runtime.failedScopes[node.id] ??
     activeRound()?.crossReviews.at(-1)?.consolidatedActionItems.filter((item) => item.id.startsWith('steer-'));
 
@@ -1143,8 +1217,9 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     await checkScope(cwd, before, policy);
     svc.signal.throwIfAborted();
     output.workspace!.sha = await svc.git.commitAll(cwd, `feat: ${node.title}`);
-    for (const edge of into(node.id).filter((edge) => edge.targetPort === 'directive')) {
-      const dispatch = record.commanderDispatches?.findLast((entry) => entry.workflowNodeId === edge.source);
+    const commanderId = dispatchPath(node).at(-1);
+    if (commanderId) {
+      const dispatch = record.commanderDispatches?.findLast((entry) => entry.workflowNodeId === commanderId);
       if (dispatch) dispatch.solSummary = [dispatch.solSummary, `${node.title}: ${summary}`].filter(Boolean).join('\n');
     }
     record.directExecSummary = [record.directExecSummary, `${usesSop(node) ? 'SOP 执行' : node.title}: ${summary}`].filter(Boolean).join('\n').slice(0, 12_000);
@@ -1155,10 +1230,12 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
   // checks even when there is no directed path from this writer to those nodes.
   function refreshSiblingChecks(sha: string, writers: WorkflowNode[]) {
     const pending = new Set(runtime.pendingPostChecks);
+    const upstream = hasHumanNodes && walk(writers.map(writer => writer.id), false);
     for (const node of roundNodes) {
       const output = out[node.id];
       if (!output || writers.includes(node)) continue;
-      if (['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(node))) {
+      if (['shell_verify', 'reviewer', 'code_consensus_gate'].includes(executionKind(node))
+          || (node.kind === 'human_input' && output.workspace && upstream && !upstream.has(node.id))) {
         delete out[node.id];
         const previous = run.nodeStates?.[node.id];
         if (previous) Object.assign(previous, { status: 'pending', summary: '其他节点更新了工作区，等待复验。' });
@@ -1290,6 +1367,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
     start(node);
     try {
       let output: Output | undefined;
+      if (node.kind === 'human_input') return await requestHumanInput(node);
       if (executionKind(node) === 'task_input') output = { task: run.instruction };
       if (executionKind(node) === 'planner') {
         const revision = runtime.failedScopes[node.id];
@@ -1449,7 +1527,7 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
         try {
           const next = await command(commander, true);
           if (!next.done) {
-            const affected = walk(attachedWorkers(commander).map((node) => node.id), true);
+            const affected = walk(attachedWorkers(commander).map(worker => dispatchPath(worker).at(-2) ?? worker.id), true);
             clear(roundIds.filter((id) => affected.has(id)), false);
           }
           if (next.done) await postVerify(commander, next, run.worktreePath);
@@ -1483,6 +1561,16 @@ export async function executeWorkflowGraphRun(initialRun: TaskRun, svc: EngineSe
 
   async function resumeDecision() {
     const waiting = runtime.waiting;
+    if (waiting?.kind === 'human') {
+      const node = nodes.get(waiting.nodeId)!;
+      if (node.kind !== 'human_input' || waiting.response === undefined ||
+          (node.config.requireHumanReply && !waiting.response.trim())) throw new Error('请先完成人类节点的回复。');
+      out[node.id] = humanOutput(node, waiting.response);
+      runtime.waiting = undefined;
+      finish(node, 'passed', waiting.response || '已确认继续');
+      svc.log(undefined, 'phase', node.title, waiting.response ? '人工回复：' + waiting.response : '已确认继续');
+      return;
+    }
     if (!waiting || !runtime.decision) return;
     const node = nodes.get(waiting.nodeId)!;
     const approve = runtime.decision === 'approve';

@@ -6,7 +6,7 @@ import type { ApiProtocol, GlobalCredentials, ModelRoute, ModelRoutes, ModelSpec
 
 const input = 'mt-1 w-full min-w-0 rounded-lg border border-white/10 bg-[#101014] px-2.5 py-2 text-xs text-zinc-200 focus:border-violet-400 focus:outline-none';
 const action = 'inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-white/10 disabled:opacity-25';
-const drivers = { antigravity_sdk: 'Antigravity', codex_cli: 'Codex', claude_cli: 'Claude Code',
+const drivers = { gemini_cli: 'Gemini CLI', antigravity_sdk: 'Antigravity', codex_cli: 'Codex', claude_cli: 'Claude Code',
   custom_cli: '自定义命令', dsh_cli: 'dsh' };
 
 export function ModelRouteSettings({ models, credentials, routes, onChange }: {

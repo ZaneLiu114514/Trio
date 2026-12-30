@@ -47,6 +47,9 @@ const api = {
     return () => ipcRenderer.removeListener('hub:toast-clicked', listener);
   },
   chooseRepo: (): Promise<string | null> => ipcRenderer.invoke('hub:choose-repo'),
+  discoverModels: (...args: Parameters<AiHubApi['discoverModels']>) => ipcRenderer.invoke('hub:discover-models', ...args),
+  probeConnection: (...args: Parameters<AiHubApi['probeConnection']>) => ipcRenderer.invoke('hub:probe-connection', ...args),
+  modelMeasurements: () => ipcRenderer.invoke('hub:model-measurements'),
   probeClis: () => ipcRenderer.invoke('hub:probe-clis'),
   testChannel: (...args: Parameters<AiHubApi['testChannel']>) => ipcRenderer.invoke('hub:test-channel', ...args),
   cancelChannelTests: () => ipcRenderer.invoke('hub:cancel-channel-tests'),

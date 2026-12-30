@@ -321,7 +321,11 @@ export function workflowModelKey(run: TaskRun, config: import('./db.ts').AppPers
     ids.add(node.config.finalAuditorModelSpecId);
   }
   const routes = Object.entries(config.modelRoutes ?? {}).filter(([id]) => ids.has(id));
-  return digest([run.id, config.credentials, config.customModels.filter(model => ids.has(model.id)), routes, projectContext]);
+  const serviceIds = new Set(routes.flatMap(([,entries]) => entries?.flatMap(route =>
+    route.kind === 'service' ? [route.serviceId] : []) ?? []));
+  const services = config.modelLibrary?.services.filter(service => serviceIds.has(service.id));
+  const policies = [...ids].map(id => id && config.modelLibrary?.profiles[id]?.failover);
+  return digest([run.id, config.credentials, config.customModels.filter(model => ids.has(model.id)), routes, services, policies, projectContext]);
 }
 
 function nodeCache(run: TaskRun, sha: string, modelKey?: string): WorkflowRuntime['cache'] {

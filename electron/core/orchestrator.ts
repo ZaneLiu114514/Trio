@@ -329,7 +329,7 @@ export class ControlPlaneOrchestrator extends EventEmitter {
     }, secretVault.scrubText(runId, [maskedText, privateCriteria ? undefined : maskedCriteria].filter(Boolean).join('\n')),
     config.routingModelId ? this.db.resolveModelSpec(config.routingModelId) : undefined,
     practice || Object.values(params.roleBindings).some(binding => binding.channel === 'dry_run_sim'), config.credentials,
-    { routes: config.modelRoutes, bridgePath: this.agyBridgeScriptPath }) : undefined;
+    { routes: config.modelRoutes, library: config.modelLibrary, bridgePath: this.agyBridgeScriptPath }) : undefined;
     const selected = params.workflowGraph ?? routed?.graph;
     const workflowGraph = selected ? normalizeWorkflowGraph(selected) : undefined;
     if (workflowGraph) assertRunnableWorkflow(workflowGraph, new Set(local.map(model => model.id)));

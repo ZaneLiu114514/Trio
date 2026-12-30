@@ -150,6 +150,9 @@ export interface AiHubApi {
   testDesktopToast: () => Promise<{ ok: true; payload: DesktopToastPayload }>;
   onToastClicked: (cb: (payload: DesktopToastPayload) => void) => () => void;
   chooseRepo: () => Promise<string | null>;
+  discoverModels: (service: import('../../electron/core/types').ModelService) => Promise<import('../../electron/core/types').ServiceModel[]>;
+  probeConnection: (connection: import('../../electron/core/modelServices').Connection, id: string) => Promise<ChannelTestResult>;
+  modelMeasurements: () => Promise<import('../../electron/core/types').ModelMeasurement[]>;
   probeClis: () => Promise<CliToolStatus[]>;
   testChannel: (id: ChannelId | 'model', credentials: GlobalCredentials, request?: ModelProbe) => Promise<ChannelTestResult>;
   cancelChannelTests: () => Promise<void>;

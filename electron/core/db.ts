@@ -7,7 +7,8 @@ import { normalizeStoredFinalAudit } from './finalAudit.ts';
 import { canonicalModelId, normalizeModelBinding } from './modelAliases.ts';
 import { isFailureAction, type FailurePolicy } from './deliveryFailure.ts';
 import { availableRouters, validModelRoutes } from './routingModels.ts';
-import type { ModelRoutes } from './types.ts';
+import { validateLibrary } from './modelServices.ts';
+import type { ModelLibrary, ModelMeasurement, ModelRoutes } from './types.ts';
 import { normalizeWorkflowGraph, normalizeWorkflowNode, type WorkflowNode, type WorkflowGraph } from './workflowGraph.ts';
 import {
   BUILTIN_MODELS,
@@ -53,15 +54,16 @@ export interface AppPersistedConfig {
   workflowRouting?: 'auto' | 'manual';
   routingModelId?: string;
   modelRoutes?: ModelRoutes;
+  modelLibrary?: ModelLibrary;
   savedCustomNodes?: WorkflowNode[];
   savedWorkflowGraphs?: WorkflowGraph[];
 }
 
-function routingId(config: Pick<AppPersistedConfig, 'customModels' | 'credentials' | 'routingModelId' | 'modelRoutes'>) {
+function routingId(config: Pick<AppPersistedConfig, 'customModels' | 'credentials' | 'routingModelId' | 'modelRoutes' | 'modelLibrary'>) {
   if (config.routingModelId === undefined || config.routingModelId === 'neon') return 'neon';
   if (!config.routingModelId) return '';
   const id = canonicalModelId(config.routingModelId);
-  return availableRouters([...BUILTIN_MODELS, ...config.customModels], config.credentials, config.modelRoutes)
+  return availableRouters([...BUILTIN_MODELS, ...config.customModels], config.credentials, config.modelRoutes, config.modelLibrary)
     .find(model => model.id === id)?.id ?? '';
 }
 
@@ -133,6 +135,11 @@ export class HubDatabase {
 
   private initSchema(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS model_measurements (
+        modelId TEXT NOT NULL, purpose TEXT NOT NULL, attempts INTEGER NOT NULL,
+        successes INTEGER NOT NULL, elapsedMs INTEGER NOT NULL, requests INTEGER NOT NULL,
+        PRIMARY KEY (modelId, purpose)
+      );
       CREATE TABLE IF NOT EXISTS kv_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
@@ -284,7 +291,8 @@ export class HubDatabase {
         mcpServers: Array.isArray(parsed.mcpServers) ? parsed.mcpServers : [],
         activeWorkflowGraph: loadWorkflowGraph(parsed.activeWorkflowGraph),
         workflowRouting: parsed.workflowRouting === 'auto' || parsed.workflowRouting === 'manual' ? parsed.workflowRouting : undefined,
-        routingModelId: routingId({ modelRoutes, credentials, customModels, routingModelId: parsed.routingModelId }),
+        modelLibrary: parsed.modelLibrary,
+        routingModelId: routingId({ modelLibrary: parsed.modelLibrary, modelRoutes, credentials, customModels, routingModelId: parsed.routingModelId }),
         modelRoutes,
         savedCustomNodes: loadCustomNodes(parsed.savedCustomNodes),
         savedWorkflowGraphs: loadWorkflowLibrary(parsed.savedWorkflowGraphs),
@@ -338,7 +346,9 @@ export class HubDatabase {
         : current.savedWorkflowGraphs,
     };
 
-    merged.modelRoutes = validModelRoutes([...BUILTIN_MODELS, ...merged.customModels], merged.modelRoutes);
+    const models = [...BUILTIN_MODELS, ...merged.customModels];
+    if (merged.modelLibrary) merged.modelLibrary = validateLibrary(merged.modelLibrary, models);
+    merged.modelRoutes = validModelRoutes(models, merged.modelRoutes, merged.modelLibrary);
     merged.routingModelId = routingId(merged);
     this.db
       .prepare(
@@ -348,6 +358,17 @@ export class HubDatabase {
       .run('app_config', JSON.stringify(merged));
 
     return merged;
+  }
+
+  recordModelUse(id: string, purpose: string, success: boolean, elapsedMs: number, requests: number) {
+    this.db.prepare(`INSERT INTO model_measurements VALUES (?, ?, 1, ?, ?, ?)
+      ON CONFLICT(modelId,purpose) DO UPDATE SET attempts=attempts+1, successes=successes+excluded.successes,
+      elapsedMs=elapsedMs+excluded.elapsedMs, requests=requests+excluded.requests`)
+      .run(id, purpose, Number(success), elapsedMs, requests);
+  }
+
+  modelMeasurements(): ModelMeasurement[] {
+    return this.db.prepare('SELECT * FROM model_measurements').all() as unknown as ModelMeasurement[];
   }
 
   getAllModels(): ModelSpec[] {
@@ -360,6 +381,7 @@ export class HubDatabase {
     const id = canonicalModelId(modelSpecId);
     const found = all.find((m) => m.id === id);
     if (found) return found;
+    if (id.startsWith('service:')) throw new Error('模型已移除，请在工作流中重新选择模型。');
     return {
       id: modelSpecId,
       displayName: modelSpecId,

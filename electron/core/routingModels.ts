@@ -1,5 +1,6 @@
 import { localBaseUrl } from './localModels.ts';
-import type { GlobalCredentials, ModelRoute, ModelRoutes, ModelSpec } from './types.ts';
+import type { GlobalCredentials, ModelLibrary, ModelRoute, ModelRoutes, ModelSpec } from './types.ts';
+import { capabilities, clients, modelName, serviceConfig } from './modelServices.ts';
 
 export function routingEndpoint(model: ModelSpec, credentials?: GlobalCredentials) {
   if (!model.apiModelId?.trim() || !model.id || model.id.startsWith('local:') !== (model.vendor === 'local')) return;
@@ -30,16 +31,19 @@ export function routingEndpoint(model: ModelSpec, credentials?: GlobalCredential
 }
 
 export function defaultRoutes(model: ModelSpec): ModelRoute[] {
+  if (model.managed) return [];
   if (model.vendor === 'local' || model.customBaseUrl || model.customApiKey || !model.cliModelId) return [{ kind: 'provider' }];
   return [{ kind: 'cli' }, { kind: 'provider' }];
 }
 
 export function configuredRoutes(model: ModelSpec, routes?: ModelRoutes): ModelRoute[] {
-  if (model.vendor !== 'local' && routes && Object.hasOwn(routes, model.id)) return routes[model.id] ?? [];
+  if ((model.managed || model.vendor !== 'local') && routes && Object.hasOwn(routes, model.id)) return routes[model.id] ?? [];
   return defaultRoutes(model);
 }
 
-export function routeLabel(route: ModelRoute, priority: number) {
+export function routeLabel(route: ModelRoute, priority: number, library?: ModelLibrary) {
+  if (route.kind === 'service') return library?.services.find(s => s.id === route.serviceId)?.name ?? '服务已移除';
+  if (route.kind === 'cli' && route.driver) return clients[route.driver];
   return route.kind === 'cli' ? 'CLI / SDK' : route.kind === 'provider' ? '默认 API' : 'API #' + (priority + 1);
 }
 
@@ -49,15 +53,28 @@ export type ResolvedRoute = { label: string; model: ModelSpec } & (
 );
 
 /** The only ordering and credential resolution used by both execution and classification. */
-export function resolveRoutes(model: ModelSpec, credentials?: GlobalCredentials, routes?: ModelRoutes): ResolvedRoute[] {
+export function resolveRoutes(model: ModelSpec, credentials?: GlobalCredentials, routes?: ModelRoutes, library?: ModelLibrary): ResolvedRoute[] {
   if (!model.id || model.id.startsWith('local:') !== (model.vendor === 'local')) return [];
   const result: ResolvedRoute[] = [];
   const entries = configuredRoutes(model, routes);
   let apiIndex = 0;
   for (const entry of entries) {
-    const label = model.vendor === 'local' ? '本机' : routeLabel(entry, apiIndex);
+    const label = model.vendor === 'local' && !model.managed ? '本机' : routeLabel(entry, apiIndex, library);
+    if (entry.kind === 'service') {
+      const raw = library?.services.find(s => s.id === entry.serviceId);
+      if (!raw || !!raw.local !== (model.vendor === 'local')) continue;
+      try {
+        const service = serviceConfig(raw);
+        const deployment = modelName(entry.modelId);
+        const target = { ...model, apiModelId: deployment, preferredApiProtocol: service.protocol };
+        result.push({ kind: 'api', label, model: target, deployment, base: service.baseUrl, key: service.apiKey || undefined });
+      } catch { /* Incomplete settings must never inherit provider credentials. */ }
+      continue;
+    }
+    if (model.managed && (model.vendor === 'local' || entry.kind === 'provider')) continue;
     if (entry.kind === 'cli') {
-      if (model.cliModelId.trim()) result.push({ kind: 'cli', label, model });
+      const target = entry.driver ? { ...model, preferredCliDriver: entry.driver, cliModelId: entry.modelId ?? '' } : model;
+      if (target.cliModelId.trim()) result.push({ kind: 'cli', label, model: target });
       continue;
     }
     let target = model;
@@ -70,21 +87,40 @@ export function resolveRoutes(model: ModelSpec, credentials?: GlobalCredentials,
     const endpoint = routingEndpoint(target, credentials);
     if (endpoint) result.push({ kind: 'api', label, model: target, deployment: entry.kind === 'api' ? entry.modelId?.trim() : undefined, ...endpoint });
   }
-  return result;
+  return library?.profiles[model.id]?.failover === false ? result.slice(0, 1) : result;
 }
 
-export function validModelRoutes(models: ModelSpec[], routes?: ModelRoutes): ModelRoutes {
+export function validModelRoutes(models: ModelSpec[], routes?: ModelRoutes, library?: ModelLibrary): ModelRoutes {
   const result: ModelRoutes = Object.create(null);
   for (const model of models) {
-    if (!routes || !Object.hasOwn(routes, model.id) || model.vendor === 'local') continue;
+    if (!routes || !Object.hasOwn(routes, model.id)) {
+      if (model.managed) throw new Error('请为 ' + model.displayName + ' 添加来源。');
+      continue;
+    }
+    if (model.vendor === 'local' && !model.managed) continue;
     const entries = routes[model.id];
     if (!Array.isArray(entries) || !entries.length) throw new Error(model.displayName + ' 至少需要一个通道。');
     const seen = new Set<string>();
     result[model.id] = entries.map((entry, index): ModelRoute => {
       const invalid = new Error(model.displayName + ' 第 ' + (index + 1) + ' 项无效，请检查协议、独立密钥和服务地址。');
+      if (entry?.kind === 'service') {
+        const service = library?.services.find(s => s.id === entry.serviceId);
+        const modelId = modelName(entry.modelId);
+        const key = entry.serviceId + ':' + modelId;
+        if (!service || !!service.local !== (model.vendor === 'local') || seen.has(key)) throw invalid;
+        seen.add(key);
+        return { kind: 'service', serviceId: service.id, modelId, declared: capabilities(entry.declared) };
+      }
+      if (model.vendor === 'local') throw invalid;
       if (entry?.kind === 'cli' || entry?.kind === 'provider') {
-        if (seen.has(entry.kind) || (entry.kind === 'cli' && !model.cliModelId.trim())) throw invalid;
-        seen.add(entry.kind);
+        const key = entry.kind === 'cli' ? entry.driver ?? model.preferredCliDriver : 'provider';
+        if (seen.has(key) || (entry.kind === 'provider' && model.managed)) throw invalid;
+        seen.add(key);
+        if (entry.kind === 'cli' && entry.driver) {
+          if (!Object.hasOwn(clients, entry.driver) || entry.driver === 'custom_cli') throw invalid;
+          return { kind: 'cli', driver: entry.driver, modelId: modelName(entry.modelId ?? '') };
+        }
+        if (entry.kind === 'cli' && !model.cliModelId.trim()) throw invalid;
         return { kind: entry.kind };
       }
       if (entry?.kind !== 'api' || typeof entry.apiKey !== 'string' || typeof entry.baseUrl !== 'string'
@@ -98,9 +134,9 @@ export function validModelRoutes(models: ModelSpec[], routes?: ModelRoutes): Mod
   return result;
 }
 
-export function availableRouters(models: ModelSpec[], credentials: GlobalCredentials, routes?: ModelRoutes) {
+export function availableRouters(models: ModelSpec[], credentials: GlobalCredentials, routes?: ModelRoutes, library?: ModelLibrary) {
   const counts = new Map<string, number>();
   for (const model of models) counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
-  return models.filter(model => counts.get(model.id) === 1 && resolveRoutes(model, credentials, routes)
-    .some(route => route.kind === 'api' || model.preferredCliDriver !== 'custom_cli'));
+  return models.filter(model => counts.get(model.id) === 1 && resolveRoutes(model, credentials, routes, library)
+    .some(route => route.kind === 'api' || route.model.preferredCliDriver !== 'custom_cli'));
 }

@@ -19,6 +19,7 @@ import {
   type DriverInvokeContext,
   type DriverInvokeResult,
 } from './codexCliDriver.ts';
+import { runGeminiCliDriver } from './geminiCliDriver.ts';
 import { runClaudeCliDriver } from './claudeCliDriver.ts';
 import { runDryRunSimDriver } from './dryRunSimDriver.ts';
 import { runDshCliDriver } from './dshCliDriver.ts';
@@ -185,7 +186,7 @@ async function dispatchSingleBinding(
   const invoke = (ctx: DriverInvokeContext) => {
     return dispatchCli(spec, ctx, opts.agyBridgeScriptPath, Boolean(binding.customModelOverride?.trim()));
   };
-  if (spec.preferredCliDriver === 'codex_cli' && !permitsTerminal(baseCtx)) {
+  if (spec.preferredCliDriver === 'gemini_cli' || (spec.preferredCliDriver === 'codex_cli' && !permitsTerminal(baseCtx))) {
     baseCtx.skillTools = [...(baseCtx.skillTools ?? []), ...fileBridgeTools(baseCtx)];
   }
   if (rules || opts.allowMcpTools === true || baseCtx.skillTools?.length) {
@@ -205,6 +206,7 @@ export async function dispatchCli(spec: ModelSpec, baseCtx: DriverInvokeContext,
     return runCodexCliDriver({ ...baseCtx, credentials: { ...baseCtx.credentials, openaiApiKey: '' } });
   }
 
+  if (spec.preferredCliDriver === 'gemini_cli') return runGeminiCliDriver(baseCtx);
   if (spec.preferredCliDriver === 'claude_cli') {
     const cliModel = !overridden && spec.vendor === 'anthropic'
       ? baseCtx.modelId.replace(/-(?:low|medium|high|xhigh)$/, '') : baseCtx.modelId;
@@ -251,7 +253,7 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     const simulation = binding.channel === 'dry_run_sim';
     if (!candidates) {
       const config = opts.db.getConfig();
-      candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes);
+      candidates = simulation ? [] : resolveRoutes(spec, config.credentials, config.modelRoutes, config.modelLibrary);
       if (!simulation && spec.vendor === 'local' && spec.localTools === false) {
         const selected = (opts.allowMcpTools ?? !!opts.mcpBindings)
           ? selectedMcpServers(config.mcpServers, opts.mcpBindings) : [];
@@ -262,6 +264,16 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
     if (simulation) beforeRequest();
     if (route) attempts.push(route.label);
     const startedAtMs = Date.now();
+    const previousRequests = requestCount;
+    const measure = (passed: boolean) => {
+      if (simulation || !route || requestCount === previousRequests || binding.customModelOverride) return;
+      // A turn can include several requests and tool calls. Never attribute delivery quality to a probe.
+      const purpose = /audit|review/i.test(opts.purposeTag) ? '审阅' : /plan/i.test(opts.purposeTag) ? '规划'
+        : /compile|build/i.test(opts.purposeTag) ? '编译' : /test|verify/i.test(opts.purposeTag) ? '测试'
+        : /sop/i.test(opts.purposeTag) ? '运维' : opts.writable ? '编码' : '分析';
+      try { opts.db.recordModelUse(spec.id, purpose, passed, Date.now() - startedAtMs, requestCount - previousRequests); }
+      catch { /* Metrics must never trigger another billable request. */ }
+    };
     const reportUsage = (usage: DriverUsageMetrics) => {
       opts.onUsage?.(usage, name, opts.purposeTag, startedAtMs);
       opts.onAccounting?.(0, usage.totalTokens);
@@ -286,10 +298,12 @@ export async function invokeRoleAgent(opts: RoleTurnOptions): Promise<DriverInvo
       if (result.usage) reportUsage(result.usage);
       opts.signal?.throwIfAborted();
       verifyDelivery(opts, result);
+      measure(!result.truncated);
       return { ...result, requestCount, ...(attempts.length ? { attempts } : {}) };
     } catch (error) {
       if (budgetBlocked || opts.signal?.aborted || error instanceof SopDiagnosisRequested || error instanceof NodeAccessError ||
           /Scope Guard|路径越界|sandbox escape|超出.*预算|用户已取消/i.test(String(error))) throw error;
+      measure(false);
       const { reason, kind } = classifyFailure(error);
       const irreversible = opts.purposeTag === 'sop_execute_destructive' || usedTool || (unknownWrites && kind !== 'configuration');
       const next = candidates[priority + 1];

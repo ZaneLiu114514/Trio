@@ -39,14 +39,52 @@ export type ChannelMode = 'model' | 'cli_sdk' | 'api_harness' | 'dry_run_sim';
 
 export type ApiProtocol = 'gemini_native' | 'openai_compatible' | 'anthropic_native';
 
+export interface ModelService {
+  id: string;
+  name: string;
+  provider: string;
+  protocol: ApiProtocol;
+  baseUrl: string;
+  apiKey: string;
+  local?: boolean;
+}
+
+export interface Capabilities {
+  text?: boolean;
+  images?: boolean;
+  video?: boolean;
+  tools?: boolean;
+  structured?: boolean;
+  thinking?: string[];
+  context?: number;
+  inputPrice?: number;
+  outputPrice?: number;
+  specialties?: string[];
+}
+
+export interface ModelLibrary {
+  services: ModelService[];
+  profiles: Record<string, { manual?: Capabilities; failover?: boolean }>;
+}
+export interface ModelMeasurement {
+  modelId: string;
+  purpose: string;
+  attempts: number;
+  successes: number;
+  elapsedMs: number;
+  requests: number;
+}
+export interface ServiceModel { id: string; declared?: Capabilities }
+
 /** Private machine settings. Graphs reference only the model ID. */
 export type ModelRoute =
-  | { kind: 'cli' }
+  | { kind: 'cli'; driver?: CliDriverKind; modelId?: string }
+  | { kind: 'service'; serviceId: string; modelId: string; declared?: Capabilities }
   | { kind: 'provider' }
   | { kind: 'api'; protocol: ApiProtocol; baseUrl: string; apiKey: string; modelId?: string };
 export type ModelRoutes = Partial<Record<string, ModelRoute[]>>;
 
-export type CliDriverKind = 'codex_cli' | 'antigravity_sdk' | 'dsh_cli' | 'custom_cli' | 'claude_cli';
+export type CliDriverKind = 'codex_cli' | 'antigravity_sdk' | 'dsh_cli' | 'custom_cli' | 'claude_cli' | 'gemini_cli';
 
 export const THINKING_LEVEL_PRESETS = [
   'none',
@@ -63,6 +101,7 @@ export type ThinkingLevel = string;
 
 export interface ModelSpec {
   id: string;
+  managed?: boolean;
   displayName: string;
   vendor: 'google' | 'openai' | 'anthropic' | 'deepseek' | 'custom' | 'local';
   localTools?: boolean;

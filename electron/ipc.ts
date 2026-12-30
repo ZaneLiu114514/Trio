@@ -8,6 +8,9 @@ import { BrowserWindow, dialog, ipcMain, net, shell } from 'electron';
 import { installAgyCli, probeAntigravity, resolveAgyCli } from './core/antigravity.ts';
 import { saveLibrarySop } from './core/sopScheduler.ts';
 import { probeDshCli } from './core/dsh.ts';
+import { discoverModels, probeConnection } from './core/modelDiscovery.ts';
+import type { Connection } from './core/modelServices.ts';
+import type { ModelService } from './core/types.ts';
 import { testChannel, testModelPriority } from './core/channelProbe.ts';
 import { CHANNEL_TEST_CONCURRENCY, type ModelProbe, type ChannelId, type ChannelTestResult } from './core/channelTests.ts';
 import { cliLaunch } from './core/platform.ts';
@@ -126,7 +129,7 @@ async function openSandbox(targetPath: string, mode: SandboxOpenMode): Promise<{
 }
 
 export interface CliToolStatus {
-  name: 'git' | 'codex' | 'claude' | 'dsh' | 'antigravity';
+  name: 'git' | 'codex' | 'claude' | 'dsh' | 'antigravity' | 'gemini';
   command: string;
   available: boolean;
   version: string;
@@ -210,6 +213,7 @@ export async function probeAllClis(db: HubDatabase): Promise<CliToolStatus[]> {
       ['--version'],
       '未检测到 Claude Code CLI，Claude 模型将尝试 Antigravity',
     ),
+    probeSingleCli('gemini', 'gemini', ['--version'], '请安装 Gemini CLI 并加入 PATH'),
     probeDshCli(creds.dshCliPath),
     probeAntigravity(creds),
   ]);
@@ -380,7 +384,29 @@ export function registerIpcHandlers(params: {
     return probeAllClis(db);
   });
 
-  const checks = new Map<ChannelId | 'model', AbortController>();
+  const checks = new Map<string, AbortController>();
+  const withModelCheck = async <T>(event: Electron.IpcMainInvokeEvent, run: (signal: AbortSignal) => Promise<T>) => {
+    const contents = getWindow()?.webContents;
+    if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame)
+      throw new Error('当前窗口不允许测试服务。');
+    if (checks.size >= CHANNEL_TEST_CONCURRENCY) throw new Error('已有测试进行中，请稍后重试。');
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    const id = crypto.randomUUID();
+    checks.set(id, controller);
+    contents.once('destroyed', stop);
+    try { return await run(controller.signal); }
+    finally {
+      contents.off('destroyed', stop);
+      checks.delete(id);
+    }
+  };
+  ipcMain.handle('hub:discover-models', (event, draft: ModelService) =>
+    withModelCheck(event, signal => discoverModels(draft, signal)));
+  ipcMain.handle('hub:probe-connection', (event, connection: Connection, modelId: string) =>
+    withModelCheck(event, signal => probeConnection(connection, modelId, params.agyBridgeScriptPath, signal,
+      db.getConfig().credentials)));
+  ipcMain.handle('hub:model-measurements', () => db.modelMeasurements());
   const cancelChecks = () => {
     for (const controller of checks.values()) controller.abort();
     checks.clear();
@@ -408,7 +434,7 @@ export function registerIpcHandlers(params: {
       if (id === 'model') {
         const model = db.getAllModels().find(item => item.id === request?.modelId);
         if (!model || !request) return { status: 'skipped', elapsedMs: 0, message: '请先保存新增模型' };
-        return await testModelPriority(model, request.routes, draft, params.agyBridgeScriptPath, controller.signal);
+        return await testModelPriority(model, request.routes, draft, params.agyBridgeScriptPath, controller.signal, request.library ?? db.getConfig().modelLibrary);
       }
       return await testChannel(id, draft, params.agyBridgeScriptPath, controller.signal);
     } catch {
@@ -479,6 +505,7 @@ export function registerIpcHandlers(params: {
       ...config.mcpServers.flatMap(server => [shared?.servers.some(item => item.id === server.id) ? '' : server.url,
         ...Object.values(server.env ?? {})]),
       config.notificationSettings.webhookUrl,
+      ...(config.modelLibrary?.services ?? []).flatMap(service => [service.apiKey, service.baseUrl]),
       ...config.customModels.flatMap((model) => [model.customApiKey, model.customBaseUrl]),
       ...Object.values(config.modelRoutes ?? {}).flatMap(routes =>
         routes?.flatMap(entry => entry.kind === 'api' ? [entry.apiKey, entry.baseUrl] : []) ?? []),

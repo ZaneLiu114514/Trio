@@ -3,6 +3,7 @@ import type { ModelRoute } from './types.ts';
 export interface ModelProbe {
   modelId: string;
   routes: ModelRoute[];
+  library?: import('./types.ts').ModelLibrary;
 }
 
 export const CHANNEL_GROUPS = [

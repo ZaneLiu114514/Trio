@@ -57,13 +57,13 @@ function validEndpoint(raw: string) {
 }
 
 export async function testModelPriority(model: ModelSpec, entries: ModelRoute[], credentials: GlobalCredentials,
-  bridge: string, signal: AbortSignal): Promise<ChannelTestResult> {
-  const routes = resolveRoutes(model, credentials, validModelRoutes([model], { [model.id]: entries }));
+  bridge: string, signal: AbortSignal, library?: import('./types.ts').ModelLibrary): Promise<ChannelTestResult> {
+  const routes = resolveRoutes(model, credentials, validModelRoutes([model], { [model.id]: entries }, library), library);
   const details: string[] = [];
   let elapsedMs = 0;
   for (const route of routes) {
     if (signal.aborted) return { status: 'cancelled', elapsedMs, message: '已取消' };
-    if (route.kind === 'cli' && model.preferredCliDriver === 'custom_cli') {
+    if (route.kind === 'cli' && route.model.preferredCliDriver === 'custom_cli') {
       details.push('自定义命令不参与连通性测试');
       continue;
     }
@@ -124,7 +124,7 @@ async function probe(model: ModelSpec, target: ChannelId | ResolvedRoute, draft:
       modelId: api ? model.apiModelId : route ? model.cliModelId : cliModel,
       customApiKey: route?.kind === 'api' ? route.key : undefined,
       customBaseUrl: route?.kind === 'api' ? route.base : undefined,
-      thinkingLevel: model.vendor === 'deepseek' ? 'medium' : 'low',
+      thinkingLevel: model.managed ? 'none' : model.vendor === 'deepseek' ? 'medium' : 'low',
       systemPrompt: 'Connectivity check only. No tools, files, commands or workspace actions.',
       userPrompt: 'Reply with exactly TRIO_OK',
       writable: false, allowShellCommands: false, ephemeralCleanRoom: true, mcpServers: [],

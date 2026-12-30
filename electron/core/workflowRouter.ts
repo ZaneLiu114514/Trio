@@ -47,6 +47,7 @@ interface ClassificationResponse {
 
 interface RoutingRuntime {
   routes?: ModelRoutes;
+  library?: import('./types.ts').ModelLibrary;
   bridgePath?: string;
   signal?: AbortSignal;
 }
@@ -115,8 +116,8 @@ export async function selectWorkflow(input: RoutingInput, maskedTask: string, mo
   };
   if (!model || simulation) return offline('rules');
   if (!Number.isFinite(budget) || budget <= 3) return offline('rules', '预算优先留给执行 · ');
-  const routes = resolveRoutes(model, credentials, runtime.routes).filter(route => route.kind === 'api'
-    || (credentials && runtime.bridgePath !== undefined && model.preferredCliDriver !== 'custom_cli'));
+  const routes = resolveRoutes(model, credentials, runtime.routes, runtime.library).filter(route => route.kind === 'api'
+    || (credentials && runtime.bridgePath !== undefined && route.model.preferredCliDriver !== 'custom_cli'));
   if (!routes.length) return offline('fallback', model.displayName + ' 未配置，使用离线规则 · ');
   const content = JSON.stringify({ task: maskedTask.slice(0, 4000), pinnedCount: input.pinnedFiles?.length ?? 0,
     imageCount: input.attachments ?? 0, fileCount: input.fileCount ?? 0 });

@@ -17,7 +17,7 @@ Connect your coding tools on a canvas and inspect the changes before merging.</p
 
 Trio is a desktop workspace for AI coding. Describe a feature once, split work across Git worktrees, and review the combined result. If only the UI needs another pass, rerun that node while keeping the API work.
 
-> [Trio v1.6.0](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.6.0) lets you choose scripts and MCP tools for each node. Share a workflow or a single node with its skill files, dependency manifests and permissions using a code or a JSON package.
+> [Trio v1.7.0](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.7.0) lets you add several models at once and set up fallback providers. Add a human input node to pause a workflow until you answer a question or confirm a plan.
 
 ## Download and install
 

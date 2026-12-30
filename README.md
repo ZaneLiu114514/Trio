@@ -32,17 +32,17 @@
 
 比如给项目列表加搜索，接口写好了，切换关键词后页面却还停在第六页。选中前端节点重跑，后端改动原样保留，两端的配合会再检查一遍。
 
-> **[v1.6.0 正式版](./docs/releases/v1.6.0.md)**　按节点选择 Skill 脚本和 MCP 工具。通过分享码或 JSON 分享包把工作流、依赖清单和授权范围一起交给同伴。
+> **[v1.7.0 正式版](./docs/releases/v1.7.0.md)**　在首页批量接入模型，给同一个模型设置备用来源。在工作流里插入人类节点，让任务等你补充需求或确认方案后再继续。
 
 ## 下载与安装
 
 | 系统 | 推荐下载 | 便携下载 |
 | --- | --- | --- |
-| Windows x64 | [EXE 安装程序](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/Trio-v1.6.0-windows-x64-setup.exe) | [ZIP 便携版](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/Trio-v1.6.0-windows-x64.zip) |
-| macOS Apple Silicon | [DMG](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/Trio-v1.6.0-macos-arm64.dmg) | [ZIP](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/Trio-v1.6.0-macos-arm64.zip) |
-| Linux x64 | [DEB](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/Trio-v1.6.0-linux-x64.deb) | [AppImage](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/Trio-v1.6.0-linux-x64.AppImage) |
+| Windows x64 | [EXE 安装程序](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/Trio-v1.7.0-windows-x64-setup.exe) | [ZIP 便携版](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/Trio-v1.7.0-windows-x64.zip) |
+| macOS Apple Silicon | [DMG](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/Trio-v1.7.0-macos-arm64.dmg) | [ZIP](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/Trio-v1.7.0-macos-arm64.zip) |
+| Linux x64 | [DEB](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/Trio-v1.7.0-linux-x64.deb) | [AppImage](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/Trio-v1.7.0-linux-x64.AppImage) |
 
-桌面应用自带运行环境。执行 Skill 脚本时需另备对应的解释器和依赖。下载后请核对 [SHA256SUMS.txt](https://github.com/ZaneLiu114514/Trio/releases/download/v1.6.0/SHA256SUMS.txt) 和 [v1.6.0 发布页](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.6.0) 的升级提示。Windows 版未做代码签名，macOS 版未做 Developer ID 签名和公证。
+桌面应用自带运行环境。执行 Skill 脚本时需另备对应的解释器和依赖。下载后请核对 [SHA256SUMS.txt](https://github.com/ZaneLiu114514/Trio/releases/download/v1.7.0/SHA256SUMS.txt) 和 [v1.7.0 发布页](https://github.com/ZaneLiu114514/Trio/releases/tag/v1.7.0) 的升级提示。Windows 版未做代码签名，macOS 版未做 Developer ID 签名和公证。
 
 ## 功能一览
 
@@ -121,7 +121,7 @@
 
 <p align="center"><img src="./docs/images/import.png" width="520" alt="导入以 TRIO1 开头的工作流分享码或选择本地工作流文件"></p>
 
-v1.6.0 的工作流和单节点都可通过分享码或 JSON 文件携带 Skill、依赖清单及 MCP 配置。接收方可以只导入结构，也可以预览源码后勾选信任，一次恢复节点权限并安装依赖。脚本和本地服务以当前用户权限运行。需要私人凭据、专用命令路径或本地模型时，请在接收端配置。
+工作流和单节点都可通过分享码或 JSON 文件携带 Skill、依赖清单及 MCP 配置。接收方可以只导入结构，也可以预览源码后勾选信任，一次恢复节点权限并安装依赖。脚本和本地服务以当前用户权限运行。需要私人凭据、专用命令路径或本地模型时，请在接收端配置。
 
 <p align="center"><img src="./docs/images/share-import.png" width="395" alt="导入前展开节点权限，核对附带的三个 Skill、一个脚本和一项 MCP 工具"></p>
 
@@ -258,4 +258,4 @@ Trio 采用 [GNU AGPL 第 3 版](./LICENSE)（`AGPL-3.0-only`），允许商业�
 - Windows x64 可在应用内安装 Antigravity CLI。其他系统请自行安装官方 `agy`，确保可在 PATH 中找到，或在设置中填写绝对路径。
 - 桌面 QQ 自动化只支持 Windows。其他系统可以使用 OneBot、Webhook 和系统通知。
 
-发布工作流会在三个系统上检查类型、运行测试、打包并启动应用。查看[构建步骤](./.github/workflows/desktop.yml)和各版发布记录 [v1.6.0](./docs/releases/v1.6.0.md) · [v1.5.0](./docs/releases/v1.5.0.md) · [v1.4.0](./docs/releases/v1.4.0.md)。
+发布工作流会在三个系统上检查类型、运行测试、打包并启动应用。查看[构建步骤](./.github/workflows/desktop.yml)和各版发布记录 [v1.7.0](./docs/releases/v1.7.0.md) · [v1.6.0](./docs/releases/v1.6.0.md) · [v1.5.0](./docs/releases/v1.5.0.md) · [v1.4.0](./docs/releases/v1.4.0.md)。

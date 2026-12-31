@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { HubDatabase } from '../electron/core/db.ts';
 import { renderDeliveryViews } from './deliveryViews.ts';
 import { GitWorktreeManager, runGit } from '../electron/core/gitWorktree.ts';
+import { runAcceptanceCheck } from '../electron/core/deliveryEvidence.ts';
 import { ControlPlaneOrchestrator } from '../electron/core/orchestrator.ts';
 import type { RunStatus, TaskRun } from '../electron/core/types.ts';
 import { createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
@@ -3527,6 +3528,28 @@ test('通配符选择的现有验收脚本不可变更断言后自动合入', as
     assert.deepEqual(run.deliveryEvidence?.changedChecks, checks.sort());
     assert.equal(run.deliveryEvidence?.commandStatus, 'blocked');
     assert.equal(await runGit(['rev-parse', 'HEAD'], repoPath), base);
+  }
+});
+
+test('验收工作树经目录别名访问时仍能识别真实路径中的断言文件', async context => {
+  const { root } = setup(context);
+  const repoPath = path.join(root, 'repo');
+  const real = path.join(root, 'worktree-target');
+  const alias = path.join(root, 'worktree-alias');
+  fs.mkdirSync(repoPath);
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const manager = new GitWorktreeManager(alias);
+  await initTestRepository(repoPath);
+  fs.writeFileSync(path.join(repoPath, 'verify.cjs'), "require('node:assert/strict').equal(1, 2);\n");
+  fs.writeFileSync(path.join(repoPath, 'check.py'), 'assert 1 == 2\n');
+  const sha = await manager.commitAll(repoPath, 'test(git): 添加断言路径样本');
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  for (const [command, file] of [['node verify.cjs', 'verify.cjs'], [python + ' check.py', 'check.py']]) {
+    const run = { id: 'check-alias', repoPath, acceptance: { command } } as TaskRun;
+    const result = await runAcceptanceCheck(run, manager, new AbortController().signal, text => text, sha);
+    assert.equal(result.status, 'failed', result.output);
+    assert.deepEqual(result.assertionFiles, [file], result.output);
   }
 });
 

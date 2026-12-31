@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type GitWorktreeManager, runGit, runShellVerification } from './gitWorktree.ts';
@@ -394,12 +395,15 @@ export async function runAcceptanceCheck(run: TaskRun, git: GitWorktreeManager, 
   scrub: (value: string) => string, sha: string): Promise<NonNullable<DeliveryEvidence['baseline']>> {
   const copy = await git.createChildWorktree(run.repoPath, run.id, 'acceptance', sha);
   try {
-    const result = await runShellVerification([run.acceptance!.command], copy.worktreePath, 90_000, signal);
-    const clean = await runGit(['rev-parse', 'HEAD'], copy.worktreePath) === sha
-      && !await runGit(['status', '--porcelain', '--untracked-files=no'], copy.worktreePath);
+    // Node and Python can expand different parts of a short path or a junction.
+    // Run and interpret stack frames against the same physical worktree root.
+    const cwd = await realpath(copy.worktreePath);
+    const result = await runShellVerification([run.acceptance!.command], cwd, 90_000, signal);
+    const clean = await runGit(['rev-parse', 'HEAD'], cwd) === sha
+      && !await runGit(['status', '--porcelain', '--untracked-files=no'], cwd);
     const invalid = !clean || result.skipped || result.interrupted;
     const output = (clean ? '' : '校验期间已跟踪文件发生变化，结果无效。\n') + scrub(result.combinedOutput).slice(0, 8000);
-    const assertionFiles = invalid || result.passed ? [] : failedAssertions(result.combinedOutput, copy.worktreePath);
+    const assertionFiles = invalid || result.passed ? [] : failedAssertions(result.combinedOutput, cwd);
     return { sha, status: invalid ? 'invalid' : result.passed ? 'passed' : 'failed', output,
       ...(assertionFiles.length ? { assertionFiles } : {}) };
   } finally {

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { HubDatabase } from '../electron/core/db.ts';
 import { BUILTIN_MODELS, DEFAULT_CREDENTIALS, createDefaultRoleBindings, DEFAULT_AUTOMATION_SWITCHES } from '../electron/core/defaults.ts';
@@ -114,10 +117,13 @@ test('三种协议按服务商发送最少信息，保留预算、复核底线�
   context.after(() => db.close());
   answer = JSON.stringify({ id: 'reproduce', risk: 'normal', confidence: 0.96 });
   db.saveConfig({ credentials, modelRoutes: { neon: [{ kind: 'provider' }] } });
-  const gitMgr = new GitWorktreeManager(process.cwd());
+  // The checkout may be a detached tag. Keep routing and Git setup inside the test fixture.
+  const root = mkdtempSync(join(tmpdir(), 'trio-routing-'));
+  context.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const gitMgr = new GitWorktreeManager(join(root, 'worktrees'));
   context.mock.method(gitMgr, 'createRunSandbox', async () => { throw new Error('stop-before-execution'); });
   const orchestrator = new ControlPlaneOrchestrator({ db, gitMgr, agyBridgeScriptPath: '' });
-  const params = { instruction: '对齐表三 token=private-value', repoPath: process.cwd(), topology: 'scheme_a' as const,
+  const params = { instruction: '对齐表三 token=private-value', repoPath: join(root, 'project'), topology: 'scheme_a' as const,
     roleBindings: createDefaultRoleBindings(), switches: DEFAULT_AUTOMATION_SWITCHES, autoRoute: { fileCount: 1 },
     acceptance: { criteria: '正确识别 密码：private-other', command: 'echo private-command' } };
   await assert.rejects(orchestrator.createAndStartRun(params), /stop-before-execution/);
